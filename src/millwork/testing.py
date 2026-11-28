@@ -685,9 +685,7 @@ class Page:
             # moment after it finished: only then is its turn given back.
             # The work this very wait is part of does not count: a click
             # that a test runs as work of the session, to answer the
-            # question it opens, would wait for itself. It got away with
-            # that for as long as it saw the question open, and never
-            # settled when the question was answered before it looked.
+            # question it opens, would wait for itself.
             bodies = {t._child for t in s.tasks}
             me = asyncio.current_task()
             working = [c for c in s.scope.children if c not in bodies and c is not me]
