@@ -24,6 +24,14 @@ versions; a release says so here when it does.
   the cell that took its place, as it is when the row goes while the
   keyboard is on a closed cell.
 
+### Features
+
+- `mw.Failed("why")`, raised by the work of a task, ends the task as
+  failed with that message. It is for a failure the app expects, such as
+  a file that is not what it should be. The log has one line for it and
+  no traceback, also when the task has only an `on_done` or nobody
+  watching it. Any other exception is logged as before.
+
 ### The manual
 
 - Files says what happens to files past `max_files`, and that a session
