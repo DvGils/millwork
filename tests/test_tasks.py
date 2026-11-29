@@ -578,6 +578,49 @@ async def test_work_that_raises_failed_ends_its_task_as_failed_in_one_line_of_th
         assert [(level, where) for level, where, _ in told()] == [("INFO", None)]
 
 
+async def test_what_work_in_a_thread_reported_before_it_raised_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from millwork.tasks import Reporter
+    from millwork.testing import TestApp
+
+    class Held(BaseModel):
+        run: mw.Task | None = None
+
+    app = mw.App("reports", state=Held, public=None, bundle_dir=tmp_path)
+
+    def read() -> None:
+        p = mw.progress()
+        p.set(0.5, "reading line 3")
+        with p.step("Parse"):
+            raise mw.Failed("line 3 is not JSON")
+
+    def start(s: mw.Session[Held], _: Any) -> None:
+        s.state.run = s.task(read, label="Read", on_done=lambda s, task: None)
+
+    @app.page("/")
+    def home(s: mw.Session[Held]) -> ui.Component:
+        return ui.Page(ui.Button("start", key="start", on_click=start))
+
+    # The loop may hear that the thread is done before it runs what the
+    # thread handed over. Here it always does: a report is held back a moment.
+    loop = asyncio.get_running_loop()
+    at_once = loop.call_soon_threadsafe
+
+    def late(callback: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(callback, "__func__", None) is Reporter._handed_over:
+            return at_once(lambda: loop.call_later(0.05, callback, *args))
+        return at_once(callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", late)
+    async with TestApp(app).open("/") as page:
+        await page.click("start")
+        task = page.state.run
+        assert task.status == "failed" and task.error.message == "line 3 is not JSON"
+        assert (task.progress, task.message) == (0.5, "reading line 3")
+        assert [(step.label, step.status) for step in task.steps] == [("Parse", "failed")]
+
+
 async def test_what_a_handler_did_shows_while_it_waits_for_its_task(tmp_path: Path) -> None:
     from millwork.testing import TestApp
 

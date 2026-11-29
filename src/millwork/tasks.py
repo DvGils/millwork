@@ -160,8 +160,15 @@ class Task[T]:
         watch = session.app.debug
         before = _snapshot(session.state) if watch else None
         runs = session._runs
-        result = await asyncio.to_thread(fn)
         reporter = _reporter.get()
+        try:
+            result = await asyncio.to_thread(fn)
+        except Exception:
+            # What the work reported before it raised is part of how the
+            # task ended, the step it failed in most of all.
+            if reporter is not None:
+                await reporter.drain()
+            raise
         if reporter is not None:
             await reporter.drain()
         if watch and before is not None and runs == session._runs:

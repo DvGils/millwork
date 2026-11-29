@@ -23,6 +23,10 @@ versions; a release says so here when it does.
   typing left the keyboard on no part of the page. The keyboard is on
   the cell that took its place, as it is when the row goes while the
   keyboard is on a closed cell.
+- Work in a thread that raised could lose what it had reported just
+  before: the last progress, the message under the bar and the step it
+  failed in. The task ended as failed with none of them, now and then
+  and most of all on a machine with one core. They are kept.
 
 ### Features
 
