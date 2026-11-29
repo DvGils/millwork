@@ -220,7 +220,7 @@ NAMED_IN = {
         "s.tasks",
         "s.timezone",
     ),
-    "Tasks": ("mw.Task", "mw.progress", "mw.Cancelled"),
+    "Tasks": ("mw.Task", "mw.progress", "mw.Cancelled", "mw.Failed"),
     "Lazy parts": ("ui.lazy",),
     "Forms": ("ui.FormIssues",),
     "Testing": ("TestApp",),
@@ -380,7 +380,9 @@ def reference() -> str:
         "Inside the work, `mw.progress()` is the task's reporter, and does nothing",
         "outside a task. `task.cancel()` stops a coroutine at the await it is",
         "waiting on. Work in a thread cannot be stopped from outside, and ends at",
-        "its next `p.check()`, or when it raises `mw.Cancelled` itself.",
+        "its next `p.check()`, or when it raises `mw.Cancelled` itself. Work that",
+        'raises `mw.Failed("why")` ends the task as failed with that message,',
+        "and the log has one line for it and no traceback.",
         "",
     ]
     for name in REPORTER_API:

@@ -18,7 +18,7 @@ from millwork.icons import ICONS
 from millwork.nodes import Component
 from millwork.session import Session
 from millwork.signal import Signal
-from millwork.tasks import Cancelled, Step, Task, progress
+from millwork.tasks import Cancelled, Failed, Step, Task, progress
 from millwork.visitors import Visitor
 
 # Importing the ``millwork.session`` submodule bound its name here; ``mw.session()``
@@ -30,6 +30,7 @@ __all__ = [
     "Cancelled",
     "ChatTurn",
     "Component",
+    "Failed",
     "FileRef",
     "Forbidden",
     "Files",

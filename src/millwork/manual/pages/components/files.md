@@ -25,6 +25,18 @@ and `max_size_mb` caps each. `on_upload` receives the `FileRef`s, and
 reason the framework gives is one of the theme's strings that start with
 `file_`, or `disconnected` when the connection dropped mid-upload.
 
+Of more files than `max_files` chosen at once, the first ones are
+taken. The zone names the others, and `on_reject` gets each of them. A
+zone without `multiple` takes the first of the files dropped on it in
+the same way. A file field of a form and the attachments of a chat
+message name the files past their own `max_files` as well.
+
+A session holds 200 MB of files unless the app says otherwise, and a
+file may be 50 MB by default, so ten large files do not fit in one
+session.
+`mw.Files(max_session_mb=...)`, given to the app as `files=`, sets the
+room a session has. [App options](/running/app-options) shows it.
+
 A file has to start as what its extension says. A PDF, a picture or an
 Office file starts the way its format does, and a text file such as a
 `.csv` starts with text. Text is taken in any encoding, so the app

@@ -3251,6 +3251,11 @@ class Stages(BaseModel):
 
 async def test_the_cells_of_a_table_are_typed_over_by_the_mouse_and_the_keyboard() -> None:
     app = mw.App("stages", state=Stages, public=None)
+    closed = asyncio.Event()
+
+    async def close(s: mw.Session[Stages], row: dict[str, Any]) -> None:
+        await closed.wait()
+        s.state.stages.remove(row)
 
     def edit(s: mw.Session[Stages], typed: ui.CellEdit) -> None:
         s.state.said.append(f"{typed.key}.{typed.column}={typed.value!r}")
@@ -3261,6 +3266,9 @@ async def test_the_cells_of_a_table_are_typed_over_by_the_mouse_and_the_keyboard
             s.state.stages.remove(row)
         elif typed.column != "stage" or typed.value:
             row[typed.column] = typed.value
+        # One that is closing goes a while later, by no doing of the tab's.
+        if typed.value == "Closing":
+            s.task(close, s, row, quiet=True)
 
     @app.page("/")
     def home(s: mw.Session[Stages]) -> ui.Component:
@@ -3398,3 +3406,127 @@ async def test_the_cells_of_a_table_are_typed_over_by_the_mouse_and_the_keyboard
         assert await page.read(last) == "1.stage='Called off'"
         assert await page.read("document.querySelectorAll('tbody tr').length") == 3
         assert await page.read(on) == ["BUTTON", "hours", "2"]
+        # A row that the page takes away while one of its cells is open
+        # takes what was typed with it, and leaves the keyboard on the
+        # cell that took its place.
+        await page.click(cell(1, "stage"))
+        await page.tab.call("Input.insertText", text="Closing")
+        await page.key("Enter", 13)
+        assert await page.read(last) == "0.stage='Closing'"
+        await page.click(cell(1, "hours"))
+        await page.tab.call("Input.insertText", text="9")
+        assert await page.read(on) == ["INPUT", "", "0"]
+        closed.set()
+        assert await shows(page, "Hut", "tbody tr:nth-child(1)")
+        await page.rest()
+        assert await page.read("document.querySelectorAll('tbody tr').length") == 2
+        assert await page.read(last) == "0.stage='Closing'"
+        assert await page.read(on) == ["BUTTON", "hours", "2"]
+
+
+class Taken(BaseModel):
+    uploaded: list[str] = []
+    refused: list[str] = []
+
+
+class Papers(BaseModel):
+    scans: list[mw.FileRef] = Field(default_factory=list, json_schema_extra={"max_files": 2})
+
+
+# Files given to the nth place of the page that takes files: dropped on its
+# zone, or chosen in the dialog its button opens.
+GIVE = """((nth, names, dropped) => {
+  const input = document.querySelectorAll("input[type=file]")[nth];
+  const given = new DataTransfer();
+  for (const name of names)
+    given.items.add(new File([name + ", a line"], name, { type: "text/plain" }));
+  if (dropped) {
+    for (const kind of ["dragenter", "dragover", "drop"])
+      input.nextElementSibling.dispatchEvent(
+        new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: given }),
+      );
+  } else {
+    input.files = given.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+})(%d, %s, %s)"""
+
+
+async def test_files_past_the_most_a_place_takes_are_named() -> None:
+    app = mw.App("files", state=Taken, public=None)
+
+    def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [r.name for r in refs]
+
+    def refused(s: mw.Session[Taken], said: dict[str, str]) -> None:
+        s.state.refused.append(f"{said['name']}: {said['reason']}")
+
+    async def answer(s: mw.Session[Taken], turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            await reply.text("Read.")
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.FileUpload(
+                multiple=True, max_files=2, on_upload=took, on_reject=refused, key="many"
+            ),
+            ui.FileUpload(on_upload=took, on_reject=refused, key="one"),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+            ui.Text(" | ".join(s.state.refused), cls="refused"),
+            ui.Form(Papers, on_submit=lambda s, papers: None, key="papers"),
+            ui.Chat(
+                key="c",
+                on_message=answer,
+                attachments=ui.Accept(max_files=2),
+                cls="h-[16rem]",
+            ),
+        )
+
+    async def give(nth: int, names: list[str], *, dropped: bool = False) -> None:
+        await page.read(GIVE % (nth, json.dumps(names), json.dumps(dropped)))
+
+    many, one, form, chat = (
+        "[data-node='root/many']",
+        "[data-node='root/one']",
+        "[data-node='root/papers']",
+        "[data-node='root/c']",
+    )
+    async with Page(app) as page:
+        # Six files dropped where two are taken: the first two are, the
+        # zone names the others in one line, and the app is told of each.
+        await give(0, [f"{n}.txt" for n in "abcdef"], dropped=True)
+        assert await shows(page, "a.txt, b.txt", ".uploaded")
+        assert await shows(page, "c.txt, d.txt, e.txt +1: no more than 2 files", many)
+        told = " | ".join(f"{n}.txt: no more than 2 files" for n in "cdef")
+        assert await shows(page, told, ".refused")
+        # Two dropped on a zone that takes one.
+        await give(1, ["g.txt", "h.txt"], dropped=True)
+        assert await shows(page, "a.txt, b.txt, g.txt", ".uploaded")
+        assert await shows(page, "h.txt: no more than one file", one)
+        assert await shows(page, told + " | h.txt: no more than one file", ".refused")
+        # A choice that fits says nothing, and takes the line away.
+        await give(0, ["i.txt"])
+        assert await shows(page, "g.txt, i.txt", ".uploaded")
+        await page.rest()
+        assert "no more than" not in await page.read(
+            f"document.querySelector({json.dumps(many)}).textContent"
+        )
+        # A file field of a form counts the files it already holds.
+        # A file it holds is listed with its size.
+        await give(2, ["j.txt"])
+        assert await shows(page, "j.txt13 B", form)
+        await give(2, ["k.txt", "l.txt"])
+        assert await shows(page, "l.txt: no more than 2 files", form)
+        assert await shows(page, "j.txt13 Bk.txt13 B", form)
+        # And so does the composer of a chat, for the one message.
+        await give(3, ["m.txt"])
+        assert await shows(page, "m.txt", chat)
+        await give(3, ["n.txt", "o.txt"])
+        assert await shows(page, "o.txt: no more than 2 files", chat)
+        await page.rest()
+        attached = "[...document.querySelectorAll(\"[data-node='root/c'] [data-slot=badge]\")]"
+        assert await page.read(attached + ".map((b) => b.textContent.trim())") == [
+            "m.txt",
+            "n.txt",
+        ]

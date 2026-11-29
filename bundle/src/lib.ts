@@ -5,6 +5,14 @@
 // which is another site.
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
+// A list of names in one line that stays short: the first three, and how
+// many more there are.
+export function namesAnd(names: string[]): string {
+  const more = names.length - 3;
+  const shown = names.slice(0, 3).join(", ");
+  return more > 0 ? `${shown} +${more}` : shown;
+}
+
 // Only URLs a browser may navigate to or embed: http(s), mailto, same-origin
 // paths, and blob/data images where the caller allows them. Anything else
 // (javascript:, vbscript:, data:text/html) becomes "about:blank".

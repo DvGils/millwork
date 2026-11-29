@@ -39,6 +39,13 @@ class Cancelled(Exception):
     """Raised inside sync work by ``progress().check()`` after ``task.cancel()``."""
 
 
+class Failed(Exception):
+    """Raised by the work of a task to end it as failed, with what went
+    wrong in words for the person. It is for a failure the app expected,
+    such as a file that is not what it should be, and the log has one line
+    for it."""
+
+
 class TaskError(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -153,8 +160,15 @@ class Task[T]:
         watch = session.app.debug
         before = _snapshot(session.state) if watch else None
         runs = session._runs
-        result = await asyncio.to_thread(fn)
         reporter = _reporter.get()
+        try:
+            result = await asyncio.to_thread(fn)
+        except Exception:
+            # What the work reported before it raised is part of how the
+            # task ended, the step it failed in most of all.
+            if reporter is not None:
+                await reporter.drain()
+            raise
         if reporter is not None:
             await reporter.drain()
         if watch and before is not None and runs == session._runs:
@@ -289,7 +303,10 @@ class Task[T]:
         self._finish("done")
 
     def _fail(self, exc: BaseException) -> None:
-        if self._awaited:
+        if isinstance(exc, Failed):
+            # The work ended itself this way, and said why.
+            log.info("task %s (%s) failed: %s", self.label, self.id, exc)
+        elif self._awaited:
             # Whoever awaits the task gets the exception, to handle it or to
             # let it through, and a handler that lets it through is logged
             # as one that raised. A failure the app expected is no error.
@@ -329,16 +346,18 @@ class Task[T]:
         if status == "failed" and not self._observed:
             # An unobserved failure is never silent: a toast unless the task is
             # quiet, and a report to whoever listens for failures, the test
-            # harness most of all.
+            # harness most of all. One the work raised as ``Failed`` is told
+            # to the person and is nothing that went wrong in the app.
             if not self.quiet:
                 self._session.toast(
                     f"{self.label} failed: {self.error.message if self.error else ''}",
                     tone="destructive",
                 )
-            self._session._failed(
-                f"the task {self.label!r}",
-                exc or RuntimeError(self.error.message if self.error else "failed"),
-            )
+            if not isinstance(exc, Failed):
+                self._session._failed(
+                    f"the task {self.label!r}",
+                    exc or RuntimeError(self.error.message if self.error else "failed"),
+                )
         self._session._task_finished(self)
 
 

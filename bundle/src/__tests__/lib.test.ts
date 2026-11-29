@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { inRange, isInternalPath, isSameOriginPath, safeUrl, samePath, slugify, toApp, toBrowser, signOutUrl, placed } from "../lib";
+import { inRange, isInternalPath, isSameOriginPath, namesAnd, safeUrl, samePath, slugify, toApp, toBrowser, signOutUrl, placed } from "../lib";
 
 describe("slugify", () => {
   it("matches the server's anchor for a heading", () => {
@@ -151,5 +151,15 @@ describe("a number typed into a field with a range", () => {
 
   it("is left alone when it is what the page put there", () => {
     expect(inRange(500, 0, 100, 500)).toBe(500);
+  });
+});
+
+describe("names in one line", () => {
+  it("gives up to three as they are", () => {
+    expect(namesAnd(["a.txt"])).toBe("a.txt");
+    expect(namesAnd(["a.txt", "b.txt", "c.txt"])).toBe("a.txt, b.txt, c.txt");
+  });
+  it("counts the ones past three", () => {
+    expect(namesAnd(["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"])).toBe("a.txt, b.txt, c.txt +2");
   });
 });

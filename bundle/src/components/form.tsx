@@ -9,7 +9,7 @@ import { optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { t } from "../theme";
 import { onStatus } from "../ws";
-import { formatSize, upload, type FileRef } from "./files";
+import { formatSize, notTaken, upload, type FileRef } from "./files";
 import { DatePickerControl, MultiSelectControl } from "./choices";
 import { ColorPickerControl } from "./color";
 import { gridColumns } from "./surfaces";
@@ -602,22 +602,26 @@ function ItemField({ item, pointer, schemaPointer, ctx }: { item: FieldSpec; poi
 function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSpec; id: string; value: unknown; set: (v: unknown) => void; ctx: Ctx; pointer: string; multiple: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
   const Up = icon("upload");
   const Remove = icon("x");
   const isRef = (v: unknown): v is FileRef => typeof v === "object" && v !== null && typeof (v as FileRef).id === "string";
   const files: FileRef[] = multiple ? (Array.isArray(value) ? (value as unknown[]).filter(isRef) : []) : isRef(value) ? [value] : [];
   const take = async (list: FileList | null) => {
     if (!list?.length) return;
-    setError(null);
-    const limit = multiple ? Math.max(0, (f.max_files ?? 10) - files.length) : 1;
+    const most = multiple ? (f.max_files ?? 10) : 1;
+    const limit = multiple ? Math.max(0, most - files.length) : 1;
+    const all = Array.from(list);
+    const past = all.slice(limit);
+    setErrors(past.length ? [notTaken(past, most)] : []);
     const done: FileRef[] = [];
-    for (const file of Array.from(list).slice(0, limit)) {
+    for (const file of all.slice(0, limit)) {
       setBusy(file.name);
       try {
         done.push(await upload(ctx.node, file, () => undefined, pointer));
       } catch (e) {
-        setError(`${file.name}: ${(e as Error).message}`);
+        const line = `${file.name}: ${(e as Error).message}`;
+        setErrors((said) => [...said, line]);
       }
     }
     setBusy(null);
@@ -646,7 +650,13 @@ function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSp
         </Button>
       ) : null}
       {busy ? <span className="text-xs text-muted-foreground">{busy}…</span> : null}
-      {error ? <span className="text-xs text-destructive">{error}</span> : null}
+      {errors.length ? (
+        <div className="flex flex-col gap-0.5 text-xs text-destructive">
+          {errors.map((line, i) => (
+            <span key={i}>{line}</span>
+          ))}
+        </div>
+      ) : null}
       <input id={id} ref={inputRef} type="file" className="hidden" accept={f.accept?.join(",") || undefined} multiple={multiple} onChange={(e) => void take(e.target.files)} />
     </div>
   );

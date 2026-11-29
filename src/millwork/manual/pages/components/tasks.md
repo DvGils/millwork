@@ -19,7 +19,9 @@ plain function runs in a thread. It returns a `mw.Task` whose `done`,
 `status`, `progress`, `steps` and `result` the page can read. The status
 is `pending`, `running`, `done`, `failed` or `cancelled`, spelled that
 way on the wire. `ui.Progress(task=)` and `ui.Steps(task=)` draw it, a
-canceled or failed task included, and `task.cancel()` stops it. A state
+canceled or failed task included, and `task.cancel()` stops it. The bar
+is headed by the task's label. `label=` gives it another, and `label=""`
+none, for a bar under a title that already names the work. A state
 model may hold one as `mw.Task | None`.
 
 ```python live
@@ -151,6 +153,29 @@ def example(s):
         gap=3,
     )
 ```
+
+## Work that fails on purpose
+<!-- keywords: expected failure, mw.Failed, bad input, invalid file, error message, traceback, log -->
+
+Some failures are part of the work, such as a file that is not what it
+should be. Work that raises `mw.Failed("why")` ends its task as failed
+with that message. `ui.Progress(task=)` and `ui.Steps(task=)` show it,
+and an `on_done` handler reads it as `task.error.message`. The log has
+one line for the task and no traceback, whoever watches it. A task
+nobody watches tells the person in a toast, as with any failure. A
+handler that awaits the task gets `mw.Failed` and catches it, like
+anything else a task raises.
+
+```python
+def read(path: Path) -> list[dict]:
+    try:
+        return json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise mw.Failed(f"line {exc.lineno} is not JSON") from exc
+```
+
+Any other exception is still an error in the log, with where it came
+from, so a mistake in the work is not taken for one of these.
 
 ## Later and threads
 <!-- keywords: timer, delay, run later, blocking, sync -->

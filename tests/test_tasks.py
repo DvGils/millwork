@@ -506,6 +506,121 @@ async def test_a_failure_the_handler_awaits_is_no_error_in_the_log(
         assert [r.levelname for r in told] == ["ERROR"] and told[0].exc_info
 
 
+async def test_work_that_raises_failed_ends_its_task_as_failed_in_one_line_of_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from millwork.testing import TestApp
+
+    class Outcome(BaseModel):
+        said: list[str] = []
+
+    app = mw.App("expected", state=Outcome, public=None, bundle_dir=tmp_path)
+
+    def in_a_thread() -> None:
+        raise mw.Failed("line 3 is not JSON")
+
+    async def on_the_loop() -> None:
+        try:
+            int("three")
+        except ValueError as exc:
+            raise mw.Failed("three is no number") from exc
+
+    def ended(s: mw.Session[Outcome], task: mw.Task[None]) -> None:
+        assert task.error is not None
+        s.state.said.append(f"{task.status}: {task.error.type}: {task.error.message}")
+
+    def watched(s: mw.Session[Outcome], _: Any) -> None:
+        s.task(in_a_thread, label="Read", on_done=ended)
+
+    def left(s: mw.Session[Outcome], _: Any) -> None:
+        s.task(on_the_loop, label="Count")
+
+    async def awaited(s: mw.Session[Outcome], _: Any) -> None:
+        try:
+            await s.task(in_a_thread, label="Read")
+        except mw.Failed as exc:
+            s.state.said.append(f"caught: {exc}")
+
+    @app.page("/")
+    def home(s: mw.Session[Outcome]) -> ui.Component:
+        return ui.Page(
+            ui.Button("watched", key="watched", on_click=watched),
+            ui.Button("left", key="left", on_click=left),
+            ui.Button("awaited", key="awaited", on_click=awaited),
+        )
+
+    def told() -> list[tuple[str, Any, str]]:
+        return [
+            (r.levelname, r.exc_info, r.getMessage())
+            for r in caplog.records
+            if r.name == "millwork.tasks"
+        ]
+
+    # A strict harness raises for a failure nobody dealt with, and these are none.
+    async with TestApp(app).open("/") as page:
+        with caplog.at_level("INFO", logger="millwork.tasks"):
+            await page.click("watched")
+        assert page.state.said == ["failed: Failed: line 3 is not JSON"]
+        assert page.toasts == []
+        [(level, where, line)] = told()
+        assert (level, where) == ("INFO", None) and line.endswith("failed: line 3 is not JSON")
+        caplog.clear()
+        # Nobody watches this one: the person is told, and the log is the same.
+        with caplog.at_level("INFO", logger="millwork.tasks"):
+            await page.click("left")
+        assert page.toasts == ["Count failed: three is no number"]
+        [(level, where, line)] = told()
+        assert (level, where) == ("INFO", None) and line.endswith("failed: three is no number")
+        caplog.clear()
+        with caplog.at_level("INFO", logger="millwork.tasks"):
+            await page.click("awaited")
+        assert page.state.said[-1] == "caught: line 3 is not JSON"
+        assert [(level, where) for level, where, _ in told()] == [("INFO", None)]
+
+
+async def test_what_work_in_a_thread_reported_before_it_raised_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from millwork.tasks import Reporter
+    from millwork.testing import TestApp
+
+    class Held(BaseModel):
+        run: mw.Task | None = None
+
+    app = mw.App("reports", state=Held, public=None, bundle_dir=tmp_path)
+
+    def read() -> None:
+        p = mw.progress()
+        p.set(0.5, "reading line 3")
+        with p.step("Parse"):
+            raise mw.Failed("line 3 is not JSON")
+
+    def start(s: mw.Session[Held], _: Any) -> None:
+        s.state.run = s.task(read, label="Read", on_done=lambda s, task: None)
+
+    @app.page("/")
+    def home(s: mw.Session[Held]) -> ui.Component:
+        return ui.Page(ui.Button("start", key="start", on_click=start))
+
+    # The loop may hear that the thread is done before it runs what the
+    # thread handed over. Here it always does: a report is held back a moment.
+    loop = asyncio.get_running_loop()
+    at_once = loop.call_soon_threadsafe
+
+    def late(callback: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(callback, "__func__", None) is Reporter._handed_over:
+            return at_once(lambda: loop.call_later(0.05, callback, *args))
+        return at_once(callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", late)
+    async with TestApp(app).open("/") as page:
+        await page.click("start")
+        task = page.state.run
+        assert task.status == "failed" and task.error.message == "line 3 is not JSON"
+        assert (task.progress, task.message) == (0.5, "reading line 3")
+        assert [(step.label, step.status) for step in task.steps] == [("Parse", "failed")]
+
+
 async def test_what_a_handler_did_shows_while_it_waits_for_its_task(tmp_path: Path) -> None:
     from millwork.testing import TestApp
 

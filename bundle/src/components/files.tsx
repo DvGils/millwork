@@ -7,9 +7,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
-import { fileType, fileUrl, onStatus, request, runsNothing, saveFile } from "../ws";
+import { emitHeard, fileType, fileUrl, getSessionId, onStatus, request, runsNothing, saveFile } from "../ws";
 import { toast } from "@/components/ui/toast";
-import { linkLook, safeUrl } from "../lib";
+import { linkLook, namesAnd, safeUrl } from "../lib";
 import { pressable, pressLook } from "../press";
 import { Button } from "@/components/ui/button";
 import { Progress, ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
@@ -101,11 +101,29 @@ export function upload(node: string, file: File, onProgress: (p: number) => void
   return request(node, "upload", payload, { body: file, onProgress }).then((r) => r as FileRef);
 }
 
+// Why a file is not taken by a place that takes `most`, said of every file
+// past that many, and the one line that names them.
+export function tooMany(most: number): string {
+  return t(most === 1 ? "file_too_many_one" : "file_too_many", { n: most });
+}
+
+export function notTaken(past: File[], most: number): string {
+  return `${namesAnd(past.map((f) => f.name))}: ${tooMany(most)}`;
+}
+
 export const FileUpload: Renderer = ({ node, props, emit }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState<{ name: string; progress: number }[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+  // Whether the zone is on the page.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   const accept = Array.isArray(props.accept) ? (props.accept as string[]) : null;
   const multiple = Boolean(props.multiple);
   const maxFiles = typeof props.max_files === "number" ? props.max_files : 10;
@@ -114,9 +132,26 @@ export const FileUpload: Renderer = ({ node, props, emit }) => {
 
   const take = useCallback(
     async (list: FileList | File[]) => {
-      const files = Array.from(list).slice(0, multiple ? maxFiles : 1);
-      if (!files.length) return;
-      setError(null);
+      const all = Array.from(list);
+      if (!all.length) return;
+      const most = multiple ? maxFiles : 1;
+      const files = all.slice(0, most);
+      const past = all.slice(most);
+      setErrors(past.length ? [notTaken(past, most)] : []);
+      if (past.length && props.on_reject) {
+        // One at a time, the next when the page has heard the one before:
+        // a great many files are not a great many events at once. A zone
+        // that has left the page, or a page that is another session's by
+        // then, is told of no more of them.
+        const reason = tooMany(most);
+        const session = getSessionId();
+        void (async () => {
+          for (const file of past) {
+            if (!here.current || getSessionId() !== session) return;
+            await emitHeard(node.id, "reject", { name: file.name, reason });
+          }
+        })();
+      }
       setBusy(files.map((f) => ({ name: f.name, progress: 0 })));
       const done: FileRef[] = [];
       for (let i = 0; i < files.length; i++) {
@@ -127,7 +162,7 @@ export const FileUpload: Renderer = ({ node, props, emit }) => {
           done.push(ref);
         } catch (e) {
           const reason = (e as Error).message;
-          setError(`${files[i].name}: ${reason}`);
+          setErrors((said) => [...said, `${files[i].name}: ${reason}`]);
           if (props.on_reject) emit("reject", { name: files[i].name, reason });
         }
       }
@@ -193,7 +228,13 @@ export const FileUpload: Renderer = ({ node, props, emit }) => {
           </Progress>
         </div>
       ))}
-      {error ? <div className="text-xs text-destructive">{error}</div> : null}
+      {errors.length ? (
+        <div className="flex flex-col gap-0.5 text-xs text-destructive">
+          {errors.map((line, i) => (
+            <div key={i}>{line}</div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 };
