@@ -123,6 +123,8 @@ STRINGS: dict[str, str] = {
     # Why an upload was refused. The tab puts the file's name and a colon in
     # front, so these start in lower case and end without a full stop.
     "file_too_large": "the file is larger than {mb} MB",
+    "file_too_many": "no more than {n} files",
+    "file_too_many_one": "no more than one file",
     "file_empty": "the file is empty",
     "file_not_valid": "the file is not a valid .{ext}",
     "file_not_text": "the file is not text",

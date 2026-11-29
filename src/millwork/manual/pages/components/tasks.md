@@ -19,7 +19,9 @@ plain function runs in a thread. It returns a `mw.Task` whose `done`,
 `status`, `progress`, `steps` and `result` the page can read. The status
 is `pending`, `running`, `done`, `failed` or `cancelled`, spelled that
 way on the wire. `ui.Progress(task=)` and `ui.Steps(task=)` draw it, a
-canceled or failed task included, and `task.cancel()` stops it. A state
+canceled or failed task included, and `task.cancel()` stops it. The bar
+is headed by the task's label. `label=` gives it another, and `label=""`
+none, for a bar under a title that already names the work. A state
 model may hold one as `mw.Task | None`.
 
 ```python live

@@ -3,6 +3,35 @@
 Notable changes to millwork. Before 1.0 the API may move between minor
 versions; a release says so here when it does.
 
+## 0.8.1
+
+### Bug fixes
+
+- Files past `max_files` were left out without a word. Three files
+  dropped on a `ui.FileUpload` that takes two uploaded two, and nobody
+  was told of the third, the person or the app. So it went with a second
+  file dropped on a zone that takes one, with a file field of a form,
+  and with the attachments of a chat. The place now names the files it
+  did not take, and `on_reject` of a `ui.FileUpload` gets each of them,
+  with the new `file_too_many` or `file_too_many_one` of the theme's
+  strings as the reason.
+- The composer of a chat counted `max_files` for each choice of files
+  and not for the message. Files attached in two goes could be more than
+  a message takes, and the ones past it were shown as attached and then
+  not sent. It counts the files the message already holds.
+- A row that the page took away while one of its cells was open for
+  typing left the keyboard on no part of the page. The keyboard is on
+  the cell that took its place, as it is when the row goes while the
+  keyboard is on a closed cell.
+
+### The manual
+
+- Files says what happens to files past `max_files`, and that a session
+  holds 200 MB of files unless `mw.Files(max_session_mb=...)` says
+  otherwise.
+- Tasks says that `ui.Progress(task=..., label="")` shows the bar without
+  the task's label.
+
 ## 0.8.0
 
 ### Bug fixes

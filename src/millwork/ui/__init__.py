@@ -1826,7 +1826,9 @@ class Custom(Component):
 
 
 class Progress(Component):
-    """A bar; with ``task`` the value, label and message come from the task."""
+    """A bar; with ``task`` the value, label and message come from the task.
+    A ``label`` given here is shown in the task's place, and ``label=""``
+    shows none."""
 
     type: ClassVar[str] = "Progress"
     value: float | None = None

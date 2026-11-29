@@ -743,12 +743,22 @@ export const Table: Renderer = ({ node, props, emit }) => {
     el.focus();
   });
   // A row that went away with its cell open takes the field with it, and
-  // so does one that a long table no longer draws.
+  // so does one that a long table no longer draws. A row the page took
+  // away takes the keyboard off the page with its field as well: the cell
+  // in its place gets the keyboard, or the last one.
+  const openedAt = useRef(-1);
   useEffect(() => {
     if (!opened) return;
     const at = names.indexOf(opened.name);
-    if (at < view.first || at >= view.last) setOpened(null);
-  }, [opened, names, view.first, view.last]);
+    if (at >= view.first && at < view.last) {
+      openedAt.current = at;
+      return;
+    }
+    setOpened(null);
+    const lost = !document.activeElement || document.activeElement === document.body;
+    const to = Math.min(openedAt.current, names.length - 1);
+    if (at < 0 && lost && to >= 0 && typedCols.includes(opened.col)) goTo({ name: names[to], col: opened.col });
+  });
   // The cell the keyboard is on, and its place. A row that goes while the
   // keyboard is on one of its cells would take the keyboard off the page
   // with it: the row is filtered out by what was just typed, or the page
