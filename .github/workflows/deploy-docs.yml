@@ -38,6 +38,10 @@ jobs:
             echo "no version: run from a release or give one" >&2
             exit 1
           fi
+          if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]; then
+            echo "not a version as PyPI spells one: $version" >&2
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_ENV"
 
       # The release's wheel, so the deploy never waits for PyPI's index.
