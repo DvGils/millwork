@@ -18,6 +18,8 @@ import threading
 import weakref
 from typing import TYPE_CHECKING, Any
 
+from millwork import context
+
 if TYPE_CHECKING:
     from millwork.session import Session
 
@@ -40,6 +42,11 @@ class Signal:
         handler, a task or a thread. The drawings go through the time that
         makes changes close together one patch, so firing often costs each
         follower one drawing."""
+        fired_by = context.current()
+        if fired_by is not None:
+            # A handler that fires a signal has done something, whether or
+            # not its own page shows it.
+            fired_by._signals_fired += 1
         with self._lock:
             followers = list(self._followers)
         for session in followers:

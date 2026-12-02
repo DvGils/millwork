@@ -342,6 +342,25 @@ async def test_a_handler_that_only_spawns_work_did_something(button: str) -> Non
     await t.shutdown()
 
 
+async def test_a_handler_that_only_fires_a_signal_did_something() -> None:
+    rang = mw.Signal()
+    app = mw.App("bell", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            ui.Button("ring", key="ring", on_click=lambda s, _: rang.fire()),
+            ui.Button("idle", key="idle", on_click=lambda s, _: None),
+        )
+
+    async with TestApp(app).open("/") as page:
+        # Nobody has to follow it: what it is for is not on this page.
+        await page.click("ring")
+        assert not any(key.startswith("noop:") for key in page.session._warned)
+        await page.click("idle")
+        assert any(key.startswith("noop:") for key in page.session._warned)
+
+
 async def test_what_fired_while_a_page_did_not_come_is_drawn_when_the_session_is_back() -> None:
     app = mw.App("orders", state=State, public=None)
     changed = mw.Signal()

@@ -248,6 +248,7 @@ class Session[S]:
         self.files = SessionFiles(self)
         self.tasks: list[Task[Any]] = []
         self._tasks_started = 0
+        self._signals_fired = 0
         self._render_due = False
         # Due, and its time has come while a handler holds the turn: it is
         # drawn as the turn comes free.
@@ -272,6 +273,9 @@ class Session[S]:
         # was said after another page was asked for, and so is for that one.
         self._focus_asked: str | None = None
         self._focus_is_for_next = False
+        # The names of what is to go back to its default once the next
+        # drawing has gone out.
+        self._resets_asked: list[str] = []
         # The highlights the session holds, and the list the tab has of them.
         self._marks: list[marks.Mark] = []
         # What each name stands for on the page as it is, kept from one
@@ -390,7 +394,7 @@ class Session[S]:
     def _effects(self) -> int:
         """What the session has said and started so far, for telling a handler
         that changed nothing."""
-        return self.outbox.posted + self._tasks_started
+        return self.outbox.posted + self._tasks_started + self._signals_fired
 
     def text(self, key: str, **vars: Any) -> str:
         """A framework message in the theme's words, for toasts and errors."""
@@ -749,6 +753,7 @@ class Session[S]:
         # What was asked of the page that is left is not asked of this one.
         # The keyboard asked for after this page was is.
         self._print_asked = False
+        self._resets_asked = []
         self._moves_heard = []
         self._events_heard = []
         if not self._focus_is_for_next:
@@ -762,8 +767,10 @@ class Session[S]:
         """Land on the app's page for a page that refused, under the path
         that was asked for."""
         self.page, self.params = self.app.fallback(kind, self.path, message)
-        # Nor is the keyboard it asked for, or a mark that was for it.
+        # Nor is the keyboard it asked for, what it put back, or a mark that
+        # was for it.
         self._focus_asked = None
+        self._resets_asked = []
         self._marks = [m for m in self._marks if m.page is not None]
         # What the page that refused followed before it did is not this
         # page's to follow.
@@ -826,8 +833,10 @@ class Session[S]:
             # failed connect wrote to the state stays.
             assert self._previous is not None
             self._unfollow()
-            # The keyboard was asked for in a page that did not come.
+            # The keyboard was asked for in a page that did not come, and
+            # so was what that page put back.
             self._focus_asked = None
+            self._resets_asked = []
             said = self._showing
             (
                 self.page,
@@ -1166,7 +1175,10 @@ class Session[S]:
 
     def reset(self, key: str) -> None:
         """Put the component with this key back to its default: the draft an
-        input holds, a form's fields, a tab strip's choice."""
+        input holds, a form's fields, a tab strip's choice.
+
+        It happens once the next drawing has gone out, so a default the
+        handler changed first is the one the component goes back to."""
         ids = self.named(key)
         # A form that is put back shows nothing of its last submit.
         self._form_issues = {
@@ -1174,7 +1186,8 @@ class Session[S]:
             for k, v in self._form_issues.items()
             if not any(k == i or k.startswith(i + "/") for i in ids)
         }
-        self.command("reset", ids=ids)
+        self._resets_asked.append(key)
+        self._nudge(now=True)
 
     def focus(self, name: str) -> None:
         """Put the keyboard in a component, named by its key or its id, or
@@ -1712,19 +1725,21 @@ class Session[S]:
             signal._drop(self)
         return following
 
-    def _nudge(self) -> None:
-        """``refresh()`` for whoever is not on the session's loop: a thread,
-        or code of another loop."""
+    def _nudge(self, now: bool = False) -> None:
+        """``refresh()`` for whoever may not be on the session's loop: a
+        thread, or code of another loop. With ``now`` it is the drawing a
+        person is waiting on."""
+        draw = self._refresh_now if now else self.refresh
         try:
             here = asyncio.get_running_loop()
         except RuntimeError:
             here = None
         if here is self._loop:
-            self.refresh()
+            draw()
             return
         # The loop is closed when the app has stopped, and nothing is drawn.
         with contextlib.suppress(RuntimeError):
-            self._loop.call_soon_threadsafe(self.refresh)
+            self._loop.call_soon_threadsafe(draw)
 
     def _refresh_now(self) -> None:
         """Draw the page for what a person is waiting on: the end of a
@@ -1880,6 +1895,7 @@ class Session[S]:
                     f"s.focus({name!r}) names nothing on the page: no component has"
                     " that key or that id",
                 )
+        self._send_resets()
         if self._print_asked:
             # The page the handler meant to print.
             self._print_asked = False
@@ -1901,6 +1917,13 @@ class Session[S]:
                 self.command("heard", node=node, tag=tag)
         self._send_marks()
 
+    def _send_resets(self) -> None:
+        """Tell the tab what goes back to its default, with the defaults the
+        page has as it is drawn now."""
+        asked, self._resets_asked = self._resets_asked, []
+        for name in asked:
+            self.command("reset", ids=self.named(name))
+
     def _title(self, tree: Tree) -> str | None:
         """The tab's title: the root ``Page``'s own when it has one, else the page's."""
         root = tree.nodes[tree.root]
@@ -1919,8 +1942,10 @@ class Session[S]:
             return
         tree = self._build()
         if tree is None:
-            # Not at some later drawing that works, whenever that is.
+            # Not at some later drawing that works, whenever that is. What
+            # was to go back to its default does so on the page that stays.
             self._focus_asked = None
+            self._send_resets()
             return
         ops = diff(self.tree, tree)
         self._check_keyless(self.tree, tree)
@@ -1943,7 +1968,7 @@ class Session[S]:
             self.warn(
                 f"noop:{watch[0]}",
                 f"{watch[0]} changed nothing the page shows: no patch, no command, "
-                "no task. A forgotten await, state the page does not draw, or a "
+                "no task, no signal. A forgotten await, state the page does not draw, or a "
                 "handler that should not be one?",
             )
 

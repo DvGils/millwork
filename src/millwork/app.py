@@ -380,6 +380,12 @@ class App:
         self._check_access(f"the page {path}", public, allow)
 
         def register(fn: Callable[[Any], Component]) -> PageDef:
+            if isinstance(fn, PageDef):
+                raise TypeError(
+                    f"the page {path} was given the page {fn.path} and not its function: "
+                    "a function that is the page of two paths is registered with "
+                    "app.page(path)(fn) for each, without the decorator on it"
+                )
             page = PageDef(path=path, render=fn, title=title or self.name, public=public)
             if allow is not None:
                 page.allow = rule_for(allow, page.params, f"the page {path}")

@@ -326,7 +326,8 @@ in view and a margin around them, so the page holds a few hundred cells
 however long the table is. The browser's own find then sees the rows
 that are drawn, which is what `search=True` is for. A change to the rows
 sends the rows that changed and draws those again, so a task can add to
-a long table as it runs.
+a long table as it runs. A table of the last lines of a log, where rows
+leave one end as others come on at the other, sends the rows that came.
 
 `fill=True` takes the place of a `height` on
 [a page that fills the window](/components/layout#a-page-that-fills-the-window).

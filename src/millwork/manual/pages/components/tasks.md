@@ -174,8 +174,13 @@ def read(path: Path) -> list[dict]:
         raise mw.Failed(f"line {exc.lineno} is not JSON") from exc
 ```
 
-Any other exception is still an error in the log, with where it came
-from, so a mistake in the work is not taken for one of these.
+Any other exception is logged as before, so a mistake in the work is
+not taken for one of these. Its words stay in the log, since they can
+name a table, a host or a path. The bar, the steps and the toast say
+"Something went wrong." in their place. `task.error` has them for the
+app, and an app that puts them on the page shows them after all. A task
+that ran past its `timeout=` says so itself. In debug mode the page
+shows the words too.
 
 ## Later and threads
 <!-- keywords: timer, delay, run later, blocking, sync -->

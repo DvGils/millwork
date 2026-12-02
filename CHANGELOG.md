@@ -3,6 +3,54 @@
 Notable changes to millwork. Before 1.0 the API may move between minor
 versions; a release says so here when it does.
 
+## 0.8.2
+
+### Bug fixes
+
+- **A task shows the words of `mw.Failed` to the person, and of no other
+  exception.** A task that failed showed the words of whatever it raised,
+  under the bar, at the steps and in the toast, and they can name a
+  table, a host or a path. Outside debug mode the page now says
+  "Something went wrong." in their place, as a chat does for a reply
+  that raised. The log has the words, and so has `task.error` for the
+  app. A task that raised `ValueError("the file is empty")` to tell the
+  person so raises `mw.Failed` for it.
+- Work that raised a `TimeoutError` of its own, from a wait or a socket
+  inside it, ended its task as one that ran past its `timeout=`, with
+  "exceeded None s" when it had none. The task fails with what the work
+  raised.
+- `s.reset(key)` went to the tab before the drawing that came with it. A
+  handler that changed the state behind a `default=` and then called
+  `s.reset` put the component back to the default it had before, so a
+  "Clear" button left the typed text in the box. The reset now follows
+  the drawing, as `s.focus` does.
+- A long list whose rows left one end while others came on at the other
+  was sent whole: the last five hundred lines of a log went to the tab
+  again at every new line. Such a list now sends the rows that came, and
+  any row between that changed, as long as that is at most half of it.
+- `ui.Progress(task=...)` of a task that failed showed the last message
+  the work had set under the bar, and the reason only when there was no
+  such message. A task that said "Reading" and then raised
+  `mw.Failed("the file is not UTF-8")` showed "Reading". The bar shows
+  the reason, as `ui.Steps` does.
+- A handler that only fired a signal was warned that it changed nothing
+  the page shows. Firing a signal counts as something done.
+- `ui.Link` and `ui.Button(href=...)` refused a `#heading` by itself,
+  which a link in `ui.Markdown` takes. They take it, and it scrolls to
+  that heading of the page the link is on.
+- `ui.Download(content=...)` given a callable that wants arguments failed
+  at the click. It fails when the page is built, and the message says
+  that the callable reads the session with `mw.session()`.
+
+### The manual
+
+- Tasks says which words of a failed task the person sees.
+- Files says that the callable of a `ui.Download` takes no arguments.
+- Charts says that the slots of `colors` run from 1 to 5.
+- Data says what a table of the last lines of a log sends.
+- Navigation says what a `#heading` by itself is.
+- Pages and routes says how one function is the page of two paths.
+
 ## 0.8.1
 
 ### Bug fixes

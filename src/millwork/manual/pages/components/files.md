@@ -205,8 +205,9 @@ def example(s):
 
 `ui.Download` is a button that saves a file. `content` is bytes, text, a
 path, a callable that makes any of those on click, or a `FileRef`, which
-saves straight away without a round trip. The button's callable may be
-async, for content that is read from a database when it is asked for.
+saves straight away without a round trip. The callable takes no
+arguments and reads the session with `mw.session()`. It may be async,
+for content that is read from a database when it is asked for.
 It takes the `variant` and the `size` of a Button.
 `s.download(filename, content)` does the same from a handler, without a
 button, and a handler awaits what an async function makes before it

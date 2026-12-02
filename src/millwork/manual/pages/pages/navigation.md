@@ -13,7 +13,9 @@ session. Nothing reloads, the tab's history gets an entry, and the back
 button works. From a handler, `s.navigate(path)` does the same. A
 `#heading` on the path scrolls to that heading once the page is up, which
 is how this manual's search opens a section. Without one, the page opens
-at the top, and the back button returns to where the reader was.
+at the top, and the back button returns to where the reader was. A link
+to `#heading` and nothing else scrolls to that heading of the page it is
+on.
 
 ```python live
 def example(s):

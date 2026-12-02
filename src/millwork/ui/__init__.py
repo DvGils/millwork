@@ -945,6 +945,15 @@ def safe_href(value: str) -> str:
     raise ValueError(f"unsafe href {value!r}: use http(s), mailto or a path")
 
 
+def link_href(value: str) -> str:
+    """Where a link may go: what ``safe_href`` takes, and a ``#heading`` of
+    the page the link is on."""
+    v = value.strip()
+    if v.startswith("#"):
+        return v
+    return safe_href(value)
+
+
 class Link(Component):
     type: ClassVar[str] = "Link"
     label: str
@@ -957,7 +966,7 @@ class Link(Component):
     # The link to the page the session is on: ``aria-current="page"`` in the tab.
     active: bool = False
 
-    _href = field_validator("href")(staticmethod(safe_href))
+    _href = field_validator("href")(staticmethod(link_href))
 
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 
@@ -1072,7 +1081,7 @@ class Button(Component):
     target: Literal["_self", "_blank"] = "_self"
     on_click: Any = None
 
-    _href = field_validator("href")(staticmethod(lambda v: v if v is None else safe_href(v)))
+    _href = field_validator("href")(staticmethod(lambda v: v if v is None else link_href(v)))
 
     @model_validator(mode="after")
     def _goes_or_acts(self) -> Button:
