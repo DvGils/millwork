@@ -45,8 +45,10 @@ app = mw.App(
 - `files` is where uploads and generated files live while a session
   lives, with a quota per session and one for the process. The folder is
   private to the process's user, and directories left by old sessions are
-  swept. The default is the system's temporary directory, which on some
-  hosts is memory, so a deployment names a disk.
+  swept when an app starts. Apps of one user may share the folder, and
+  each keeps the directories of its open sessions. The default is the
+  system's temporary directory, which on some hosts is memory, so a
+  deployment names a disk.
 - `session_grace` is how long a session waits for its tab to come back
   after the socket drops, with its state intact. [Sessions](/pages/sessions)
   says what happens in that time.

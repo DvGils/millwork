@@ -244,8 +244,20 @@ class Files:
             self._usage.pop(session_id, None)
         shutil.rmtree(self.session_dir(session_id), ignore_errors=True)
 
+    def keep(self, session_ids: Collection[str]) -> None:
+        """Mark the directories of these sessions as in use now. A sweep goes
+        by when a directory was last changed, and one that only holds files
+        does not change, so a process says in this way which are its own."""
+        for session_id in session_ids:
+            with contextlib.suppress(OSError):
+                os.utime(self.session_dir(session_id))
+
     def sweep(self, older_than: float) -> int:
-        """Remove session directories untouched for ``older_than`` seconds. Startup only."""
+        """Remove session directories untouched for ``older_than`` seconds. Startup only.
+
+        The root may be shared with other processes of the same user, whose
+        sessions are alive. Each keeps its own directories from this with
+        ``keep``, far more often than ``older_than``."""
         if not self.root.is_dir():
             return 0
         cutoff = time.time() - older_than

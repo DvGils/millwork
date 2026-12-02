@@ -688,8 +688,21 @@ class Auth:
         self.app = app
         self.debug = debug
         self.origins = list(origins or [])
-        if any(isinstance(p, Dev) for p in self.providers.values()) and not debug:
-            raise RuntimeError("the Dev auth provider is only allowed with App(debug=True)")
+
+    @property
+    def has_dev(self) -> bool:
+        return any(isinstance(p, Dev) for p in self.providers.values())
+
+    def starting(self, debug: bool) -> None:
+        """The app starts, in debug mode or not. That is when ``Dev`` is
+        allowed or refused, since ``--debug`` on the command line turns the
+        mode on after the app was made."""
+        self.debug = debug
+        if self.has_dev and not debug:
+            raise RuntimeError(
+                "the Dev auth provider is only allowed in debug mode: "
+                "--debug on the command line, or App(debug=True)"
+            )
 
     # ------------------------------------------------------------- tokens
 
@@ -1248,6 +1261,10 @@ class Auth:
             return user
         for provider in self.providers.values():
             if isinstance(provider, Dev):
+                if not self.debug:
+                    # An app that was never started was never refused. Outside
+                    # debug mode nobody is the Dev user all the same.
+                    continue
                 return await now(f"user:{provider.user.id}", provider.user, "dev")
             if isinstance(provider, Headers):
                 if not scope.get("millwork.proxied"):

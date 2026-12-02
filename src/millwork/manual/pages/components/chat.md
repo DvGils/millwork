@@ -177,7 +177,13 @@ def example(s):
             cls="self-start",
         ),
         ui.Assistant(
-            ui.Chat(key="helper", welcome="Ask about anything in the manual.", placeholder="Ask the manual", on_message=look_up),
+            ui.Chat(
+                key="helper",
+                welcome="Ask about anything in the manual.",
+                placeholder="Ask the manual",
+                max_chars=200,
+                on_message=look_up,
+            ),
             label="Ask the manual",
             title="The manual",
         )

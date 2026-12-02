@@ -59,7 +59,12 @@ def tokens(text: str) -> list[str]:
     return out
 
 
-@functools.cache
+# How many words have their forms remembered. The words of the documents fit
+# many times over, and words a visitor makes up push each other out.
+FORMS_KEPT = 8192
+
+
+@functools.lru_cache(maxsize=FORMS_KEPT)
 def forms(word: str) -> frozenset[str]:
     """A word and what it may be a form of: ``shared`` is ``share``,
     ``confirmation`` is ``confirm``, ``hidden`` is ``hide``. Two words are

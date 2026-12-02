@@ -34,8 +34,14 @@ class Proxied:
     ``proxied`` is read on every connection, so the switch can be set after
     the app was built, as the CLI does."""
 
-    def __init__(self, app: ASGIApp, proxied: Callable[[], bool]) -> None:
+    def __init__(
+        self, app: ASGIApp, proxied: Callable[[], bool], serve: ASGIApp | None = None
+    ) -> None:
+        # ``app`` is the Starlette object, there for whoever reaches for it.
+        # ``serve`` is what a connection is handed to, when that is the app
+        # with something more in front of it.
         self.app = app
+        self.serve = serve or app
         self.proxied = proxied
         self._bad_root: str | None = None
 
@@ -52,7 +58,7 @@ class Proxied:
             scope["millwork.proxied"] = trusted
             if trusted:
                 _see_through(scope)
-        await self.app(scope, receive, send)
+        await self.serve(scope, receive, send)
 
     def _root_ok(self, scope: Scope) -> bool:
         """The prefix the server was given must be plain path segments; one that

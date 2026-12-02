@@ -771,3 +771,48 @@ def test_abandoned_streams_never_block_the_receive_loop(tmp_path: Path) -> None:
         done = {recv(ws)["request"] for _ in range(32)}
         assert done == {f"m{i}" for i in range(32)}
         assert alive() == "download"
+
+
+def test_a_sweep_leaves_the_directories_a_process_keeps(tmp_path: Path) -> None:
+    import os
+
+    files = Files(tmp_path / "root")
+    files._ensure_root()
+    hours_ago = time.time() - 2 * 3600
+    for name in ("alive", "left"):
+        directory = files.session_dir(name)
+        directory.mkdir()
+        (directory / "a.txt").write_text("x")
+        os.utime(directory, (hours_ago, hours_ago))
+    # A session that is gone is passed over, and nothing is made for it.
+    files.keep(["alive", "gone"])
+    assert files.sweep(3600) == 1
+    assert files.session_dir("alive").is_dir() and not files.session_dir("left").exists()
+    assert not files.session_dir("gone").exists()
+
+
+def test_an_app_keeps_the_directories_of_its_open_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    import millwork.app
+
+    monkeypatch.setattr(millwork.app, "FILES_KEPT_SECONDS", 0.01)
+    app = mw.App("kept", public=None, bundle_dir=tmp_path, files=Files(tmp_path / "root"))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("x"))
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_text(json.dumps({"seq": 1, "msg": {"type": "hello", "path": "/"}}))
+        session_id = json.loads(ws.receive_text())["msg"]["id"]
+        directory = app.files.session_dir(session_id)
+        directory.mkdir(parents=True)
+        hours_ago = time.time() - 2 * 3600
+        os.utime(directory, (hours_ago, hours_ago))
+        deadline = time.monotonic() + 5
+        while directory.stat().st_mtime < time.time() - 60:
+            assert time.monotonic() < deadline, "the directory was not marked as in use"
+            time.sleep(0.01)

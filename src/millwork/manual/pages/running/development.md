@@ -30,6 +30,10 @@ handler, a list without keys, a handler that changed nothing, a sync task
 that changed state from its thread. [Framework
 warnings](/state/warnings) says what each means.
 
+Debug mode is for the machine the app is written on. An app in debug
+mode that serves a visitor from another address, or through a tunnel or
+a proxy on the same machine, says so in the log, once.
+
 Tests drive a session without a browser, so for most changes the loop is
 edit, run pytest, and open the browser only to look. [Testing](/testing)
 shows how. The catalog is typed for mypy and pyright, so a misspelled
@@ -109,7 +113,9 @@ page in a Chrome, Chromium, Edge or Brave that is already on the machine,
 and waits until the page has stopped changing. Nothing is installed for
 it. A browser that will not start is passed over for the next one found,
 and `--browser` names one to use. In a container that allows a browser
-no sandbox, `--no-sandbox` runs it without one.
+no sandbox, `--no-sandbox` runs it without one. Run as root, the command
+leaves the sandbox off by itself, since a browser does not start as root
+with it, and says so.
 
 ```sh
 millwork shot app.py /orders --out orders.png

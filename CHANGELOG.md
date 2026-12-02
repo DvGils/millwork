@@ -17,6 +17,27 @@ versions; a release says so here when it does.
   the ones in how a request's own address is read included. An
   environment that holds Starlette back, with an older FastAPI say, has
   to move it.
+- `auth.Dev` is allowed by `--debug`, as the manual says. It was decided
+  when the app was made, before the flag is read, so an app with `Dev`
+  needed `debug=True` in its source, and carried debug mode and that
+  sign-in wherever it was deployed. It is decided when the app starts.
+- An app in debug mode says so in the log the first time it serves a
+  visitor from another address, or through a tunnel or a proxy on the
+  same machine, since such a visitor reads the text of exceptions and
+  is the `Dev` user where the app has one.
+- Every answer carries the headers against sniffing, framing and
+  referrer leaks. The answer to a route that raised went out without
+  them.
+- Starting an app leaves the files of sessions that are open in another
+  app of the same user. With the default `files` folder, which they
+  share, it removed what such a session had held for over an hour.
+- The manual's search looks at 200 characters and 12 words of a
+  question, and remembers the forms of a bounded number of words. On a
+  manual served with `millwork docs` a visitor could hold the server
+  for seconds with one long question in "Ask the manual", and make its
+  memory grow with every word nobody had asked before.
+- `millwork shot` says so when it runs the browser without its sandbox
+  because it is run as root.
 - The sign-in route takes a body of 16 kB at most, which is room for a
   name and a password, and closes the connection on a longer one. It
   read a body of any size into memory before it knew who was asking.

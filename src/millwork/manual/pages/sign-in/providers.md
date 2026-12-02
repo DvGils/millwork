@@ -64,7 +64,8 @@ def verify(username: str, password: str) -> bool:
 <!-- keywords: fake login, dev user, local -->
 
 `auth.Dev(user)` signs every visitor in as that user. It is allowed with
-`--debug` and refused otherwise.
+`--debug`. Without debug mode an app that has it does not start, so the
+app's source needs no `debug=True` for it.
 
 ## Behind an authenticating proxy
 <!-- keywords: reverse proxy, headers, oauth2-proxy, iap, cloudflare access -->
