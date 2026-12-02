@@ -119,7 +119,14 @@ A Dependabot bump of the bundle's packages is applied like any bundle
 change. Rebuild, look at the manual, and commit the `dist` with it.
 
 Before a release the lockfiles are checked for known vulnerabilities by
-hand, on top of Dependabot's alerts.
+hand, on top of Dependabot's alerts. The lockfiles hold the newest
+versions. The `oldest` job of CI checks the other end on every pull
+request and every push to `main`: each dependency `pyproject.toml` names,
+at the lowest version it allows. A lower bound with a known vulnerability
+fails there and is raised. The job can also fail on a package that one
+of them brings along, which is resolved at its newest version. Its fix
+is then a release of that package, and the line in the job's output
+that says `# via` names who brought it.
 
 ```
 uv export --format requirements-txt --no-emit-project -q -o requirements.txt

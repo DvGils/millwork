@@ -49,6 +49,8 @@ STATE_LIFETIME = 180
 AUTH_COOKIE = "mw_auth"
 STATE_COOKIE = "mw_oauth_state"
 TOKEN_LIMIT = 8192
+# The most a sign-in may post: a name and a password, with room to spare.
+LOGIN_BODY_LIMIT = 16 * 1024
 
 
 def _b64(data: bytes) -> str:
@@ -1052,11 +1054,11 @@ class Auth:
         # cannot send one without a preflight) from the same origin.
         content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if content_type != "application/json" or not _same_origin(request, self.origins):
-            return JSONResponse({"reason": "bad request"}, status_code=400)
+            return _unread()
         try:
-            body = await request.json()
+            body = await _small_json(request, LOGIN_BODY_LIMIT)
         except Exception:
-            return JSONResponse({"reason": "bad request"}, status_code=400)
+            return _unread()
         if not isinstance(body, dict):
             return JSONResponse({"reason": "bad request"}, status_code=400)
         username = str(body.get("username") or "").strip()
@@ -1279,6 +1281,29 @@ class Auth:
             if isinstance(provider, Headers):
                 return provider.sign_out or False
         return None
+
+
+async def _small_json(request: Request, most: int) -> Any:
+    """The JSON a request carries, when its body is ``most`` bytes or fewer.
+    A longer one raises ``ValueError``: at once when the request says how
+    long it is, and otherwise at the part that takes it past ``most``, which
+    is not kept. So what is held of a body is never more than ``most``."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > most:
+        raise ValueError("the body is too long")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > most:
+            raise ValueError("the body is too long")
+        body += chunk
+    return json.loads(bytes(body))
+
+
+def _unread() -> Response:
+    """The answer to a request whose body was not read to its end. The
+    connection is closed with it, since the server would go on taking what
+    is left of the body for as long as the client sends it."""
+    return JSONResponse({"reason": "bad request"}, status_code=400, headers={"Connection": "close"})
 
 
 def _same_origin(request: Request, origins: list[str]) -> bool:

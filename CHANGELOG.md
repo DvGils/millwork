@@ -7,6 +7,19 @@ versions; a release says so here when it does.
 
 ### Bug fixes
 
+- **millwork needs Starlette 1.3.1 or newer.** It allowed versions back
+  to 0.47, and those have known vulnerabilities on routes millwork
+  serves to anyone. On a Starlette before 0.49.1 a request for a file of
+  the bundle with a long `Range` header held the whole process for
+  seconds, and every session with it. On Windows, a Starlette before
+  1.1.0 could be made to connect to another host with the account the
+  app runs as. 1.3.1 is the oldest version with no known vulnerability,
+  the ones in how a request's own address is read included. An
+  environment that holds Starlette back, with an older FastAPI say, has
+  to move it.
+- The sign-in route takes a body of 16 kB at most, which is room for a
+  name and a password, and closes the connection on a longer one. It
+  read a body of any size into memory before it knew who was asking.
 - The session cap per client counts an IPv6 address as its /64 network,
   as the count of wrong passwords does. Each address was a client of its
   own, so one machine with a network of them could open sessions up to

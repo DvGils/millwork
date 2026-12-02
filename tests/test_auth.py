@@ -5,6 +5,7 @@ import contextlib
 import datetime as dt
 import json
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -799,6 +800,28 @@ def test_an_intent_has_a_button_for_each_provider_that_names_it() -> None:
     ).describe("/", either="or")
     (button,) = [n["props"] for n in own["nodes"].values() if n["type"] == "SignIn"]
     assert button["label"] == "Look around" and not button["with_provider"]
+
+
+def test_a_sign_in_reads_no_more_than_a_name_and_a_password_take(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    right = {"username": "demian", "password": "pw"}
+    long = json.dumps({**right, "more": "x" * auth.LOGIN_BODY_LIMIT}).encode()
+    kind = {"content-type": "application/json"}
+
+    def in_parts() -> Iterator[bytes]:
+        # Sent in parts, with no length said up front.
+        for at in range(0, len(long), 4096):
+            yield long[at : at + 4096]
+
+    with TestClient(app.asgi) as client:
+        # The right password in a body that is too long is not looked at.
+        r = client.post("/_mw/auth/login", content=long, headers=kind)
+        assert r.status_code == 400 and r.json() == {"reason": "bad request"}
+        # What is left of the body is not waited for: the connection goes.
+        assert r.headers["connection"] == "close"
+        r = client.post("/_mw/auth/login", content=in_parts(), headers=kind)
+        assert r.status_code == 400 and "mw_auth" not in r.cookies
+        assert client.post("/_mw/auth/login", json=right).status_code == 200
 
 
 def test_wrong_passwords_are_counted_and_a_failing_check_is_no_error_page(
