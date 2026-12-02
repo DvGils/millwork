@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import field_validator
@@ -154,7 +155,8 @@ class Pdf(Component):
 
 class Download(Component):
     """A button that downloads a file, bytes, text, or what a callable returns on
-    click. An async callable is awaited."""
+    click. The callable takes no arguments and reads the session with
+    ``mw.session()``. An async callable is awaited."""
 
     type: ClassVar[str] = "Download"
     needs_session: ClassVar[bool] = True
@@ -195,6 +197,29 @@ class Download(Component):
             if label is not None:
                 props["label"] = label
             super().__init__(**props)
+
+    @field_validator("content")
+    @classmethod
+    def _made_without_arguments(cls, content: Any) -> Any:
+        """A callable that wants arguments fails here, when the page is built,
+        and not at the click."""
+        if not callable(content):
+            return content
+        try:
+            # As it is called, and not as what it wraps would be: a
+            # decorator may fill in what the function under it takes.
+            signature = inspect.signature(content, follow_wrapped=False)
+        except Exception:
+            return content
+        try:
+            signature.bind()
+        except TypeError:
+            name = getattr(content, "__name__", type(content).__name__)
+            raise ValueError(
+                f"content takes a callable with no arguments, and {name}{signature} wants "
+                "some. It reads the session with mw.session()"
+            ) from None
+        return content
 
     def wire_extra(self) -> dict[str, Any]:
         # A session file downloads by id, straight over the socket: no click round

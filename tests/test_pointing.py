@@ -89,6 +89,7 @@ def make_app() -> mw.App:
     @shut.connect
     def no_way_in(s: mw.Session[State]) -> None:
         s.focus("scan")
+        s.reset("scan")
         raise RuntimeError("the door is shut")
 
     return app
@@ -132,6 +133,38 @@ async def test_a_reset_reaches_a_component_in_a_slot() -> None:
             ["root/one/open", "root/two/open"],
             [],
         ]
+
+
+async def test_a_reset_follows_the_drawing_with_the_default_it_goes_back_to() -> None:
+    class Search(BaseModel):
+        words: str = "oak"
+
+    app = mw.App("search", state=Search)
+
+    def clear(s: mw.Session[Search], _: Any) -> None:
+        s.state.words = ""
+        s.reset("words")
+
+    @app.page("/")
+    def home(s: mw.Session[Search]) -> ui.Component:
+        return ui.Page(
+            ui.Input(default=s.state.words, key="words"),
+            ui.Button("Clear", key="clear", on_click=clear),
+        )
+
+    async with TestApp(app).open("/") as page:
+        assert page.tree["root/words"].props["default"] == "oak"
+        await page.click("clear")
+        assert sent(page) == [("mount", None), ("patch", None), ("reset", ["root/words"])]
+        assert page.tree["root/words"].props["default"] == ""
+        # With nothing else to draw it still goes out, once.
+        page.session.reset("words")
+        await page.settle()
+        assert sent(page)[3:] == [("reset", ["root/words"])]
+        # One asked of a page that is then left is not asked of the next.
+        page.session.reset("words")
+        await page.navigate("/")
+        assert sent(page)[4:] == [("mount", None)]
 
 
 async def test_what_a_connect_hook_asks_for_follows_the_page() -> None:
@@ -197,8 +230,9 @@ async def test_the_keyboard_asked_for_in_a_page_that_does_not_come_is_dropped() 
         before = len(sent(page))
         await page.click("try")
         # The handler asked for it in the other page, and so did that
-        # page's connect hook before it failed. The page the session stays
-        # on has a field of that name, which was not meant.
+        # page's connect hook before it failed, which put the field back
+        # as well. The page the session stays on has a field of that name,
+        # which was not meant.
         assert page.session.path == "/"
         await page.click("nowhere")
         assert [name for name, _ in sent(page)[before:]] == []

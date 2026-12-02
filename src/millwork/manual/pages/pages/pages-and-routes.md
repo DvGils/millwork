@@ -32,9 +32,15 @@ def about(s: mw.Session) -> ui.Component:
 ```
 
 `title` sets the browser tab's title, and the app's name is used when a
-page has none. Paths match in the order the pages were registered. A path
+page has none. A path that fits more than one page goes to the most
+exact of them, as [Path parameters](/pages/path-parameters) says. A path
 no page matches is a 404, and [Error pages](/pages/error-pages) says
 what is shown then.
+
+One function can be the page of two paths. `app.page("/new")(edit)` and
+`app.page("/notes/{note_id}/edit")(edit)` register the plain function
+twice, without the decorator on it. Each call gives a page of its own,
+and a `connect` hook is given to each.
 
 ## The page function
 

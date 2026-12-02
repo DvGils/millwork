@@ -45,9 +45,11 @@ export const Progress: Renderer = ({ props }) => {
   const raw = t ? t.progress : typeof props.value === "number" ? props.value : null;
   const value = typeof raw === "number" ? Math.round(raw * 100) : null;
   const label = props.label ?? t?.label;
-  const description = props.description ?? t?.message ?? (t?.status === "failed" ? t.error?.message : undefined);
-  const indeterminate = value === null && (!t || t.status === "running" || t.status === "pending");
   const failed = t?.status === "failed";
+  // Under a bar that failed is what went wrong, and not the last thing the
+  // work said of itself.
+  const description = props.description ?? (failed ? (t.error?.message ?? t.message) : t?.message);
+  const indeterminate = value === null && (!t || t.status === "running" || t.status === "pending");
   const cancelled = t?.status === "cancelled";
   // A task that ended without finishing says so where its percentage was.
   const ended = failed ? text("failed") : cancelled ? text("canceled") : null;

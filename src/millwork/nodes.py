@@ -856,28 +856,32 @@ def diff(old: Tree | None, new: Tree) -> list[PatchOp]:
 SPLICE_MIN = 16
 
 
-def _edits(old: list[Any], new: list[Any]) -> list[tuple[int, int, list[Any]]] | None:
+# A list that slid is found by this many of its rows in a row, at no more than
+# this many places.
+SLIDE_ROWS = 3
+SLIDE_TRIES = 4
+
+Edit = tuple[int, int, list[Any]]
+
+
+def _edits(old: list[Any], new: list[Any]) -> list[Edit] | None:
     """What turns ``old`` into ``new``, as ``(start, delete, items)`` in positions
     of ``old``, ascending. ``None`` when that is more than half the list, since
     then the list itself is as good. Lists of one length are compared place by
     place, so cells changed here and there are each their own edit; a list that
     grew or shrank is one edit between what its two ends still share, which is
-    an append, an insert or a removal."""
+    an append, an insert or a removal. A list that is still too much to send
+    that way is looked at as one that slid: rows left one end and came on at the
+    other, as the last lines of a log do. Where it slid to is read from the
+    oldest rows it still has, and the rows between are compared place by place
+    where they are now. So is a list that grew or shrank at its end while rows
+    before that changed."""
     n_old, n_new = len(old), len(new)
-    edits: list[tuple[int, int, list[Any]]] = []
-    sent = 0
+    most = n_new // 2
     if n_old == n_new:
-        i = 0
-        while i < n_new:
-            if old[i] == new[i]:
-                i += 1
-                continue
-            j = i + 1
-            while j < n_new and old[j] != new[j]:
-                j += 1
-            edits.append((i, j - i, new[i:j]))
-            sent += j - i
-            i = j
+        edits = _in_place(old, 0, new, 0, n_new, most)
+        if edits is not None:
+            return edits
     else:
         shared = min(n_old, n_new)
         head = 0
@@ -886,9 +890,71 @@ def _edits(old: list[Any], new: list[Any]) -> list[tuple[int, int, list[Any]]] |
         tail = 0
         while tail < shared - head and old[n_old - 1 - tail] == new[n_new - 1 - tail]:
             tail += 1
-        edits.append((head, n_old - head - tail, new[head : n_new - tail]))
-        sent = n_new - head - tail
-    return None if sent * 2 > n_new else edits
+        if n_new - head - tail <= most:
+            return [(head, n_old - head - tail, new[head : n_new - tail])]
+    if min(n_old, n_new) < SLIDE_ROWS:
+        return None
+    # Rows left the front: the first rows of the new list are at ``k`` in the
+    # old. At 0 none left, and the list is another length at its end.
+    first = new[:SLIDE_ROWS]
+    tries = 0
+    for k in range(n_old == n_new, min(n_old - SLIDE_ROWS, most + n_old - n_new) + 1):
+        if old[k] != first[0] or old[k + 1 : k + SLIDE_ROWS] != first[1:]:
+            continue
+        count = min(n_old - k, n_new)
+        between = _in_place(old, k, new, 0, count, most - (n_new - count))
+        if between is not None:
+            edits = [(0, k, []), *between] if k else between
+            if k + count < n_old or count < n_new:
+                edits.append((k + count, n_old - k - count, new[count:]))
+            return edits
+        tries += 1
+        if tries == SLIDE_TRIES:
+            break
+    # Rows came on at the front: the last rows of the new list end at ``count``
+    # in the old.
+    last = new[-SLIDE_ROWS:]
+    tries = 0
+    for count in range(min(n_old, n_new - 1), max(SLIDE_ROWS, n_new - most) - 1, -1):
+        if old[count - 1] != last[-1] or old[count - SLIDE_ROWS : count - 1] != last[:-1]:
+            continue
+        k = n_new - count
+        between = _in_place(old, 0, new, k, count, most - k)
+        if between is not None:
+            edits = [(0, 0, new[:k]), *between]
+            if count < n_old:
+                edits.append((count, n_old - count, []))
+            return edits
+        tries += 1
+        if tries == SLIDE_TRIES:
+            break
+    return None
+
+
+def _in_place(
+    old: list[Any], at_old: int, new: list[Any], at_new: int, count: int, most: int
+) -> list[Edit] | None:
+    """The edits for ``count`` places of ``old`` from ``at_old`` on, each
+    compared with its place in ``new`` from ``at_new`` on. ``None`` when they
+    hold more than ``most`` items."""
+    if most < 0:
+        return None
+    edits: list[Edit] = []
+    sent = 0
+    i = 0
+    while i < count:
+        if old[at_old + i] == new[at_new + i]:
+            i += 1
+            continue
+        j = i + 1
+        while j < count and old[at_old + j] != new[at_new + j]:
+            j += 1
+        sent += j - i
+        if sent > most:
+            return None
+        edits.append((at_old + i, j - i, new[at_new + i : at_new + j]))
+        i = j
+    return edits
 
 
 def apply(nodes: dict[str, Node], ops: list[PatchOp]) -> dict[str, Node]:

@@ -1111,3 +1111,33 @@ async def test_a_test_gives_its_page_a_time_zone(tmp_path: Path) -> None:
         assert page.session.timezone is tokyo and seen == [tokyo]
     async with TestApp(app).open("/") as page:
         assert page.session.timezone is None
+
+
+async def test_one_function_is_the_page_of_two_paths() -> None:
+    from millwork.testing import TestApp
+
+    app = mw.App("notes", public=None)
+    came: list[str] = []
+
+    def edit(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(ui.Text(f"note {s.params.get('note_id', 'new')}", key="which"))
+
+    new = app.page("/new")(edit)
+    old = app.page("/notes/{note_id}/edit")(edit)
+
+    @new.connect
+    def blank(s: mw.Session[Any]) -> None:
+        came.append("new")
+
+    @old.connect
+    def read(s: mw.Session[Any], note_id: str) -> None:
+        came.append(note_id)
+
+    async with TestApp(app).open("/new") as page:
+        assert page.tree["root/which"].props["content"] == "note new"
+        await page.navigate("/notes/7/edit")
+        assert page.tree["root/which"].props["content"] == "note 7"
+    assert came == ["new", "7"]
+    # What app.page gives back is the page, and not a function for another.
+    with pytest.raises(TypeError, match="not its function"):
+        app.page("/again")(new)  # type: ignore[arg-type]

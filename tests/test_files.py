@@ -495,6 +495,30 @@ def test_chat_and_form_uploads_take_their_specs_from_the_node(tmp_path: Path) ->
         assert [p["filename"] for p in parts] == ["b.txt"] and parts[0]["url"] == ""
 
 
+def test_a_download_refuses_a_callable_that_wants_arguments_when_it_is_built() -> None:
+    import functools
+
+    def page(s: mw.Session) -> str:
+        return "a,b\n"
+
+    with pytest.raises(ValueError, match=r"page\(s: .* wants some.*mw\.session\(\)"):
+        ui.Download(filename="page.csv", content=page)
+
+    # A decorator may hand the function what it takes.
+    def with_separator(fn: Any) -> Any:
+        @functools.wraps(fn)
+        def made(*args: Any) -> Any:
+            return fn(",", *args)
+
+        return made
+
+    ui.Download(filename="page.csv", content=with_separator(lambda sep: f"a{sep}b\n"))
+    # One that is filled in, or has a default for each, takes none.
+    ui.Download(filename="page.csv", content=functools.partial(page, None))
+    ui.Download(filename="page.csv", content=lambda sep=",": f"a{sep}b\n")
+    ui.Download(filename="page.csv", content=bytes)
+
+
 def test_download_contents_reach_the_tab_by_id(tmp_path: Path) -> None:
     app = mw.App("dl", public=None, bundle_dir=tmp_path, secret="s3cret", files=Files(tmp_path))
     (tmp_path / "report.csv").write_bytes(b"a,b\n1,2\n")

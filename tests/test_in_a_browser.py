@@ -696,6 +696,128 @@ async def test_a_select_given_new_options_and_a_value_of_them_keeps_that_value()
         assert picked == ["b", "y"] and await page.read(shown) == "c"
 
 
+async def test_a_reset_puts_back_the_default_the_handler_gave_with_it() -> None:
+    class Search(BaseModel):
+        words: str = ""
+
+    app = mw.App("search", state=Search, public=None)
+
+    def keep(s: mw.Session[Search], words: str) -> None:
+        s.state.words = words
+
+    def clear(s: mw.Session[Search], _: Any) -> None:
+        s.state.words = ""
+        s.reset("words")
+
+    @app.page("/")
+    def home(s: mw.Session[Search]) -> ui.Component:
+        return ui.Page(
+            # The draft is kept in the state, so that a reload has it.
+            ui.Input(default=s.state.words, key="words", on_change=keep),
+            ui.Button("Clear", key="clear", on_click=clear),
+            ui.Text(f"kept: {s.state.words}.", key="kept"),
+        )
+
+    typed = "document.querySelector('input').value"
+    async with Page(app) as page:
+        await page.read("document.querySelector('input').focus()")
+        await page.tab.call("Input.insertText", text="walnut")
+        assert await shows(page, "kept: walnut.")
+        await page.press("Clear")
+        assert await shows(page, "kept: .")
+        assert await page.read(typed) == ""
+
+
+async def test_a_bar_whose_task_failed_says_what_went_wrong() -> None:
+    class Reading(BaseModel):
+        job: mw.Task | None = None
+
+    app = mw.App("read", state=Reading, public=None)
+
+    async def read() -> None:
+        mw.progress().set(0.3, "Reading")
+        raise mw.Failed("the file is not UTF-8")
+
+    def start(s: mw.Session[Reading], _: Any) -> None:
+        s.state.job = s.task(read, label="Read", quiet=True)
+
+    @app.page("/")
+    def home(s: mw.Session[Reading]) -> ui.Component:
+        job = s.state.job
+        return ui.Page(
+            ui.Button("Start", key="start", on_click=start),
+            ui.Progress(task=job, key="bar") if job else None,
+        )
+
+    async with Page(app) as page:
+        await page.press("Start")
+        # The reason, and not the last thing the work said of itself.
+        assert await shows(page, "the file is not UTF-8", "[data-slot=progress]")
+        assert "Reading" not in await page.read("document.body.textContent")
+
+
+async def test_a_link_to_a_heading_of_its_own_page_scrolls_to_it() -> None:
+    app = mw.App("guide", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Link(label="To the setup", href="#setup"),
+            *(ui.Text(f"Line {i}.") for i in range(200)),
+            ui.Markdown("## Setup"),
+            *(ui.Text(f"Step {i}.") for i in range(200)),
+        )
+
+    top = "Math.round(document.getElementById('setup').getBoundingClientRect().top)"
+    async with Page(app) as page:
+        assert await page.read(top) > 1000
+        await page.click("a", "To the setup")
+        for _ in range(100):
+            if await page.read(top) < 200:
+                break
+            await asyncio.sleep(0.05)
+        assert await page.read(top) < 200
+        assert await page.read("location.hash") == "#setup"
+        # The page is the one it was: no drawing came for it.
+        assert await page.read("document.querySelector('a').textContent") == "To the setup"
+
+
+async def test_a_link_to_a_heading_in_the_panel_of_a_narrow_window_scrolls_to_it() -> None:
+    app = mw.App("guide", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Sidebar(ui.Link(label="To the setup", href="#setup")),
+            *(ui.Text(f"Line {i}.") for i in range(200)),
+            ui.Markdown("## Setup"),
+            *(ui.Text(f"Step {i}.") for i in range(200)),
+        )
+
+    top = "Math.round(document.getElementById('setup').getBoundingClientRect().top)"
+    async with Page(app) as page:
+        await page.tab.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=600,
+            height=700,
+            deviceScaleFactor=1,
+            mobile=False,
+        )
+        await page.rest()
+        await page.click("[data-slot=sidebar-trigger]")
+        assert await page.read("document.querySelector('[role=dialog]') !== null")
+        await page.click("[role=dialog] a", "To the setup")
+        for _ in range(100):
+            if await page.read(top) < 200:
+                break
+            await asyncio.sleep(0.05)
+        # The panel has closed by the time the page is still, and the page
+        # is where the link sent it.
+        await page.rest()
+        assert await page.read("document.querySelector('[role=dialog]') === null")
+        assert await page.read(top) < 200
+
+
 async def test_copied_is_said_only_of_what_was_copied() -> None:
     app = mw.App("copy", public=None)
 

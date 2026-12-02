@@ -261,6 +261,85 @@ def test_a_long_list_is_patched_by_what_changed() -> None:
     assert list_patch(rows, [dict(r) for r in rows]) == []
 
 
+def test_a_long_list_that_slid_is_patched_by_its_ends() -> None:
+    rows = [{"id": i, "n": i} for i in range(100)]
+    more = [{"id": i, "n": i} for i in range(100, 103)]
+
+    # A row off the front and one onto the end, as the last lines of a log.
+    (op,) = list_patch(rows, [*rows[1:], more[0]])
+    assert isinstance(op, SpliceOp) and op.edits == [(0, 1, []), (100, 0, [more[0]])]
+    # More came on than left, and fewer.
+    (op,) = list_patch(rows, [*rows[2:], *more])
+    assert isinstance(op, SpliceOp) and op.edits == [(0, 2, []), (100, 0, more)]
+    (op,) = list_patch(rows, [*rows[3:], more[0]])
+    assert isinstance(op, SpliceOp) and op.edits == [(0, 3, []), (100, 0, [more[0]])]
+    # The newest first: rows come on at the front and leave the end.
+    (op,) = list_patch(rows, [more[0], *rows[:-1]])
+    assert isinstance(op, SpliceOp) and op.edits == [(0, 0, [more[0]]), (99, 1, [])]
+    (op,) = list_patch(rows, [*more, *rows[:-1]])
+    assert isinstance(op, SpliceOp) and op.edits == [(0, 0, more), (99, 1, [])]
+
+    # A row that changed on the way is an edit of its own, as the last point
+    # of a chart that counts on while the chart moves.
+    counted = [dict(r) for r in rows[1:]]
+    counted[-1]["n"] = -1
+    (op,) = list_patch(rows, [*counted, more[0]])
+    assert isinstance(op, SpliceOp)
+    assert op.edits == [(0, 1, []), (99, 1, [counted[-1]]), (100, 0, [more[0]])]
+
+    # So is the first row of a list with the newest on top.
+    counted = [dict(r) for r in rows[:-1]]
+    counted[0]["n"] = -1
+    (op,) = list_patch(rows, [more[0], *counted])
+    assert isinstance(op, SpliceOp)
+    assert op.edits == [(0, 0, [more[0]]), (0, 1, [counted[0]]), (99, 1, [])]
+
+    # A row changed and another came on at the end, as a job that is done
+    # while the next is added.
+    done = [dict(r) for r in rows]
+    done[10]["n"] = -1
+    (op,) = list_patch(rows, [*done, more[0]])
+    assert isinstance(op, SpliceOp) and op.edits == [(10, 1, [done[10]]), (100, 0, [more[0]])]
+    (op,) = list_patch(rows, done[:-2])
+    assert isinstance(op, SpliceOp) and op.edits == [(10, 1, [done[10]]), (98, 2, [])]
+
+    # Rows that say the same do not hide where the list slid to.
+    lines = [{"line": "ok" if i % 2 == 0 else f"line {i}"} for i in range(100)]
+    (op,) = list_patch(lines, [*lines[20:], *more])
+    assert isinstance(op, SpliceOp) and op.edits == [(0, 20, []), (100, 0, more)]
+    (op,) = list_patch(lines, [*more, *lines[:-20]])
+    assert isinstance(op, SpliceOp) and op.edits == [(0, 0, more), (80, 20, [])]
+
+    # A list that slid by more than half of itself goes whole.
+    (op,) = list_patch(rows, [*rows[60:], *({"id": i} for i in range(200, 260))])
+    assert isinstance(op, SetOp)
+
+
+@st.composite
+def slid(draw: st.DrawFn) -> tuple[list[int], list[int]]:
+    """A list, and the list after rows left one end, rows came on at the
+    other and a few between changed."""
+    old = draw(st.lists(st.integers(0, 5), min_size=16, max_size=60))
+    left = draw(st.integers(0, len(old)))
+    came = draw(st.lists(st.integers(0, 5), max_size=30))
+    kept = old[left:] if draw(st.booleans()) else old[: len(old) - left]
+    for at in draw(st.lists(st.integers(0, 59), max_size=3)):
+        if at < len(kept):
+            kept[at] = -1
+    return old, [*kept, *came] if draw(st.booleans()) else [*came, *kept]
+
+
+@settings(max_examples=300, deadline=None)
+@given(slid())
+def test_a_patch_for_a_list_that_slid_reproduces_the_new_list(
+    lists: tuple[list[int], list[int]],
+) -> None:
+    old, new = lists
+    for op in list_patch(old, new):
+        if isinstance(op, SpliceOp):
+            assert sum(len(items) for _, _, items in op.edits) * 2 <= len(new)
+
+
 @settings(max_examples=300, deadline=None)
 @given(st.lists(st.integers(0, 3), max_size=60), st.lists(st.integers(0, 3), max_size=60))
 def test_a_list_patch_reproduces_the_new_list(old: list[int], new: list[int]) -> None:
@@ -322,6 +401,13 @@ def test_a_button_with_an_href_is_a_link_and_takes_no_handler() -> None:
     for bad in ("", "javascript:alert(1)", "//evil.example", "/\\evil.example", "data:text/html,x"):
         with pytest.raises(ValueError, match="unsafe href"):
             ui.Button("x", href=bad)
+        with pytest.raises(ValueError, match="unsafe href"):
+            ui.Link(label="x", href=bad)
+    # A heading of the page the link is on.
+    assert build(ui.Link(label="Setup", href="#setup")).nodes["root"].props["href"] == "#setup"
+    assert build(ui.Button("Setup", href="#setup")).nodes["root"].props["href"] == "#setup"
+    with pytest.raises(ValueError, match="unsafe href"):
+        ui.Image(src="#setup")
     for extra in ({"on_click": lambda s, _: None}, {"confirm": "Sure?"}, {"form": "f"}):
         with pytest.raises(ValueError, match="a Button with href goes somewhere"):
             ui.Button("x", href="/a", **extra)
