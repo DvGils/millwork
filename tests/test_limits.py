@@ -86,6 +86,37 @@ def test_the_app_wide_cap_makes_room_from_any_client(tmp_path: Path) -> None:
             assert app.sessions[second_id].client == "addr:testclient"
 
 
+def test_the_addresses_of_one_ipv6_network_are_one_client(tmp_path: Path) -> None:
+    app = counter_app(tmp_path, max_sessions_per_client=2, proxied=True)
+
+    def from_address(address: str) -> dict[str, str]:
+        return {"x-forwarded-for": address}
+
+    with TestClient(app.asgi) as client:
+        with (
+            client.websocket_connect("/_mw/ws", headers=from_address("2001:db8:0:1::1")) as a,
+            client.websocket_connect("/_mw/ws", headers=from_address("2001:db8:0:1::2")) as b,
+        ):
+            assert hello(a)["type"] == "session" and hello(b)["type"] == "session"
+            assert {s.client for s in app.sessions.values()} == {"addr:2001:db8:0:1::/64"}
+            # A third address of that network is the same client, at its cap.
+            with client.websocket_connect(
+                "/_mw/ws", headers=from_address("2001:db8:0:1:ffff::3")
+            ) as c:
+                assert hello(c)["message"] == "Too many open sessions."
+            # Another network is another client, and so is each IPv4 address,
+            # written as an IPv6 one or not.
+            for address in ("2001:db8:0:2::1", "::ffff:198.51.100.7", "198.51.100.8"):
+                with client.websocket_connect("/_mw/ws", headers=from_address(address)) as d:
+                    assert hello(d)["type"] == "session"
+            assert {s.client for s in app.sessions.values()} == {
+                "addr:2001:db8:0:1::/64",
+                "addr:2001:db8:0:2::/64",
+                "addr:198.51.100.7",
+                "addr:198.51.100.8",
+            }
+
+
 def test_a_session_being_connected_keeps_its_place(tmp_path: Path) -> None:
     app = counter_app(tmp_path, max_sessions_per_client=2)
     loop: list[asyncio.AbstractEventLoop] = []
@@ -346,6 +377,9 @@ def test_custom_components_are_versioned_by_content(tmp_path: Path) -> None:
         r = client.get("/_mw/components/Hello.jsx?v=stale")
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
         assert client.get("/_mw/components/Hello.jsx").headers["cache-control"] == "no-cache"
+        # A name no file can have is a component there is none of.
+        for name in ("a%00", "Hello%00x", "a" * 5000):
+            assert client.get(f"/_mw/components/{name}.jsx").status_code == 404
         # A new session tells the tab the versions, so a tab that outlived a
         # deploy fetches the changed source.
         with client.websocket_connect("/_mw/ws") as ws:

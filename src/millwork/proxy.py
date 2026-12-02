@@ -15,6 +15,7 @@ switch in the scope as ``millwork.proxied`` for the auth layer.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
@@ -109,6 +110,26 @@ def _host_port(value: str) -> tuple[str, int]:
         if port.isdigit():
             return host, int(port)
     return value, 0
+
+
+def network_of(address: str) -> str:
+    """What an address counts as where visitors are counted by address. An
+    IPv6 address counts as its /64 network, which is one household or one
+    host as a rule, and whoever has one of its addresses can use any. An
+    IPv4 address written as an IPv6 one, which is what a socket that takes
+    both kinds gives, counts as the IPv4 address it is. Anything else is
+    kept as given."""
+    if ":" not in address:
+        return address
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return address
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(ip) >> 64 << 64, 64)))
 
 
 async def _refuse(scope: Scope, send: Send) -> None:

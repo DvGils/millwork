@@ -12,12 +12,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import contextlib
 import datetime as dt
 import hashlib
 import hmac
 import inspect
-import ipaddress
 import json
 import logging
 import math
@@ -39,6 +37,7 @@ from millwork import context
 from millwork.access import Forbidden
 from millwork.icons import check_icon
 from millwork.nodes import Component, Tree, build
+from millwork.proxy import network_of
 from millwork.scope import Scope
 from millwork.shell import root_of
 from millwork.theme import _check_path
@@ -329,8 +328,8 @@ class Tries:
 
     A try is counted when it starts and taken back when the password was
     right, so tries sent at once are held as tries sent one by one are.
-    An address of the newer kind counts as the network it is in, since
-    whoever has one has all of that network's.
+    An address counts as ``network_of`` says, so one IPv6 network is one
+    place.
 
     It is counted in this process. Replicas each count their own, which
     makes the most a guesser gets that many times higher and no more.
@@ -346,9 +345,7 @@ class Tries:
 
     @staticmethod
     def _keys(username: str, address: str) -> tuple[tuple[str, str], tuple[str, str]]:
-        if ":" in address:
-            with contextlib.suppress(ValueError):
-                address = str(ipaddress.ip_network(f"{address}/64", strict=False))
+        address = network_of(address)
         return (username.lower(), address), ("", address)
 
     def _recent(self, key: tuple[str, str]) -> list[float]:

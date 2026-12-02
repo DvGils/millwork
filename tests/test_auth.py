@@ -858,6 +858,17 @@ def test_tries_sent_at_once_are_counted_as_they_start() -> None:
     assert tries.begin("cy", "2001:db8:1:3::1")
 
 
+def test_ipv4_visitors_of_a_listener_on_both_are_not_one_place() -> None:
+    tries = auth.Tries()
+    # More wrong passwords than one address gets, each from another host.
+    for n in range(auth.Tries.ADDRESS + 5):
+        assert tries.begin(f"user{n}", f"::ffff:198.51.100.{n}")
+    # One host is the same place however its address is written.
+    for _ in range(auth.Tries.PAIR):
+        assert tries.begin("ada", "::ffff:203.0.113.7")
+    assert not tries.begin("ada", "203.0.113.7")
+
+
 def test_only_so_many_names_and_addresses_are_remembered() -> None:
     tries = auth.Tries()
     for n in range(auth.Tries.KEPT):

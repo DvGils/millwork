@@ -26,6 +26,7 @@ from millwork.protocol import (
     pack,
     unpack_client,
 )
+from millwork.proxy import network_of
 from millwork.session import Session, zone_of
 from millwork.shell import root_of
 from millwork.visitors import Visitor
@@ -133,7 +134,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
         session.client = (
             f"user:{user.id}"
             if user is not None
-            else f"addr:{ws.client.host if ws.client else '?'}"
+            else f"addr:{network_of(ws.client.host) if ws.client else '?'}"
         )
         if (
             user is None

@@ -934,9 +934,15 @@ class App:
         if self.components_dir is None:
             return PlainTextResponse("Not found", status_code=404)
         name = request.path_params["name"]
-        base = self.components_dir.resolve()
-        path = (base / f"{name}.jsx").resolve()
-        if not path.is_relative_to(base) or not path.is_file():
+        try:
+            base = self.components_dir.resolve()
+            path = (base / f"{name}.jsx").resolve()
+            found = path.is_relative_to(base) and path.is_file()
+        except (OSError, ValueError):
+            # A name no file can have: too long, or with a character a path
+            # cannot hold.
+            found = False
+        if not found:
             return PlainTextResponse("Not found", status_code=404)
         # Asked for by its current version, the source may be kept for good; the
         # URL changes with the content. Any other request is revalidated each time.

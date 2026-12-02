@@ -3,6 +3,29 @@
 Notable changes to millwork. Before 1.0 the API may move between minor
 versions; a release says so here when it does.
 
+## 0.8.3
+
+### Bug fixes
+
+- The session cap per client counts an IPv6 address as its /64 network,
+  as the count of wrong passwords does. Each address was a client of its
+  own, so one machine with a network of them could open sessions up to
+  the cap of the process, and end the sessions that were waiting for
+  their tab to come back.
+- Wrong passwords from IPv4 visitors are counted by each one's address
+  when the server's socket takes both kinds of address. Their addresses
+  arrive written as IPv6 ones there, and all of them counted as one
+  place, so thirty wrong passwords a minute from anyone turned every
+  IPv4 visitor's sign-in away.
+- The source of a custom component is asked for by name, and a name no
+  file can have, one that is too long say, is answered with 404. It was
+  a 500 with a traceback in the log.
+
+### The manual
+
+- App options says what a client is for the session cap, and Providers
+  that an IPv6 address counts as its network.
+
 ## 0.8.2
 
 ### Bug fixes

@@ -54,7 +54,9 @@ app = mw.App(
   those in grace included. Over the client's cap, that client's session
   longest without a tab makes room. Over the process cap, anyone's does. A
   new session is refused only when every one still has a tab. A tab that
-  comes back to a session that made room starts a new one.
+  comes back to a session that made room starts a new one. A client is
+  the signed-in user, or the visitor's address without one, and an IPv6
+  address counts as its /64 network.
 - `threads` sizes the pool that runs sync tasks. The default is Python's.
 - `keep_alive=True` makes every open tab fetch the health route every
   thirty seconds, for a host that stops an idle process. By default a tab
