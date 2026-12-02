@@ -198,7 +198,8 @@ def test_unobserved_failure_toasts(tmp_path: Path) -> None:
         send(ws, {"type": "event", "node": "root/fail", "name": "click"})
         msgs = drain_until(ws, lambda m: m.get("type") == "command" and m.get("name") == "toast")
         toast = msgs[-1]["args"]
-        assert toast["tone"] == "destructive" and "Breaking failed: kaput" in toast["message"]
+        assert toast["tone"] == "destructive"
+        assert toast["message"] == "Breaking failed: Something went wrong."
         session = next(iter(app.sessions.values()))
         assert session.state.run.status == "failed" and session.state.run.error.type == "ValueError"
 
@@ -389,10 +390,103 @@ async def test_parallel_steps_stay_siblings_and_a_timeout_stops_the_worker(tmp_p
         await page.click("slow")
         task = page.state.run
         assert task.status == "failed" and task.cancelled and task.error.type == "TimeoutError"
+        # That it ran out of time is the task's to say, and the person is told.
+        assert page.toasts == ["Grind failed: task 'Grind' exceeded 0.05 s"]
         await asyncio.sleep(0.03)
         n = len(ticks)
         await asyncio.sleep(0.1)  # the thread is the thing under test: it stopped at its check
         assert len(ticks) == n and n < 100
+
+
+async def test_the_words_of_an_exception_the_work_did_not_mean_stay_with_the_app() -> None:
+    from millwork.testing import TestApp
+
+    class Run(BaseModel):
+        job: mw.Task | None = None
+
+    def make(debug: bool) -> mw.App:
+        app = mw.App("read", state=Run, public=None, debug=debug)
+
+        async def read() -> None:
+            raise OSError("no route to db-7.internal")
+
+        def start(s: mw.Session[Run], _: Any) -> None:
+            s.state.job = s.task(read, label="Read")
+
+        @app.page("/")
+        def home(s: mw.Session[Run]) -> ui.Component:
+            job = s.state.job
+            return ui.Page(
+                ui.Button("go", key="go", on_click=start),
+                ui.Progress(task=job, key="bar") if job else None,
+            )
+
+        return app
+
+    async with TestApp(make(debug=False), strict=False).open("/") as page:
+        await page.click("go")
+        # The page and the toast have the theme's line.
+        assert page.tree["root/bar"].props["task"]["error"] == {
+            "type": "Error",
+            "message": "Something went wrong.",
+        }
+        assert page.toasts == ["Read failed: Something went wrong."]
+        # The app reads what was raised.
+        error = page.state.job.error
+        assert (error.type, error.message) == ("OSError", "no route to db-7.internal")
+    # In debug mode the person at the page is the developer.
+    async with TestApp(make(debug=True), strict=False).open("/") as page:
+        await page.click("go")
+        assert page.tree["root/bar"].props["task"]["error"] == {
+            "type": "OSError",
+            "message": "no route to db-7.internal",
+        }
+        assert page.toasts == ["Read failed: no route to db-7.internal"]
+
+
+async def test_a_wait_that_ran_out_inside_the_work_is_the_works_own_failure() -> None:
+    from millwork.testing import TestApp
+
+    class Run(BaseModel):
+        job: mw.Task | None = None
+
+    app = mw.App("wait", state=Run, public=None)
+
+    async def fetch() -> None:
+        raise TimeoutError("no answer from the archive")
+
+    async def wait() -> None:
+        await asyncio.wait_for(asyncio.Event().wait(), 0.01)
+
+    @app.page("/")
+    def home(s: mw.Session[Run]) -> ui.Component:
+        return ui.Page(
+            ui.Button("go", key="go", on_click=start),
+            ui.Button("timed", key="timed", on_click=timed),
+            ui.Button("wait", key="wait", on_click=waits),
+        )
+
+    def start(s: mw.Session[Run], _: Any) -> None:
+        s.state.job = s.task(fetch, label="Fetch")
+
+    def timed(s: mw.Session[Run], _: Any) -> None:
+        s.state.job = s.task(fetch, label="Fetch", timeout=60)
+
+    def waits(s: mw.Session[Run], _: Any) -> None:
+        s.state.job = s.task(wait, label="Wait", timeout=60)
+
+    async with TestApp(app, strict=False).open("/") as page:
+        # With no time of its own to run out of, and with time left.
+        for button in ("go", "timed"):
+            await page.click(button)
+            assert page.state.job.error.message == "no answer from the archive"
+            assert not page.state.job.cancelled
+        assert page.toasts == ["Fetch failed: Something went wrong."] * 2
+        # A wait of the work's own that ran out is not the task's either.
+        await page.click("wait")
+        assert page.state.job.error.type == "TimeoutError" and not page.state.job.cancelled
+        assert "exceeded" not in page.state.job.error.message
+        assert page.toasts[-1] == "Wait failed: Something went wrong."
 
 
 async def test_a_task_may_live_in_a_state_model(tmp_path: Path) -> None:

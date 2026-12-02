@@ -440,7 +440,7 @@ async def test_a_failed_task_is_reported_and_a_toast_button_presses_once(tmp_pat
 
     async with TestApp(app, strict=False).open("/") as page:
         await page.click("boom")
-        assert page.toasts == ["Explode failed: the task broke"]
+        assert page.toasts == ["Explode failed: Something went wrong."]
         assert [where for where, _ in page.failures] == ["the task 'Explode'"]
         await page.click("delete")
         await page.toast_action("Undo")

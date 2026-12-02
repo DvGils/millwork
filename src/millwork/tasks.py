@@ -87,6 +87,10 @@ class Task[T]:
         self.started_at: dt.datetime | None = None
         self.finished_at: dt.datetime | None = None
         self.error: TaskError | None = None
+        # Whether the words of the error are for the person: what the work
+        # raised as ``Failed``, and the task's own for work that ran out of
+        # its time.
+        self._said_why = False
         self.quiet = quiet
 
         self._session = session
@@ -191,8 +195,20 @@ class Task[T]:
             "steps": [s.model_dump(mode="json") for s in self.steps],
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "finished_at": self.finished_at.isoformat() if self.finished_at else None,
-            "error": self.error.model_dump() if self.error else None,
+            "error": shown.model_dump() if (shown := self._error_shown()) else None,
         }
+
+    def _error_shown(self) -> TaskError | None:
+        """The error as the person gets it, on the page and in a toast. The
+        words of ``Failed`` are meant for them, and those for work that ran
+        out of its time are the task's own. The words of any other
+        exception are for whoever runs the app: they can name a table, a
+        host or a path. The person gets the theme's own line for those, and
+        the log has the rest. In debug mode the person is the developer,
+        and gets the words."""
+        if self.error is None or self._said_why or self._session.app.debug:
+            return self.error
+        return TaskError(type="Error", message=self._session.text("something_went_wrong"))
 
     # ------------------------------------------------------------- control
 
@@ -265,6 +281,8 @@ class Task[T]:
 
         token = context.bind(self._session)
         reporter_token = _reporter.set(Reporter(self))
+        # The time the work has, when it has one.
+        limit = asyncio.timeout(timeout) if timeout else None
         try:
             coro: Any
             if inspect.iscoroutine(work):
@@ -279,7 +297,11 @@ class Task[T]:
                 raise TypeError(
                     f"task work is a coroutine or a callable, not {type(work).__name__}"
                 )
-            result = await asyncio.wait_for(coro, timeout) if timeout else await coro
+            if limit is None:
+                result = await coro
+            else:
+                async with limit:
+                    result = await coro
         except asyncio.CancelledError:
             # However the cancellation came, work in a thread is told too.
             self._cancel_flag.set()
@@ -288,10 +310,14 @@ class Task[T]:
         except Cancelled:
             self._finish("cancelled")
             return
-        except TimeoutError:
+        except TimeoutError as exc:
+            if limit is None or not limit.expired():
+                # The work's own, from a wait or a socket inside it.
+                self._fail(exc)
+                return
             # A worker thread cannot be interrupted: the flag makes its next check() stop it.
             self._cancel_flag.set()
-            self._fail(TimeoutError(f"task {self.label!r} exceeded {timeout} s"))
+            self._fail(TimeoutError(f"task {self.label!r} exceeded {timeout} s"), ours=True)
             return
         except Exception as exc:
             self._fail(exc)
@@ -302,7 +328,9 @@ class Task[T]:
         self._result = result
         self._finish("done")
 
-    def _fail(self, exc: BaseException) -> None:
+    def _fail(self, exc: BaseException, *, ours: bool = False) -> None:
+        """End as failed with what was raised. ``ours`` says the words of
+        ``exc`` are the task's own and not the work's."""
         if isinstance(exc, Failed):
             # The work ended itself this way, and said why.
             log.info("task %s (%s) failed: %s", self.label, self.id, exc)
@@ -314,6 +342,7 @@ class Task[T]:
         else:
             log.exception("task %s (%s) failed", self.label, self.id, exc_info=exc)
         self.error = TaskError(type=type(exc).__name__, message=str(exc) or type(exc).__name__)
+        self._said_why = ours or isinstance(exc, Failed)
         self._finish("failed", exc)
 
     def _finish(self, status: Status, exc: BaseException | None = None) -> None:
@@ -349,8 +378,9 @@ class Task[T]:
             # harness most of all. One the work raised as ``Failed`` is told
             # to the person and is nothing that went wrong in the app.
             if not self.quiet:
+                shown = self._error_shown()
                 self._session.toast(
-                    f"{self.label} failed: {self.error.message if self.error else ''}",
+                    f"{self.label} failed: {shown.message if shown else ''}",
                     tone="destructive",
                 )
             if not isinstance(exc, Failed):

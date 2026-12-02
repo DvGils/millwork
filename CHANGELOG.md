@@ -7,6 +7,18 @@ versions; a release says so here when it does.
 
 ### Bug fixes
 
+- **A task shows the words of `mw.Failed` to the person, and of no other
+  exception.** A task that failed showed the words of whatever it raised,
+  under the bar, at the steps and in the toast, and they can name a
+  table, a host or a path. Outside debug mode the page now says
+  "Something went wrong." in their place, as a chat does for a reply
+  that raised. The log has the words, and so has `task.error` for the
+  app. A task that raised `ValueError("the file is empty")` to tell the
+  person so raises `mw.Failed` for it.
+- Work that raised a `TimeoutError` of its own, from a wait or a socket
+  inside it, ended its task as one that ran past its `timeout=`, with
+  "exceeded None s" when it had none. The task fails with what the work
+  raised.
 - `s.reset(key)` went to the tab before the drawing that came with it. A
   handler that changed the state behind a `default=` and then called
   `s.reset` put the component back to the default it had before, so a
@@ -32,6 +44,7 @@ versions; a release says so here when it does.
 
 ### The manual
 
+- Tasks says which words of a failed task the person sees.
 - Files says that the callable of a `ui.Download` takes no arguments.
 - Charts says that the slots of `colors` run from 1 to 5.
 - Data says what a table of the last lines of a log sends.
