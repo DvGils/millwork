@@ -36,6 +36,17 @@ const buttonVariant: Record<string, "default" | "secondary" | "outline" | "ghost
 
 const buttonSize: Record<string, "sm" | "default" | "lg"> = { sm: "sm", md: "default", lg: "lg" };
 
+// As wide as what it says and no wider than where it sits, and as high as
+// what it says needs. A column does not stretch it, nor does a grid or a
+// row whose other cells are taller. A label too long for the place it has
+// wraps: the height is the least a button of its size has.
+const buttonFit: Record<string, string> = {
+  sm: "h-fit min-h-7 py-0.5",
+  md: "h-fit min-h-8 py-1",
+  lg: "h-fit min-h-9 py-1",
+};
+const fits = (size: unknown, cls: unknown) => cn("w-fit max-w-full whitespace-normal", buttonFit[String(size ?? "md")] ?? buttonFit.md, cls as string);
+
 export const Button: Renderer = ({ props, emit }) => {
   const Icon = icon(props.icon);
   const label = String(props.label ?? "");
@@ -64,7 +75,7 @@ export const Button: Renderer = ({ props, emit }) => {
           buttonVariants({
             variant: buttonVariant[String(props.variant ?? "primary")],
             size: buttonSize[String(props.size ?? "md")],
-            className: props.cls as string,
+            className: fits(props.size, props.cls),
           }),
         )}
       >
@@ -79,7 +90,7 @@ export const Button: Renderer = ({ props, emit }) => {
       disabled={Boolean(props.disabled) || Boolean(props.loading)}
       title={props.tooltip ? String(props.tooltip) : undefined}
       onClick={props.on_click ? click : undefined}
-      className={props.cls as string}
+      className={fits(props.size, props.cls)}
       type={props.form ? "submit" : "button"}
       form={props.form ? `mw-form-${String(props.form)}` : undefined}
     >

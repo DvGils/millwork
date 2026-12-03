@@ -55,7 +55,7 @@ def remove(s, _, note_id):
 def example(s):
     board = s.state.board
     return ui.Stack(
-        ui.Button("Add a note", variant="outline", on_click=add, disabled=len(board.notes) >= ROOM, cls="self-start"),
+        ui.Button("Add a note", variant="outline", on_click=add, disabled=len(board.notes) >= ROOM),
         *(
             ui.Card(
                 ui.Input(value=note.title, placeholder="Title", max_length=80, on_change=partial(edit, note_id=i, field="title")),

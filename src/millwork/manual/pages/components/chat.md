@@ -175,7 +175,6 @@ def example(s):
             "Take the assistant away" if st.shown else "Add an assistant to this page",
             variant="outline",
             on_click=lambda s, _: setattr(st, "shown", not st.shown),
-            cls="self-start",
         ),
         ui.Assistant(
             ui.Chat(

@@ -77,6 +77,10 @@ when the component is made, with the closest names in the error. It can
 also be a file of the app's own, as [Icon](/components/text#icon)
 describes.
 
+A button is as wide as its label, also on a line of its own, and
+`cls="w-full"` makes it as wide as where it sits. A label too long for
+that place wraps.
+
 A Copy button is a button whose handler calls `s.clipboard(text)`, which
 puts the text on the clipboard of the person's browser and says
 "Copied". A browser has a clipboard only for a page served over HTTPS or

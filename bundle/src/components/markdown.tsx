@@ -96,7 +96,7 @@ function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]
             className ? (
               <code className={className}>{children}</code>
             ) : (
-              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]">{children}</code>
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em] wrap-anywhere">{children}</code>
             ),
           pre: ({ children }) => (
             <div className={tight ? "my-2" : "my-3"}>
@@ -104,7 +104,8 @@ function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]
             </div>
           ),
           table: ({ children }) => (
-            <div className="my-2 overflow-auto">
+            // A table scrolls sideways, so a name in a cell stays whole.
+            <div className="my-2 overflow-auto [&_code]:wrap-break-word">
               <table className="w-full text-sm [&_td]:border-t [&_td]:px-2 [&_td]:py-1 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left">{children}</table>
             </div>
           ),

@@ -53,7 +53,9 @@ export function Question({ data, live, onAnswer }: { data: Asked; live: boolean;
       {options.map((o) => {
         const I = icon(o.icon);
         return (
-          <Button key={o.value} type="button" size="sm" variant={o.value === data.primary ? "default" : "outline"} disabled={pressed !== null} onClick={() => press(o.value)}>
+          // An option may say more than fits on a line of the thread: it
+          // is as wide as the question at most, and what it says wraps.
+          <Button key={o.value} type="button" size="sm" variant={o.value === data.primary ? "default" : "outline"} disabled={pressed !== null} onClick={() => press(o.value)} className="h-auto min-h-7 max-w-full justify-start py-0.5 text-left whitespace-normal">
             {I ? <I /> : null}
             {o.label}
           </Button>
@@ -64,18 +66,18 @@ export function Question({ data, live, onAnswer }: { data: Asked; live: boolean;
 
   const answered = chosen ? (
     <div className="flex items-center gap-1.5 text-sm font-medium">
-      {Check ? <Check className="size-4 text-muted-foreground" /> : null}
+      {Check ? <Check className="size-4 shrink-0 text-muted-foreground" /> : null}
       {chosen.label}
     </div>
   ) : (
     <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-      {None ? <None className="size-4" /> : null}
+      {None ? <None className="size-4 shrink-0" /> : null}
       {t("not_answered")}
     </div>
   );
 
   return (
-    <div data-slot="question" data-open={open ? "" : undefined} role="group" aria-label={data.question} className={cn("flex w-fit flex-col gap-1.5 rounded-xl border p-3 text-sm", open && "bg-card")}>
+    <div data-slot="question" data-open={open ? "" : undefined} role="group" aria-label={data.question} className={cn("flex w-fit max-w-full flex-col gap-1.5 rounded-xl border p-3 text-sm", open && "bg-card")}>
       <div className={cn(open ? "font-medium" : "text-muted-foreground")}>{data.question}</div>
       {open && data.description ? <div className="text-muted-foreground">{data.description}</div> : null}
       {open ? buttons : answered}

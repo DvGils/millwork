@@ -3,6 +3,31 @@
 Notable changes to millwork. Before 1.0 the API may move between minor
 versions; a release says so here when it does.
 
+## 0.8.4
+
+### Bug fixes
+
+- **A button is as wide as its label.** One on a line of its own, in a
+  stack, a card or a grid, was stretched to the full width. `cls="w-full"`
+  gives a button that width. A button in the footer of a dialog fills
+  the footer on a narrow screen, as before.
+- A button is never wider than the place it sits in, and a label too
+  long for it wraps. It ran out of its container before, which on a
+  phone is off the screen.
+- The options of a question in a chat stay inside the question. A long
+  one wraps.
+- Inline code in Markdown breaks at the edge of its paragraph. A long
+  name ran past it before, and off the edge of a phone's screen.
+- A custom component is compiled once for a page, however many of it
+  the page holds. Every one of them compiled it for itself when they
+  were drawn together, so a list of a hundred rows compiled it a hundred
+  times. One that is compiled already is drawn at once, where a row
+  added to a list showed an empty place first.
+
+### The manual
+
+- The custom component in Custom wraps on a narrow screen.
+
 ## 0.8.3
 
 ### Bug fixes
