@@ -1,6 +1,7 @@
 # Every push and pull request: the Python checks on every released Python
 # millwork allows, the tests again on the oldest dependencies it allows, the
-# bundle's checks, and a build that must reproduce the committed bundle.
+# bundle's checks, a build that must reproduce the committed bundle, and the
+# wheel as a release builds it.
 name: CI
 
 on:
@@ -90,11 +91,46 @@ jobs:
       - run: pnpm exec tsc -b
       - run: pnpm exec vitest run
       - run: pnpm build
-      - name: The committed bundle is the built bundle
+      # The build writes the bundle and the icon list into the package. Both
+      # are committed, so a fresh build changes no file.
+      - name: The committed tree is what the build gives
         working-directory: .
         run: |
-          if [ -n "$(git status --porcelain src/millwork/_bundle/dist)" ]; then
-            git status --porcelain src/millwork/_bundle/dist
-            echo "src/millwork/_bundle/dist differs from a fresh build; run the build and commit it" >&2
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "the tree differs from a fresh build of the bundle; run the build and commit it" >&2
+            exit 1
+          fi
+
+  # The steps of the release's wheel job that need no tag, so a change that
+  # would stop a release there is seen here first.
+  wheel:
+    name: Wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+          enable-cache: false
+      - name: Build the wheel
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          uv build --wheel --out-dir dist
+          ls -l dist
+          sha256sum dist/*.whl
+      - name: One wheel, of this version, from the tree as it was committed
+        run: |
+          if [ "$(ls dist)" != "millwork-$(uv version --short)-py3-none-any.whl" ]; then
+            echo "dist holds something other than the wheel of this version" >&2
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "the build of the wheel changed the tree" >&2
             exit 1
           fi

@@ -38,6 +38,10 @@ jobs:
           SEEDS: ${{ inputs.seeds || '4000' }}
           STEPS: ${{ inputs.steps || '70' }}
         run: |
+          # Both are numbers, and are read as numbers below.
+          case "$SEEDS$STEPS" in
+            "" | *[!0-9]*) echo "seeds and steps are whole numbers" >&2; exit 1 ;;
+          esac
           # The day's number, times the seeds of a whole night, plus this part's share.
           day=$(( $(date -u +%s) / 86400 ))
           start=$(( day * SEEDS * 4 + ${{ matrix.part }} * SEEDS ))
@@ -49,6 +53,9 @@ jobs:
           SEEDS: ${{ inputs.seeds || '4000' }}
           STEPS: ${{ inputs.steps || '70' }}
         run: |
+          case "$SEEDS$STEPS" in
+            "" | *[!0-9]*) echo "seeds and steps are whole numbers" >&2; exit 1 ;;
+          esac
           day=$(( $(date -u +%s) / 86400 ))
           start=$(( day * SEEDS * 4 + ${{ matrix.part }} * SEEDS ))
           uv run python tests/lifecycle_fuzz.py --start "$start" --seeds "$SEEDS" --steps "$STEPS" --shrink | head -200

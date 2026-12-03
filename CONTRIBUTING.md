@@ -133,6 +133,16 @@ Branch from `main` and keep a pull request to one topic. A commit message
 says what changed in a sentence, and the body says why when the diff does
 not. The maintainer merges, and releases are cut from a tag.
 
+A release builds its wheel in a job of its own, from the tagged commit
+and nothing else, and the job that publishes runs no code from the
+repository or from what it is built and tested with. The wheel on PyPI
+can be built again from its tag, byte for byte.
+
+```
+SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build --wheel
+sha256sum dist/*.whl
+```
+
 ## The README's GIF
 
 The GIF in the README comes from `.github/readme/demo.py`, an app of a
