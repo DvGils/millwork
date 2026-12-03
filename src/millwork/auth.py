@@ -12,12 +12,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import contextlib
 import datetime as dt
 import hashlib
 import hmac
 import inspect
-import ipaddress
 import json
 import logging
 import math
@@ -39,6 +37,7 @@ from millwork import context
 from millwork.access import Forbidden
 from millwork.icons import check_icon
 from millwork.nodes import Component, Tree, build
+from millwork.proxy import network_of
 from millwork.scope import Scope
 from millwork.shell import root_of
 from millwork.theme import _check_path
@@ -50,6 +49,11 @@ STATE_LIFETIME = 180
 AUTH_COOKIE = "mw_auth"
 STATE_COOKIE = "mw_oauth_state"
 TOKEN_LIMIT = 8192
+# The most a sign-in may post: a name and a password, with room to spare.
+LOGIN_BODY_LIMIT = 16 * 1024
+# The longest name and password a sign-in is tried with.
+USERNAME_LIMIT = 256
+PASSWORD_LIMIT = 1024
 
 
 def _b64(data: bytes) -> str:
@@ -329,8 +333,8 @@ class Tries:
 
     A try is counted when it starts and taken back when the password was
     right, so tries sent at once are held as tries sent one by one are.
-    An address of the newer kind counts as the network it is in, since
-    whoever has one has all of that network's.
+    An address counts as ``network_of`` says, so one IPv6 network is one
+    place.
 
     It is counted in this process. Replicas each count their own, which
     makes the most a guesser gets that many times higher and no more.
@@ -346,9 +350,7 @@ class Tries:
 
     @staticmethod
     def _keys(username: str, address: str) -> tuple[tuple[str, str], tuple[str, str]]:
-        if ":" in address:
-            with contextlib.suppress(ValueError):
-                address = str(ipaddress.ip_network(f"{address}/64", strict=False))
+        address = network_of(address)
         return (username.lower(), address), ("", address)
 
     def _recent(self, key: tuple[str, str]) -> list[float]:
@@ -564,19 +566,30 @@ def hash_password(password: str) -> str:
     return "scrypt$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
 
 
-def check_password(password: str, stored: str) -> bool:
+def check_password(password: str, stored: str | None) -> bool:
+    """Whether ``password`` is the one ``stored`` was made of, by
+    ``hash_password``. With no ``stored``, which is what a name nobody has
+    comes to, the answer is no after the same work, so that how long a
+    wrong sign-in takes does not say which names are users."""
+    salt, expected = b"\0" * 16, None
     try:
-        scheme, salt_b64, digest_b64 = stored.split("$")
-        if scheme != "scrypt":
-            return False
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(digest_b64)
+        scheme, salt_b64, digest_b64 = (stored or "").split("$")
+        if scheme == "scrypt":
+            salt, expected = base64.b64decode(salt_b64), base64.b64decode(digest_b64)
     except ValueError:
-        return False
+        pass
+    # Half of a character pair, which no keyboard types, is still a password
+    # that is wrong.
     digest = hashlib.scrypt(
-        password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024
+        password.encode("utf-8", "surrogatepass"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+        maxmem=64 * 1024 * 1024,
     )
-    return hmac.compare_digest(digest, expected)
+    return expected is not None and hmac.compare_digest(digest, expected)
 
 
 # ------------------------------------------------------------------ the configuration
@@ -689,8 +702,21 @@ class Auth:
         self.app = app
         self.debug = debug
         self.origins = list(origins or [])
-        if any(isinstance(p, Dev) for p in self.providers.values()) and not debug:
-            raise RuntimeError("the Dev auth provider is only allowed with App(debug=True)")
+
+    @property
+    def has_dev(self) -> bool:
+        return any(isinstance(p, Dev) for p in self.providers.values())
+
+    def starting(self, debug: bool) -> None:
+        """The app starts, in debug mode or not. That is when ``Dev`` is
+        allowed or refused, since ``--debug`` on the command line turns the
+        mode on after the app was made."""
+        self.debug = debug
+        if self.has_dev and not debug:
+            raise RuntimeError(
+                "the Dev auth provider is only allowed in debug mode: "
+                "--debug on the command line, or App(debug=True)"
+            )
 
     # ------------------------------------------------------------- tokens
 
@@ -1042,7 +1068,7 @@ class Auth:
     def _log_id(self, value: str) -> str:
         if self.log_identity == "hashed":
             return hashlib.sha256(value.encode()).hexdigest()[:12]
-        return value
+        return one_line(value)
 
     # ------------------------------------------------------------- the routes
 
@@ -1055,17 +1081,20 @@ class Auth:
         # cannot send one without a preflight) from the same origin.
         content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if content_type != "application/json" or not _same_origin(request, self.origins):
-            return JSONResponse({"reason": "bad request"}, status_code=400)
+            return _unread()
         try:
-            body = await request.json()
+            body = await _small_json(request, LOGIN_BODY_LIMIT)
         except Exception:
-            return JSONResponse({"reason": "bad request"}, status_code=400)
+            return _unread()
         if not isinstance(body, dict):
             return JSONResponse({"reason": "bad request"}, status_code=400)
         username = str(body.get("username") or "").strip()
         password = str(body.get("password") or "")
         if not username or not password:
             return JSONResponse({"reason": "username and password are required"}, status_code=400)
+        if len(username) > USERNAME_LIMIT or len(password) > PASSWORD_LIMIT:
+            # Before the count of tries and the log hold what was sent.
+            return JSONResponse({"reason": "bad request"}, status_code=400)
         who = request.client.host if request.client else "?"
         if not self._tries.begin(username, who):
             reason = "too many wrong passwords, try again in a minute"
@@ -1174,7 +1203,9 @@ class Auth:
             return self._login_redirect(request, "/", "Sign-in expired, try again.")
         next_path = _safe_next(state_data.get("next"))
         if q.get("error") or not q.get("code") or not q.get("state"):
-            log.warning("oauth %s returned %s", provider.id, q.get("error") or "no code")
+            log.warning(
+                "oauth %s returned %s", provider.id, one_line(q.get("error") or "no code", 100)
+            )
             return self._login_redirect(request, next_path, "Sign-in was cancelled.")
         if not hmac.compare_digest(str(state_data.get("state")).encode(), q["state"].encode()):
             return self._login_redirect(request, next_path, "Sign-in state did not match.")
@@ -1249,6 +1280,10 @@ class Auth:
             return user
         for provider in self.providers.values():
             if isinstance(provider, Dev):
+                if not self.debug:
+                    # An app that was never started was never refused. Outside
+                    # debug mode nobody is the Dev user all the same.
+                    continue
                 return await now(f"user:{provider.user.id}", provider.user, "dev")
             if isinstance(provider, Headers):
                 if not scope.get("millwork.proxied"):
@@ -1282,6 +1317,37 @@ class Auth:
             if isinstance(provider, Headers):
                 return provider.sign_out or False
         return None
+
+
+def one_line(text: str, most: int = 300) -> str:
+    """Text a visitor sent, as it goes into the log: on one line, whatever
+    it holds, and no longer than ``most``."""
+    cut = text[:most]
+    plain = "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in cut)
+    return plain + ("..." if len(text) > most else "")
+
+
+async def _small_json(request: Request, most: int) -> Any:
+    """The JSON a request carries, when its body is ``most`` bytes or fewer.
+    A longer one raises ``ValueError``: at once when the request says how
+    long it is, and otherwise at the part that takes it past ``most``, which
+    is not kept. So what is held of a body is never more than ``most``."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > most:
+        raise ValueError("the body is too long")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > most:
+            raise ValueError("the body is too long")
+        body += chunk
+    return json.loads(bytes(body))
+
+
+def _unread() -> Response:
+    """The answer to a request whose body was not read to its end. The
+    connection is closed with it, since the server would go on taking what
+    is left of the body for as long as the client sends it."""
+    return JSONResponse({"reason": "bad request"}, status_code=400, headers={"Connection": "close"})
 
 
 def _same_origin(request: Request, origins: list[str]) -> bool:

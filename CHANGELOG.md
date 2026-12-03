@@ -3,6 +3,147 @@
 Notable changes to millwork. Before 1.0 the API may move between minor
 versions; a release says so here when it does.
 
+## 0.8.3
+
+### Bug fixes
+
+- **millwork needs Starlette 1.3.1 or newer.** It allowed versions back
+  to 0.47, and those have known vulnerabilities on routes millwork
+  serves to anyone. On a Starlette before 0.49.1 a request for a file of
+  the bundle with a long `Range` header held the whole process for
+  seconds, and every session with it. On Windows, a Starlette before
+  1.1.0 could be made to connect to another host with the account the
+  app runs as. 1.3.1 is the oldest version with no known vulnerability,
+  the ones in how a request's own address is read included. An
+  environment that holds Starlette back, with an older FastAPI say, has
+  to move it.
+- **A form's submit is checked against the form on the page.** The
+  server checked a draft against the model alone, so a tab could send a
+  value for a field the form hides or leaves out with `fields`, such as
+  a row's id, and a choice or a number outside what `overrides` allows.
+  A field the form does not show now holds what `initial` held, a row
+  of a list keeps the hidden values of the row it was, and a value
+  outside a field's `choices`, `min`, `max`, date bounds or `max_length`
+  is an issue on the field, unless the field held it when the form
+  opened. A draft is checked against the `initial` it was made from,
+  also when the page has drawn the form with another since. A key the
+  form has no field for no longer reaches the model, so a model with
+  `extra="forbid"` does not report it. A test that
+  submits a draft gets the same check, with its rows taken as the rows
+  the form opened with, in their order. A test that removes or moves
+  rows says which row each one was, with `"@row"`.
+- **A chat's reply draws only the app's own pictures.** A picture is
+  fetched the moment it is drawn, so a model that read a document from
+  someone else could be made to send what it read to their site, as the
+  address of a picture at the end of its answer, with no click. A
+  picture from another site is now a link in a reply. `ui.Chat(...,
+  images="all")` draws every picture as before.
+- **An app that browsers reach directly answers only to names it
+  knows.** Another site's page could give a name of its own the address
+  of the machine an app runs on, localhost included, and then read the
+  app and press its buttons in the visitor's browser, where the app has
+  no sign-in. An app that is not proxied now answers 421 to such a name.
+  It answers to an address, to `localhost`, to a name without a dot, to
+  a name under `.local`, `.lan`, `.home`, `.corp`, `.internal`,
+  `.home.arpa` or `.test`, and to its machine's own name. An app reached
+  by another name without a proxy, through a tunnel say, names it in the
+  new `App(hosts=[...])`, where `*.example.com` stands for every name
+  under one. A proxied app is not checked, since its proxy decides which
+  names reach it.
+- **The default `files` folder is checked before it is swept, and a
+  folder that is another user's stops the app as it starts.** Where
+  another local user had put a link in its place before the app first
+  started, the sweep at startup removed directories of the app's own
+  user. The sweep now removes only directories named for a session.
+- A chat takes a message's command only when it is one of its
+  `commands`, and a question asked with `dismissable=False` is not
+  answered by a `cancel` sent to its dialog.
+- Parsing what one client sends, and checking its forms, is held to
+  about a tenth of the server's time. One socket that sent large nested
+  messages without a pause held every session of the app for as long as
+  it sent, and made the process take a gigabyte. Such a client is now
+  read more slowly, and nobody else waits.
+- A socket has ten seconds to say hello, in a message no longer than a
+  hello is, and 64 from one address may be waiting to. A socket that
+  said nothing was kept for as long as it liked, outside every cap.
+- Only an event in an open question passes the bound on events in
+  flight, with a bound of its own. Any event on a node with `/@ask:` in
+  its name passed it.
+- A tab that sends requests and does not read the replies is read no
+  further until it has. The replies were kept without a bound.
+- A file's declared type is kept only as a plain `type/subtype`, on the
+  server and in the tab. A type such as `application/pdf;,text/html`
+  passed as a PDF and was opened by the browser as a page, in a
+  `ui.Pdf` or from a `ui.FileCard`.
+- **The name of an event or a request is 64 characters at most, on one
+  line**, and a sign-in name goes into the log on one line. A visitor
+  could write lines of their own into the server's log and fill it a
+  megabyte at a time. A custom component whose `events` has a longer
+  name says so when it is made. A sign-in name over 256 characters or a
+  password over 1024 is refused.
+- `auth.check_password(password, None)` says no after the same work as
+  for a wrong password. The check in the manual's example skipped the
+  work for a name nobody has, so its timing told a visitor which names
+  are users. An app that copied it calls
+  `auth.check_password(password, USERS.get(username))` to close that.
+- `auth.Dev` is allowed by `--debug`, as the manual says. It was decided
+  when the app was made, before the flag is read, so an app with `Dev`
+  needed `debug=True` in its source, and carried debug mode and that
+  sign-in wherever it was deployed. It is decided when the app starts.
+- An app in debug mode says so in the log the first time it serves a
+  visitor from another address, or through a tunnel or a proxy on the
+  same machine, since such a visitor reads the text of exceptions and
+  is the `Dev` user where the app has one.
+- Every answer carries the headers against sniffing, framing and
+  referrer leaks. The answer to a route that raised went out without
+  them.
+- Starting an app leaves the files of sessions that are open in another
+  app of the same user. With the default `files` folder, which they
+  share, it removed what such a session had held for over an hour.
+- The manual's search looks at 200 characters and 12 words of a
+  question, and remembers the forms of a bounded number of words. On a
+  manual served with `millwork docs` a visitor could hold the server
+  for seconds with one long question in "Ask the manual", and make its
+  memory grow with every word nobody had asked before.
+- `millwork shot` says so when it runs the browser without its sandbox
+  because it is run as root.
+- The sign-in route takes a body of 16 kB at most, which is room for a
+  name and a password, and closes the connection on a longer one. It
+  read a body of any size into memory before it knew who was asking.
+- The session cap per client counts an IPv6 address as its /64 network,
+  as the count of wrong passwords does. Each address was a client of its
+  own, so one machine with a network of them could open sessions up to
+  the cap of the process, and end the sessions that were waiting for
+  their tab to come back.
+- Wrong passwords from IPv4 visitors are counted by each one's address
+  when the server's socket takes both kinds of address. Their addresses
+  arrive written as IPv6 ones there, and all of them counted as one
+  place, so thirty wrong passwords a minute from anyone turned every
+  IPv4 visitor's sign-in away.
+- The source of a custom component is asked for by name, and a name no
+  file can have, one that is too long say, is answered with 404. It was
+  a 500 with a traceback in the log.
+
+### Features
+
+- `ui.Markdown` and `ui.Chat` take `images`, which says which pictures
+  in the text are drawn: `"all"`, `"own"` for the ones under the app's
+  origin, or `"none"`. A picture that is not drawn is a link to it.
+
+### The manual
+
+- App options says what a client is for the session cap, and Providers
+  that an IPv6 address counts as its network.
+- Chat and Text say which pictures a reply and a Markdown text draw.
+- Form says what a submit is checked against on the server.
+- Deployment says what one visitor's messages may cost the server.
+- Providers shows a password check that takes as long for a name nobody
+  has.
+- Custom says that a component's file is served to anyone, signed in or
+  not.
+- App options and Development say which names an app answers to.
+- Testing says how a submitted draft is checked.
+
 ## 0.8.2
 
 ### Bug fixes

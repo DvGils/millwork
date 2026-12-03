@@ -389,6 +389,9 @@ async def test_what_cannot_be_dismissed_takes_no_close(tmp_path: Path) -> None:
         await page.click("sure")
         with pytest.raises(LookupError, match="cannot be dismissed"):
             await page.answer(None)
+        asked = next(d for d in page.find_all(ui.Dialog) if "@ask:" in d.id)
+        with pytest.raises(LookupError, match="no handler for cancel"):
+            await page.event(asked, "cancel")
         await page.answer(False)
         assert page.state.got == [None, False]
 

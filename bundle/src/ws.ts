@@ -361,8 +361,11 @@ export function fileUrl(id: string): Promise<string> {
     // and any other file is plain bytes at its address. A drawing is the
     // picture it is on a page, and a page of nobody's opened by hand.
     if (type === "image/svg+xml") return dataUrl(parts, type);
-    // The type as it was tested. A blob drops one that is not plain ASCII.
-    const kept = runsNothing(type) ? (/^[\x20-\x7e]+$/.test(mime) ? mime : type) : "application/octet-stream";
+    // The type that was tested and nothing more of what was sent, since a
+    // browser reads the rest of such a line in ways of its own. Text keeps
+    // the encoding it was said to be in.
+    const charset = /;\s*charset=([\w.:-]+)\s*(?:;|$)/i.exec(mime)?.[1];
+    const kept = runsNothing(type) ? (charset ? `${type}; charset=${charset}` : type) : "application/octet-stream";
     return URL.createObjectURL(new Blob(parts as BlobPart[], { type: kept }));
   });
   p.catch(() => fileUrls.delete(id));

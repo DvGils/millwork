@@ -70,6 +70,13 @@ jobs:
       - run: uv pip install --resolution lowest-direct --editable ".[dev]" --group dev
       - run: uv pip list
       - run: .venv/bin/python -m pytest -q
+      # What the wheel names, without the tools of the dev group, which no
+      # install of millwork brings along.
+      - name: No oldest allowed version has a known vulnerability
+        run: |
+          uv pip compile pyproject.toml --extra dev --resolution lowest-direct -q -o oldest.txt
+          cat oldest.txt
+          uvx pip-audit -r oldest.txt --no-deps
 
   bundle:
     name: Bundle

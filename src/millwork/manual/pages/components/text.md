@@ -47,6 +47,14 @@ ui.Stack(
 headings, lists, tables, links and code. `tight=True` removes the outer
 spacing for use inside a card or a table cell.
 
+A picture is fetched from its address the moment it is drawn, and
+`ui.Markdown` draws every picture unless it is told otherwise. For text
+the app did not write, a model's answer or what a visitor typed,
+`images="own"` draws only pictures under the app's own origin and shows
+any other as a link. `images="none"` makes every picture a link. A
+[chat](/components/chat) keeps a reply to the app's own pictures unless
+it is told otherwise.
+
 ```python live
 ui.Markdown("""
 ### A heading inside Markdown

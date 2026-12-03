@@ -1,6 +1,7 @@
 """The manual: every page loads, every live block runs, state survives events."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -238,3 +239,29 @@ def test_load_skips_a_broken_block_and_refuses_a_renamed_model(tmp_path: Path) -
     )
     with pytest.raises(ValueError, match="may not be named Query"):
         state_model([page("/d", query)])
+
+
+def test_a_question_of_any_length_is_searched_as_a_short_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from millwork import manual, search
+
+    asked: list[list[str]] = []
+    real = manual.rank
+
+    def spy(docs: Any, words: Any, **kw: Any) -> Any:
+        asked.append(list(words))
+        return real(docs, words, **kw)
+
+    monkeypatch.setattr(manual, "rank", spy)
+    sections = manual.sections()
+    made_up = " ".join(f"word{n}" for n in range(3000))
+    assert manual.search(sections, made_up) == []
+    assert manual.search(sections, "x" * 20_000) == []
+    assert all(len(words) <= manual.QUERY_WORDS for words in asked)
+    assert all(len(word) <= manual.QUERY_CHARS for words in asked for word in words)
+    # A question a person asks is looked at whole, the word being typed last.
+    assert manual.search(sections, "table selec")
+    assert asked[-1] == ["table", "selec"]
+    # The forms of words nobody has in a document are not kept without end.
+    assert search.forms.cache_info().maxsize == search.FORMS_KEPT

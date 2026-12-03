@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import hmac
 import inspect
 import logging
@@ -22,7 +23,7 @@ import re
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 from urllib.parse import urlencode
@@ -34,7 +35,7 @@ from millwork import context, marks, offers, outline, work
 from millwork.chat import ChatTurn, Thread, UIMessage
 from millwork.connection import REPLACED, Connection, End, Pipe
 from millwork.files import FileRef, Reject, SessionFiles, content_to_file
-from millwork.forms import resolve_files, validate
+from millwork.forms import START, Issue, offered, resolve_files, validate
 from millwork.nodes import Component, Lazy, Tree, build, diff
 from millwork.outbox import Outbox
 from millwork.protocol import (
@@ -61,6 +62,8 @@ from millwork.ui.form import Form
 from millwork.visitors import Visitor, new_id
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
     from millwork.app import App, PageDef
 
 log = logging.getLogger("millwork.session")
@@ -69,6 +72,10 @@ RENDER_COALESCE_SECONDS = 0.05
 # Messages from the tab still being handled; further ones are dropped until
 # the backlog clears, so a flood cannot grow the set of children without bound.
 MAX_INFLIGHT = 64
+# How many of the starts a form has had are kept for the drafts made from
+# them. A form that is drawn with another ``initial`` more often than this
+# under one draft refuses that draft.
+STARTS_KEPT = 16
 # What a session's page is doing: being opened or left, or there to be used.
 SWITCHING, READY = "switching", "ready"
 
@@ -240,6 +247,11 @@ class Session[S]:
         self._found: dict[str, deque[frozenset[str]]] = {}
         # What each form was told is wrong with it at its last submit.
         self._form_issues: dict[str, list[Any]] = {}
+        # What each form on the page has opened with, by the name of the
+        # start, the last one used last. A draft is of the start it was
+        # made from, which is not the form's last when the page has drawn
+        # the form again under a person who is still editing.
+        self._starts: dict[str, dict[str, Any]] = {}
         # Lazy parts to build at the next render whether they show or not.
         self._parts_due: set[str] = set()
         # What events pass through one at a time, in the order they came in,
@@ -1267,12 +1279,17 @@ class Session[S]:
         ]
         if component.attachments is not None:
             files = files[: component.attachments.max_files]
-        self.files.sent(*(ref.id for ref in files))
         # A command is a message on its own: one that takes no words is sent
         # with none.
         command = payload.get("command")
         if not isinstance(command, str) or not command:
             command = None
+        elif all(command != listed.id for listed in component.commands):
+            # No tab of the bundle's sends a command its composer does not list.
+            log.warning("message on %s names a command the chat does not offer", event.node)
+            self._unheard(event, "does not offer that command")
+            return None
+        self.files.sent(*(ref.id for ref in files))
         if not text and not files and command is None:
             return
         parts: list[dict[str, Any]] = []
@@ -1651,6 +1668,14 @@ class Session[S]:
     def _ask_root(self, request: str) -> str:
         return f"{self.tree.root if self.tree else 'root'}/@ask:{request}"
 
+    def _in_an_open_ask(self, node: str) -> bool:
+        """Whether a node is a question that waits for its answer, or is in one."""
+        for request in self._asks:
+            root = self._ask_root(request)
+            if node == root or node.startswith(root + "/"):
+                return True
+        return False
+
     def _answer_ask(self, event: Event, component: Component | None) -> bool:
         """An event inside an open ask: resolve it, or let it through to its own handler."""
         for request, ask in self._asks.items():
@@ -1663,8 +1688,7 @@ class Session[S]:
                 if component.disabled or component.read_only:
                     # No answer: it goes on to be refused like any such submit.
                     return False
-                draft = resolve_files(event.payload, self._form_file(event.node))
-                instance, issues = validate(component.model, draft, self.text)
+                instance, issues, draft = self._form_draft(event.node, component, event.payload)
                 if issues:
                     self.command(
                         "form_issues", node=event.node, issues=[i.model_dump() for i in issues]
@@ -1673,7 +1697,7 @@ class Session[S]:
                 self._files_sent(draft)
                 ask.future.set_result(instance)
                 return True
-            if event.name == "close" and not getattr(component, "dismissable", True):
+            if event.name in ("close", "cancel") and not getattr(component, "dismissable", True):
                 # No answer: it goes on to be refused, as a close of any
                 # dialog that cannot be dismissed.
                 return False
@@ -1839,8 +1863,10 @@ class Session[S]:
         """Put the page on a tab that has nothing of it: no page yet, or the
         failure page."""
         self._render_due = self._render_late = False
-        # What the forms of the page before were told is not this page's.
+        # What the forms of the page before were told is not this page's,
+        # and neither is what they opened with.
         self._form_issues = {}
+        self._starts = {}
         failed_before = self.tree is not None and self.tree is self._failure
         try:
             tree = self._page_tree()
@@ -2105,6 +2131,7 @@ class Session[S]:
                 self._found = {k: v for k, v in self._found.items() if k in tree.nodes}
             if self._form_issues:
                 self._form_issues = {k: v for k, v in self._form_issues.items() if _drawn(tree, k)}
+            self._note_starts(tree)
             return tree
         finally:
             context.unbind(token)
@@ -2116,10 +2143,12 @@ class Session[S]:
         child of the session, which takes its turn if a handler is to run."""
         if self.over:
             return
-        if self._inflight >= MAX_INFLIGHT and "/@ask:" not in event.node:
+        if self._inflight >= MAX_INFLIGHT and not (
+            self._inflight < 2 * MAX_INFLIGHT and self._in_an_open_ask(event.node)
+        ):
             # An answer to an open question resolves a waiting handler and
             # starts no new work, so it passes the bound: the backlog cannot
-            # clear without it.
+            # clear without it. It has a bound of its own, as far again.
             if not self._overflowed:
                 self._overflowed = True
                 log.warning("session %s: %d messages pending, dropping", self.id, MAX_INFLIGHT)
@@ -2222,13 +2251,13 @@ class Session[S]:
             return Plan(handler, (self, None), "a toast action", "toast action failed")
         component = self.tree.components.get(event.node)
         if component is None:
-            log.debug("event %s for unknown node %s", event.name, event.node)
+            log.debug("event %r for unknown node %r", event.name, event.node)
             return None
         if self._asks and self._answer_ask(event, component):
             return None
         veil = offers.veiled(self.tree, event.node, isinstance(component, Custom))
         if veil is not None:
-            log.debug("event %s on node %s dropped, which %s", event.name, event.node, veil)
+            log.debug("event %r on node %r dropped, which %s", event.name, event.node, veil)
             self._unheard(event, veil)
             return None
         if getattr(component, "disabled", False) and not _despite_disabled(component, event):
@@ -2321,8 +2350,7 @@ class Session[S]:
         form: str | None = None
         if event.name == "submit" and isinstance(component, Form):
             form = event.node
-            draft = resolve_files(payload, self._form_file(event.node))
-            instance, issues = validate(component.model, draft, self.text)
+            instance, issues, draft = self._form_draft(event.node, component, payload)
             if issues:
                 self.command(
                     "form_issues", node=event.node, issues=[i.model_dump() for i in issues]
@@ -2343,6 +2371,76 @@ class Session[S]:
             typed=event.name == "change" and isinstance(component, Input | Textarea),
             pressed=_is_press(component, event.name),
         )
+
+    def _note_starts(self, tree: Tree) -> None:
+        """Keep what each form of a tree opens with, next to the last few
+        it opened with before."""
+        starts: dict[str, dict[str, Any]] = {}
+        for node, component in tree.components.items():
+            if not isinstance(component, Form):
+                continue
+            kept = self._starts.get(node, {})
+            drawn = tree.nodes.get(node)
+            opened = drawn.props.get("initial") if drawn is not None else None
+            start = opened.get(START) if isinstance(opened, Mapping) else None
+            if isinstance(start, str):
+                if start in kept:
+                    kept[start] = kept.pop(start)
+                else:
+                    # A copy, since the page may hand the form an object of
+                    # its own and change it afterwards, and the draft is of
+                    # what it held now.
+                    try:
+                        kept[start] = copy.deepcopy(component.initial)
+                    except Exception:
+                        kept[start] = component.initial
+                while len(kept) > STARTS_KEPT:
+                    del kept[next(iter(kept))]
+            if kept:
+                starts[node] = kept
+        self._starts = starts
+
+    def _start_of(self, node: str, form: Form, sent: Any) -> tuple[Any, bool]:
+        """What a draft was made from, and whether that is still known. A
+        draft that names no start is taken to be of the form as it is."""
+        start = sent.get(START) if isinstance(sent, Mapping) else None
+        if not isinstance(start, str):
+            return form.initial, True
+        kept = self._starts.get(node, {})
+        if start not in kept:
+            return None, False
+        # Used last, so the last to go.
+        kept[start] = kept.pop(start)
+        return kept[start], True
+
+    def _form_draft(
+        self, node: str, form: Form, sent: Any
+    ) -> tuple[BaseModel | None, list[Issue], Any]:
+        """What a submit comes to: the instance, or the issues, and the draft
+        they were made of. The draft is first brought back to what the form
+        on the page could have sent, since the tab is not trusted with the
+        fields the form hides or leaves out, nor with a choice or a range
+        that only the form narrows."""
+        drawn = self.tree.nodes.get(node) if self.tree is not None else None
+        spec = drawn.props.get("schema") if drawn is not None else None
+        began = time.perf_counter()
+        initial, known = self._start_of(node, form, sent)
+        if not known:
+            # The rows of the draft say which rows they were of a start that
+            # is not kept any more, so what they hold unshown is not known.
+            said = Issue(pointer="", message=self.text("form_changed"), code="form_changed")
+            return None, [said], sent
+        draft = resolve_files(sent, self._form_file(node))
+        instance: BaseModel | None = None
+        issues: list[Issue] = []
+        if isinstance(spec, Mapping):
+            draft, issues = offered(spec, draft, initial, self.text)
+        if not issues:
+            instance, issues = validate(form.model, draft, self.text)
+        # How long a draft takes to check is for whoever wrote it to say, so
+        # it counts as what reading its client costs.
+        self.app.pace(self.client or "?").took(time.perf_counter() - began)
+        return instance, issues, draft
 
     def _form_file(self, node: str) -> Callable[[str], FileRef | None]:
         """A lookup for the files a form's draft refers to: uploaded for that form, or none."""

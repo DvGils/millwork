@@ -271,6 +271,11 @@ describe("ws request layer", () => {
     // blob without a type, for the browser to guess at.
     expect(await typeAt("T6", "text/plain\u00a0")).toBe("text/plain");
     expect(await typeAt("T7", "text/mar\u212adown")).toBe("text/markdown");
+    // What follows the type is not the type that was tested, and a browser
+    // that finds a second type there goes by that one.
+    expect(await typeAt("T9", "application/pdf;,text/html")).toBe("application/pdf");
+    expect(await typeAt("T10", "text/plain;,text/html")).toBe("text/plain");
+    expect(await typeAt("T11", "text/plain; charset=utf-8;,text/html")).toBe("text/plain; charset=utf-8");
     // A drawing is no blob of this app: it is a data URL, with the bytes in it.
     const svg = await fetched("T8", "image/svg+xml", "<svg>\u00e9</svg>");
     expect(svg).toBe("data:image/svg+xml;base64,PHN2Zz7DqTwvc3ZnPg==");

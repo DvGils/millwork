@@ -35,6 +35,21 @@ export function safeUrl(value: unknown, opts: { image?: boolean } = {}): string 
   return "about:blank";
 }
 
+// Whether the address of a picture, as `safeUrl` let it through, is the
+// app's own: a path or an address under the page's origin, or a picture
+// that is in the page already. Fetching one tells no other site anything.
+export function ownPicture(url: string): boolean {
+  const lower = url.trim().toLowerCase();
+  if (lower.startsWith("blob:") || lower.startsWith("data:image/")) return true;
+  if (lower === "about:blank" || lower.startsWith("mailto:")) return false;
+  if (!/^[a-z][a-z0-9+.-]*:/.test(lower) && !lower.startsWith("//")) return true;
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 // A heading's anchor: what the server computes for the manual's search links.
 export function slugify(text: string): string {
   return text

@@ -808,6 +808,12 @@ class Markdown(Component):
     type: ClassVar[str] = "Markdown"
     content: str = ""
     tight: bool = False
+    images: Literal["all", "own", "none"] = "all"
+    """Which pictures in the text are drawn: all of them, the app's own,
+    or none. A picture is fetched from its address the moment it is drawn,
+    so text the app did not write, a model's answer say, can tell another
+    site whatever it puts in that address. A picture that is not drawn is
+    a link to it."""
 
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 
@@ -819,6 +825,7 @@ class Markdown(Component):
             hidden: bool = False,
             cls: str | None = None,
             tight: bool = False,
+            images: Literal["all", "own", "none"] = "all",
         ) -> None: ...
     else:
 
@@ -1794,6 +1801,16 @@ class Custom(Component):
     props: dict[str, Any] = {}
     events: dict[str, Any] = {}
     on_event: Any = None
+
+    @field_validator("events")
+    @classmethod
+    def _names_a_tab_can_send(cls, events: dict[str, Any]) -> dict[str, Any]:
+        for name in events:
+            if not name or len(name) > 64 or not name.isprintable():
+                raise ValueError(
+                    f"an event's name is 1 to 64 characters on one line, and {name!r} is not"
+                )
+        return events
 
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 

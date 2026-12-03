@@ -8,7 +8,15 @@ from typing import Any
 import pytest
 
 from millwork import connection
-from millwork.connection import LANE_FRAMES, PIPE_FRAMES, Connection, End, Pipe
+from millwork.connection import (
+    LANE_FRAMES,
+    LANE_REPLIES,
+    PIPE_FRAMES,
+    Connection,
+    End,
+    Pace,
+    Pipe,
+)
 from millwork.files import Reject
 from millwork.outbox import Outbox
 from millwork.protocol import Command, Reply, pack, pack_frame
@@ -385,3 +393,50 @@ async def test_closing_fails_every_pipe() -> None:
     with pytest.raises(Reject):
         await pipe.get()
     await asyncio.wait_for(running, 1.0)
+
+
+def test_a_client_is_left_unread_for_as_long_as_its_share_takes_to_catch_up() -> None:
+    now = [100.0]
+    pace = Pace(share=0.1, free=0.1, clock=lambda: now[0])
+    # What a person's tab costs is free.
+    assert pace.took(0.05) == 0 and pace.took(0.05) == 0
+    # Past that, a tenth of the loop: 0.2 seconds over is 2 seconds unread.
+    assert pace.took(0.2) == pytest.approx(2.0)
+    assert not pace.settled
+    now[0] += 2.0
+    assert pace.took(0.0) == 0 and not pace.settled
+    now[0] += 1.0
+    assert pace.settled
+
+
+async def test_the_next_message_is_read_when_the_pace_says_so() -> None:
+    class Owing:
+        def took(self, seconds: float) -> float:
+            return 3600.0
+
+    session, socket, conn, running = await started()
+    conn.pace = Owing()  # type: ignore[assignment]
+    socket.say(type="navigate", path="/a")
+    socket.say(type="navigate", path="/b")
+    await settle()
+    assert session.steps == [("navigate", "/a")]
+    await finish(conn, running)
+
+
+async def test_a_tab_that_does_not_read_its_replies_is_read_no_further() -> None:
+    session, socket, conn, running = await started()
+    await settle()
+    socket.hearing.clear()
+    # One is with the writer, which waits on the socket. The rest wait here.
+    for i in range(LANE_REPLIES + 2):
+        conn.say(Reply(request=str(i), error="no"))
+    await settle()
+    # The reader was waiting for a message, and takes that one.
+    socket.say(type="navigate", path="/a")
+    socket.say(type="navigate", path="/b")
+    await settle()
+    assert session.steps == [("navigate", "/a")]
+    socket.hearing.set()
+    await settle()
+    assert session.steps == [("navigate", "/a"), ("navigate", "/b")]
+    await finish(conn, running)

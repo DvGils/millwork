@@ -261,13 +261,20 @@ def _docs_for(sections: list[Section]) -> list[Doc]:
     return kept[1]
 
 
+# How much of a question is looked at: what the search box takes, and more
+# words than a person asks with. A search costs time for every word, on the
+# loop every visitor shares, so a question of any length costs what this does.
+QUERY_CHARS = 200
+QUERY_WORDS = 12
+
+
 def search(sections: list[Section], query: str, limit: int = 10) -> list[Hit]:
     """Sections that have every word of the query, best first, for the
     search box. A word is found as a whole word, in the form it was asked
     in or another, and among the words a section is known by elsewhere.
     The last word is found while it is still being typed, a name made of
     several as it stands: ``FileUp``, ``clear_on_sub``."""
-    typed = query.split()
+    typed = query[:QUERY_CHARS].split()
     asked = terms(" ".join(typed[:-1]))
     if typed:
         # What is being typed is one word, begun: of a dotted name its
@@ -275,6 +282,8 @@ def search(sections: list[Section], query: str, limit: int = 10) -> list[Hit]:
         last = "".join(re.findall(r"[a-z0-9_]+", typed[-1].lower().rpartition(".")[2]))
         if last and (last not in SMALL or not asked):
             asked = [term for term in asked if term != last] + [last]
+    if len(asked) > QUERY_WORDS:
+        asked = [*asked[: QUERY_WORDS - 1], asked[-1]]
     found = rank(_docs_for(sections), asked, every=True, typing=True)
     return [Hit(f.what, round(f.score), _snippet(f.what.text, asked)) for f in found[:limit]]
 

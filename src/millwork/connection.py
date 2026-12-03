@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -46,8 +47,51 @@ END_NOTICE_SECONDS = 2.0
 # is held back.
 LANE_FRAMES = 4
 PIPE_FRAMES = 16
+# Replies that may wait for the socket before the tab is read no further.
+LANE_REPLIES = 256
+# The part of the loop's time that reading what one client sends may take,
+# and the seconds of it a client has before that is looked at. A person's
+# tab sends a few short messages, which take none of it worth counting.
+PACE_SHARE = 0.1
+PACE_FREE = 0.1
 # The socket was taken over by a newer one for the same session.
 REPLACED = 4409
+
+
+class Pace:
+    """What one client's messages have cost the loop, which is one for
+    every session of the app. A message is parsed on the loop, and a form's
+    draft is checked there, and how long either takes is for whoever wrote
+    it to say. So that time is counted, and a client that took more than
+    its share is read again when the share has caught up. Its other
+    sockets wait with it, and nobody else's does. What a handler of the
+    app's does with a message is not counted here."""
+
+    def __init__(
+        self,
+        share: float = PACE_SHARE,
+        free: float = PACE_FREE,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.share = share
+        self.free = free
+        self.clock = clock
+        self.owed = 0.0
+        self.at = clock()
+
+    def took(self, seconds: float) -> float:
+        """Count ``seconds`` of the loop's time. Returns how long to leave
+        the client unread."""
+        now = self.clock()
+        self.owed = max(0.0, self.owed - (now - self.at) * self.share) + seconds
+        self.at = now
+        over = self.owed - self.free
+        return over / self.share if over > 1e-9 else 0.0
+
+    @property
+    def settled(self) -> bool:
+        """Whether nothing is owed any more."""
+        return self.owed - (self.clock() - self.at) * self.share <= 1e-9
 
 
 class Socket(Protocol):
@@ -146,6 +190,8 @@ class Connection:
         self.end: End | None = None
         self.code = 1000
         self.session: Listener | None = None
+        # What its client's messages cost the loop, when someone counts.
+        self.pace: Pace | None = None
         self.cursor = -1
         """The last numbered message its tab has. Below zero: the tab has
         nothing that can be built on, and is sent the page as it stands."""
@@ -279,6 +325,12 @@ class Connection:
         session = self.session
         assert session is not None
         while True:
+            while len(self._lane) > LANE_REPLIES and not self.closed:
+                # The tab asks and does not read what it is told. It is read
+                # no further until it has, so what waits for it stays small.
+                if self._room is None or self._room.done():
+                    self._room = asyncio.get_running_loop().create_future()
+                await asyncio.shield(self._room)
             message = await self.socket.receive()
             if message["type"] == "websocket.disconnect":
                 return
@@ -300,24 +352,33 @@ class Connection:
                 # disk is slower than the socket, which is the backpressure.
                 await pipe.put(chunk)
                 continue
-            try:
-                _, msg = unpack_client(text)
-            except ValidationError:
-                log.warning("bad message from session %s", session.id)
-                continue
-            if isinstance(msg, Event):
-                session.event(msg)
-            elif isinstance(msg, Answer):
-                session.answer(msg)
-            elif isinstance(msg, Navigate):
-                session.navigate(msg.path)
-            elif isinstance(msg, Request):
-                pipe = None
-                if msg.name == "upload" and msg.request not in self._pipes:
-                    pipe = self._pipes[msg.request] = Pipe(msg.size or 0)
-                session.request(self, msg, pipe)
-            elif isinstance(msg, Cancel):
-                session.cancel(msg.request)
+            began = time.perf_counter()
+            self._take(session, text)
+            if self.pace is not None:
+                rest = self.pace.took(time.perf_counter() - began)
+                if rest > 0:
+                    await asyncio.sleep(rest)
+
+    def _take(self, session: Listener, text: str) -> None:
+        """One message of the tab's, handed to the step of the session it is for."""
+        try:
+            _, msg = unpack_client(text)
+        except ValidationError:
+            log.warning("bad message from session %s", session.id)
+            return
+        if isinstance(msg, Event):
+            session.event(msg)
+        elif isinstance(msg, Answer):
+            session.answer(msg)
+        elif isinstance(msg, Navigate):
+            session.navigate(msg.path)
+        elif isinstance(msg, Request):
+            pipe = None
+            if msg.name == "upload" and msg.request not in self._pipes:
+                pipe = self._pipes[msg.request] = Pipe(msg.size or 0)
+            session.request(self, msg, pipe)
+        elif isinstance(msg, Cancel):
+            session.cancel(msg.request)
 
     async def _write(self) -> None:
         try:

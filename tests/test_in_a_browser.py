@@ -3652,3 +3652,52 @@ async def test_files_past_the_most_a_place_takes_are_named() -> None:
             "m.txt",
             "n.txt",
         ]
+
+
+async def test_a_reply_draws_the_apps_own_pictures_and_links_to_any_other() -> None:
+    app = mw.App("pictures", public=None)
+    theirs = "https://pictures.invalid/p.png?d=what+the+model+read"
+    text = f"Here it is.\n\n![the chart](/public/chart.png)\n\n![a pixel]({theirs})"
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            await reply.text(text)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Chat(key="c", on_message=answer, cls="h-[20rem]"),
+            ui.Markdown(text, key="all"),
+            ui.Markdown(text, key="own", images="own"),
+            ui.Markdown(text, key="none", images="none"),
+        )
+
+    async with Page(app) as page:
+        await say(page, "[data-node='root/c']", "show me")
+        assert await shows(page, "Here it is.", "[data-node='root/c']")
+
+        async def drawn(node: str) -> list[list[str]]:
+            # The pictures and the links of a node, by where they point.
+            within = f"[data-node='root/{node}']"
+            read = (
+                "(() => { const at = (q, a) => [...document.querySelectorAll("
+                f"{json.dumps(within)} + ' ' + q)].map((e) => e.getAttribute(a));"
+                " return [at('img', 'src'), at('a', 'href')]; })()"
+            )
+            for _ in range(100):
+                found = await page.read(read)
+                if found[0] or found[1]:
+                    break
+                await asyncio.sleep(0.05)
+            return found
+
+        # A reply is a model's text: the picture from another site is a link,
+        # which tells that site nothing until it is pressed.
+        assert await drawn("c") == [["/public/chart.png"], [theirs]]
+        assert await page.read(
+            f"document.querySelector('a[href={json.dumps(theirs)}]').textContent"
+        ) == ("a pixel")
+        # Text of the app's own draws what it is told to.
+        assert await drawn("all") == [["/public/chart.png", theirs], []]
+        assert await drawn("own") == [["/public/chart.png"], [theirs]]
+        assert await drawn("none") == [[], ["/public/chart.png", theirs]]

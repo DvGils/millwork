@@ -82,6 +82,9 @@ describe("a row that becomes another variant", () => {
 
   it("has nothing to keep for a row that was empty", () => {
     expect(carried(undefined, reached, row)).toEqual({});
+    // Which row of the form's start it is goes along, since the server
+    // holds what the row does not show by it.
+    expect(carried(counted, reached, { ...row, "@row": 2 })["@row"]).toBe(2);
     expect(carried(counted, reached, null)).toEqual({});
   });
 });

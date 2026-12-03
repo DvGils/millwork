@@ -34,6 +34,14 @@ millwork applies the forwarded headers, and `--ws-max-size 1048576`, the
 bound `millwork run` puts on a message from the tab. Uploads travel in
 smaller frames, so the bound costs nothing.
 
+Every session of an app shares one process, so what one visitor sends
+is held to a share of it. Parsing one client's messages and checking its
+forms may take about a tenth of the server's time, and a client that
+sends more is read more slowly. What the app's own handlers do is not
+counted. A socket has ten seconds to say hello, and 64 from one address
+may be waiting to. A client is what it is for the session cap, a
+signed-in user or an address.
+
 ## A new version
 
 A restart ends every session. The tabs that were open connect again on

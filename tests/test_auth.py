@@ -5,6 +5,7 @@ import contextlib
 import datetime as dt
 import json
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -208,14 +209,24 @@ def test_claims_limit_dev_provider_and_hashing(tmp_path: Path) -> None:
         a.issue(big)
     assert a.read("not a token") is None
     assert a.read(a.issue(auth.User(id="u", name="U"))) == auth.User(id="u", name="U")
-    with pytest.raises(RuntimeError):
-        mw.App(
-            "d",
-            public=None,
-            bundle_dir=tmp_path,
-            secret="s" * 32,
-            auth=auth.Auth([auth.Dev(auth.User(id="d", name="D"))]),
-        )
+    # Dev is refused when an app that is not in debug mode starts.
+    quiet = mw.App(
+        "d",
+        public=None,
+        bundle_dir=tmp_path,
+        secret="s" * 32,
+        auth=auth.Auth([auth.Dev(auth.User(id="d", name="D"))]),
+    )
+    quiet.page("/")(lambda s: ui.Page(ui.Text(s.user.id, key="t")))
+    with pytest.raises(RuntimeError, match="only allowed in debug mode"), TestClient(quiet.asgi):
+        pass
+    # An app that was never started is asked all the same: nobody is the Dev user.
+    assert TestClient(quiet.asgi, follow_redirects=False).get("/").status_code == 302
+    # The mode it starts in decides, which --debug sets once the app is made.
+    quiet.debug = True
+    with TestClient(quiet.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_text(json.dumps({"seq": 1, "msg": {"type": "hello", "path": "/"}}))
+        assert json.loads(ws.receive_text())["msg"]["type"] == "session"
     app = mw.App(
         "d",
         public=None,
@@ -801,6 +812,28 @@ def test_an_intent_has_a_button_for_each_provider_that_names_it() -> None:
     assert button["label"] == "Look around" and not button["with_provider"]
 
 
+def test_a_sign_in_reads_no_more_than_a_name_and_a_password_take(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    right = {"username": "demian", "password": "pw"}
+    long = json.dumps({**right, "more": "x" * auth.LOGIN_BODY_LIMIT}).encode()
+    kind = {"content-type": "application/json"}
+
+    def in_parts() -> Iterator[bytes]:
+        # Sent in parts, with no length said up front.
+        for at in range(0, len(long), 4096):
+            yield long[at : at + 4096]
+
+    with TestClient(app.asgi) as client:
+        # The right password in a body that is too long is not looked at.
+        r = client.post("/_mw/auth/login", content=long, headers=kind)
+        assert r.status_code == 400 and r.json() == {"reason": "bad request"}
+        # What is left of the body is not waited for: the connection goes.
+        assert r.headers["connection"] == "close"
+        r = client.post("/_mw/auth/login", content=in_parts(), headers=kind)
+        assert r.status_code == 400 and "mw_auth" not in r.cookies
+        assert client.post("/_mw/auth/login", json=right).status_code == 200
+
+
 def test_wrong_passwords_are_counted_and_a_failing_check_is_no_error_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -858,6 +891,17 @@ def test_tries_sent_at_once_are_counted_as_they_start() -> None:
     assert tries.begin("cy", "2001:db8:1:3::1")
 
 
+def test_ipv4_visitors_of_a_listener_on_both_are_not_one_place() -> None:
+    tries = auth.Tries()
+    # More wrong passwords than one address gets, each from another host.
+    for n in range(auth.Tries.ADDRESS + 5):
+        assert tries.begin(f"user{n}", f"::ffff:198.51.100.{n}")
+    # One host is the same place however its address is written.
+    for _ in range(auth.Tries.PAIR):
+        assert tries.begin("ada", "::ffff:203.0.113.7")
+    assert not tries.begin("ada", "203.0.113.7")
+
+
 def test_only_so_many_names_and_addresses_are_remembered() -> None:
     tries = auth.Tries()
     for n in range(auth.Tries.KEPT):
@@ -867,3 +911,122 @@ def test_only_so_many_names_and_addresses_are_remembered() -> None:
     for n in range(auth.Tries.ADDRESS):
         tries.begin(f"guess{n}", "10.9.9.9")
     assert tries.over("anyone", "10.9.9.9") and not tries.over("anyone", "10.9.9.8")
+
+
+def test_every_answer_carries_the_headers_and_debug_mode_says_who_it_served(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def boom(request: Request) -> JSONResponse:
+        raise RuntimeError("no such table: orders")
+
+    for debug in (False, True):
+        app = mw.App("h", public=None, bundle_dir=tmp_path, debug=debug)
+        app.route("/boom", boom, public=True)
+        caplog.clear()
+        # The server's own answer to a route that raised has them too.
+        with TestClient(app.asgi, raise_server_exceptions=False) as client:
+            r = client.get("/boom")
+            assert r.status_code == 500
+            assert r.headers["x-content-type-options"] == "nosniff"
+            assert r.headers["x-frame-options"] == "SAMEORIGIN"
+            assert r.headers["referrer-policy"] == "same-origin"
+        assert "debug mode is on" not in caplog.text
+        # A visitor from another machine, twice: debug mode says so once.
+        away = TestClient(app.asgi, raise_server_exceptions=False, client=("203.0.113.5", 50000))
+        with away:
+            away.get("/boom")
+            away.get("/boom")
+        assert caplog.text.count("debug mode is on and 203.0.113.5 was served") == debug
+        # The developer's own browser is no such visitor, by name or by address.
+        caplog.clear()
+        app._warned_debug = False
+        for own in ("localhost:8000", "127.0.0.1:8000", "[::1]:8000"):
+            here = TestClient(app.asgi, raise_server_exceptions=False, client=("127.0.0.1", 5))
+            with here:
+                assert here.get("/boom", headers={"host": own}).status_code == 500
+        assert "debug mode is on" not in caplog.text
+        # A proxy on this machine connects from this machine, for anyone, and
+        # so does whoever asks for the machine by a name of its network.
+        for sent in ({"host": "box.local"}, {"x-forwarded-for": "203.0.113.9"}):
+            caplog.clear()
+            app._warned_debug = False
+            tunnel = TestClient(
+                app.asgi,
+                base_url="http://localhost:8000",
+                raise_server_exceptions=False,
+                client=("127.0.0.1", 5),
+            )
+            with tunnel:
+                tunnel.get("/boom", headers=sent)
+            assert caplog.text.count("debug mode is on and a visitor") == debug
+
+
+async def test_a_tests_harness_opens_an_app_with_dev_that_is_not_in_debug_mode(
+    tmp_path: Path,
+) -> None:
+    from millwork.testing import TestApp
+
+    app = mw.App(
+        "d",
+        public=None,
+        bundle_dir=tmp_path,
+        secret="s" * 32,
+        auth=auth.Auth([auth.Dev(auth.User(id="d", name="D"))]),
+    )
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text(s.user.id, key="t"))
+
+    # The harness serves nobody, and signs in whom the test names.
+    async with TestApp(app).open("/", user=auth.User(id="t", name="T")) as page:
+        assert page.find("t").props["content"] == "t"
+
+
+def test_a_name_or_a_password_of_any_length_is_not_tried(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = make_app(tmp_path)
+    with TestClient(app.asgi) as client, caplog.at_level("WARNING", logger="millwork"):
+        for tried in (
+            {"username": "d" * (auth.USERNAME_LIMIT + 1), "password": "pw"},
+            {"username": "demian", "password": "p" * (auth.PASSWORD_LIMIT + 1)},
+        ):
+            r = client.post("/_mw/auth/login", json=tried)
+            assert r.status_code == 400 and r.json() == {"reason": "bad request"}
+        assert "login denied" not in caplog.text
+        # A name with a line of its own in it is one line in the log.
+        app.auth.log_identity = "plain"
+        forged = {"username": "x\nINFO millwork.auth: user admin signed in", "password": "no"}
+        assert client.post("/_mw/auth/login", json=forged).status_code == 401
+        denied = [r.getMessage() for r in caplog.records if "login denied" in r.getMessage()]
+        assert len(denied) == 1 and "\n" not in denied[0] and "x\\nINFO" in denied[0]
+
+
+def test_text_for_the_log_is_one_line_and_short() -> None:
+    assert auth.one_line("Zoë O\u2019Neil") == "Zoë O\u2019Neil"
+    assert auth.one_line("a\r\n\x1b[2Jb\u2028c") == "a\\r\\n\\x1b[2Jb\\u2028c"
+    assert auth.one_line("x" * 500) == "x" * 300 + "..."
+
+
+def test_a_name_nobody_has_costs_a_password_check_the_same_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+
+    stored = auth.hash_password("pw")
+    worked: list[int] = []
+    scrypt = hashlib.scrypt
+
+    def counted(*args: Any, **kw: Any) -> bytes:
+        worked.append(1)
+        return scrypt(*args, **kw)
+
+    monkeypatch.setattr(hashlib, "scrypt", counted)
+    assert auth.check_password("pw", stored) is True
+    assert auth.check_password("pw", None) is False
+    assert auth.check_password("pw", "not a hash") is False
+    assert auth.check_password("pw", "md5$a$b") is False
+    # Text that is no character at all is a wrong password like any other.
+    assert auth.check_password("\ud800", stored) is False
+    assert len(worked) == 5

@@ -172,7 +172,13 @@ class _Tab:
         self.browser = browsers[0]
         # A browser refuses to start as root with its sandbox on, which is
         # how a container runs one.
-        self.sandbox = sandbox and not (hasattr(os, "geteuid") and os.geteuid() == 0)
+        root = hasattr(os, "geteuid") and os.geteuid() == 0
+        if sandbox and root:
+            print(
+                "millwork shot: running as root, so the browser runs without its sandbox",
+                file=sys.stderr,
+            )
+        self.sandbox = sandbox and not root
         self._n = 0
         self._session: str | None = None
         self._asked = False

@@ -37,33 +37,36 @@ millwork's icons.
 sync or async, and millwork runs it off the event loop. Hashes are scrypt
 from the standard library. `millwork hash-password --user ada` prints a
 line for a credentials file, and `auth.check_password(password, stored)`
-checks a password against one.
+checks a password against one. For a name nobody has it is given `None`
+and says no after the same work, so the time a wrong sign-in takes does
+not tell a visitor which names are users.
 
 Wrong passwords are counted for a minute. After five for one name from
 one address, or thirty from one address for any names, the next try is
 turned away without a check, and the sign-in page says to try again in a
 minute. A right password clears the count for its name from that
-address. The count is kept by each process. An app behind a proxy has to
-run with `proxied=True` to see each visitor's own address. Without it
-every visitor comes from the proxy's address, and thirty wrong passwords
-a minute from anyone hold back everyone. A `verify` that raises, with a
-directory that is away say, is logged, and the sign-in page says that
-sign-in is not working right now.
+address. An IPv6 address counts as its /64 network, which is one
+household or one host as a rule. The count is kept by each process. An
+app behind a proxy has to run with `proxied=True` to see each visitor's
+own address. Without it every visitor comes from the proxy's address,
+and thirty wrong passwords a minute from anyone hold back everyone. A
+`verify` that raises, with a directory that is away say, is logged, and
+the sign-in page says that sign-in is not working right now.
 
 ```python
 USERS = {"ada": "scrypt$..."}
 
 
 def verify(username: str, password: str) -> bool:
-    stored = USERS.get(username)
-    return stored is not None and auth.check_password(password, stored)
+    return auth.check_password(password, USERS.get(username))
 ```
 
 ## While developing
 <!-- keywords: fake login, dev user, local -->
 
 `auth.Dev(user)` signs every visitor in as that user. It is allowed with
-`--debug` and refused otherwise.
+`--debug`. Without debug mode an app that has it does not start, so the
+app's source needs no `debug=True` for it.
 
 ## Behind an authenticating proxy
 <!-- keywords: reverse proxy, headers, oauth2-proxy, iap, cloudflare access -->

@@ -77,7 +77,10 @@ export default function Rows({ children }) {
 `ui.Custom(name, props=, events=)` renders `components/<name>.jsx`. Events
 the component emits reach the handler named in `events`, or `on_event` as
 `(name, payload)`. A payload is whatever the tab sent, so a handler
-checks it before using it.
+checks it before using it. An event's name is 1 to 64 characters on one
+line. The file itself is served to anyone who asks
+for it by name, signed in or not, as the bundle is, so nothing secret
+belongs in it.
 
 ```python live
 from pydantic import BaseModel

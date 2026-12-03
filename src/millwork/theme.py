@@ -134,6 +134,7 @@ STRINGS: dict[str, str] = {
     "disconnected": "the connection was lost",
     "file_quota": "the session's file quota is used up",
     "file_space": "the server's file space is used up",
+    "form_changed": "This form has changed too often since it was opened. Load the page again.",
     "issue_required": "This is required.",
     "issue_too_short": "At least {n} characters.",
     "issue_too_long": "At most {n} characters.",

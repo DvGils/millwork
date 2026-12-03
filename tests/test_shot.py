@@ -385,3 +385,18 @@ async def test_a_browser_whose_tab_says_nothing_is_started_again(
     with pytest.raises(ShotError, match="one would not start; two would not start"):
         await _Tab(["one", "two"]).__aenter__()
     assert starts == ["one", "two"]
+
+
+def test_root_is_told_that_the_browser_runs_without_its_sandbox(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from millwork.shot import _Tab
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    assert not _Tab(["a-browser"]).sandbox
+    assert "running as root, so the browser runs without its sandbox" in capsys.readouterr().err
+    # Asked for, it needs no saying, and neither does a run that is not root's.
+    assert not _Tab(["a-browser"], sandbox=False).sandbox
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    assert _Tab(["a-browser"]).sandbox
+    assert capsys.readouterr().err == ""

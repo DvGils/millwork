@@ -226,6 +226,7 @@ async def test_message_actions_feedback_regenerate_edit(tmp_path: Path) -> None:
                 on_feedback=feedback,
                 on_action=action,
                 actions=[ui.Action(id="save", label="Save", icon="bookmark")],
+                commands=[ui.Command(id="shout", label="Shout")],
             )
         )
 
@@ -508,6 +509,10 @@ async def test_a_command_is_a_message_without_any_text(tmp_path: Path) -> None:
         # Nothing at all is still nothing.
         await page.send("main")
         assert turns == [("", "risk")]
+        # A command the composer does not list is not one.
+        with pytest.raises(LookupError, match="does not offer that command"):
+            await page.send("main", "hi", command="purge")
+        assert turns == [("", "risk")]
         user, assistant = page.session.chat("main").messages
         assert user.parts == [] and user.metadata["command"] == "risk"
         assert assistant.text == "ok"
@@ -559,3 +564,13 @@ async def test_a_reply_that_raises_says_the_themes_line_and_the_log_has_the_rest
             "no route to db-internal-7:5432",
             "no route to db-internal-7:5432",
         ]
+
+
+def test_a_reply_keeps_to_the_apps_own_pictures_unless_the_chat_says_otherwise() -> None:
+    from millwork.nodes import build
+
+    assert build(ui.Chat(key="c")).nodes["root"].props["images"] == "own"
+    assert build(ui.Chat(key="c", images="all")).nodes["root"].props["images"] == "all"
+    assert build(ui.Markdown("text", key="m")).nodes["root"].props["images"] == "all"
+    with pytest.raises(ValueError):
+        ui.Markdown("text", images="some")  # type: ignore[arg-type]

@@ -7,7 +7,7 @@ import { isCompact } from "../theme";
 import { store } from "../store";
 import { PageWithSidebar } from "./more";
 import { PageBody, pageBodyClass } from "./page-body";
-import { Markdown as MarkdownView } from "./markdown";
+import { Markdown as MarkdownView, type Images } from "./markdown";
 import { CodeBlock } from "./copy";
 
 // Compact density takes one step off every gap, never below one.
@@ -128,7 +128,7 @@ export const Text: Renderer = ({ props }) => {
 
 export const Markdown: Renderer = ({ props }) => (
   <div className={cn("text-sm", props.cls as string)}>
-    <MarkdownView content={String(props.content ?? "")} tight={Boolean(props.tight)} />
+    <MarkdownView content={String(props.content ?? "")} tight={Boolean(props.tight)} images={props.images as Images | undefined} />
   </div>
 );
 

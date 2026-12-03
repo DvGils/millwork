@@ -10,19 +10,21 @@ import asyncio
 import contextlib
 import hashlib
 import inspect
+import ipaddress
 import logging
 import re
 import secrets
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote, unquote, urlencode
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from starlette.applications import Starlette
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware import Middleware
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import (
@@ -38,11 +40,12 @@ from starlette.staticfiles import StaticFiles
 from millwork import __version__, context
 from millwork.access import ALLOWED, REFUSED, Rule, Verdict, ask, rule_for
 from millwork.auth import Auth, _safe_next, _same_origin
+from millwork.connection import Pace
 from millwork.files import Files
 from millwork.marks import spelled
 from millwork.nodes import Component
 from millwork.protocol import PATH_LIMIT, Command
-from millwork.proxy import ASGIApp, Proxied
+from millwork.proxy import ASGIApp, Proxied, host_name
 from millwork.scope import Scope
 from millwork.shell import Shell, plain, root_of
 from millwork.theme import Theme, find_theme, under
@@ -91,13 +94,36 @@ class _Assets(StaticFiles):
 _HASHED = re.compile(r"-[A-Za-z0-9_-]{8}\.[a-z0-9]+$")
 
 
-class _SecurityHeaders:
-    """Headers every response carries: no sniffing, no framing elsewhere, no referrer leaks."""
+def _local_name(host: str) -> bool:
+    """Whether a ``Host`` header names this machine: ``localhost``, a name
+    under it, or an address and no name at all."""
+    name = host.strip().lower()
+    if name.startswith("["):
+        name = name[1:].partition("]")[0]
+    elif name.count(":") == 1:
+        name = name.partition(":")[0]
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
 
-    def __init__(self, app: Any) -> None:
+
+class _SecurityHeaders:
+    """Headers every response carries: no sniffing, no framing elsewhere, no referrer leaks.
+
+    It is also where an app in debug mode notices a visitor from another
+    address, and says so once."""
+
+    def __init__(self, millwork: App, app: Any) -> None:
+        self.millwork = millwork
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] in ("http", "websocket") and self.millwork.debug:
+            self.millwork._debug_seen_by(scope)
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -119,6 +145,9 @@ if TYPE_CHECKING:
 log = logging.getLogger("millwork.app")
 
 PREFIX = "/_mw"
+# How often a process marks the file directories of its sessions as in use.
+# A sweep takes a directory nobody marked for an hour or longer.
+FILES_KEPT_SECONDS = 600.0
 # How long the app waits, when it stops, for its sessions to close their
 # pages: longer than a close hook is given, so that one is cut by its own
 # limit and not by this.
@@ -238,6 +267,7 @@ class App:
         state: Callable[[], Any] | type | None = None,
         public: str | Path | None = "public",
         origins: list[str] | None = None,
+        hosts: list[str] | None = None,
         session_grace: float = 300.0,
         debug: bool = False,
         bundle_dir: Path | None = None,
@@ -334,8 +364,11 @@ class App:
         # a version for good and fetches a changed one under a new URL.
         self.component_versions: dict[str, str] = {}
         self.origins = origins or []
+        # The names the app answers to, next to the ones every app does.
+        self.hosts = [host_name(name) for name in hosts or []]
         self.session_grace = session_grace
         self.debug = debug
+        self._warned_debug = False
         self.bundle_dir = bundle_dir or BUNDLE_DIR
         self.pages: list[PageDef] = []
         # Where a session lands when no page matches the path, or connect raises
@@ -346,6 +379,10 @@ class App:
             "forbidden": self._error_page_def("forbidden", _forbidden_view),
         }
         self.sessions: dict[str, Session[Any]] = {}
+        # What reading each client's messages has cost the loop, by client.
+        self.paces: dict[str, Pace] = {}
+        # Sockets that were accepted and have yet to say hello, by address.
+        self.unsaid: Counter[str] = Counter()
         # What the app waits for when it stops: the life of every session,
         # to the end of its page's close hook.
         self.lives = Scope("lives")
@@ -647,12 +684,17 @@ class App:
         # On a thread: a root with many stale directories would otherwise hold
         # the loop before the first request.
         self._begin()
+        if self.auth is not None:
+            # Served for real, which a test's own harness is not: this is
+            # where an app with the Dev provider needs its debug mode.
+            self.auth.starting(self.debug)
         removed = await asyncio.to_thread(self.files.sweep, max(self.session_grace * 4, 3600))
         if removed:
             log.info("swept %d stale file directories", removed)
         for fn in self._startup:
             await _maybe_await(fn())
         self.component_versions = self._component_hashes()
+        self.background.start(self._keep_files(), "files kept")
         if self.debug and (self._theme_path is not None or self._stylesheet_file()):
             self.background.start(self._watch_theme(), "theme watch")
         if self.debug and self.components_dir is not None and self.components_dir.is_dir():
@@ -665,6 +707,38 @@ class App:
             await self._stop()
             for fn in self._shutdown:
                 await _maybe_await(fn())
+
+    def _debug_seen_by(self, scope: Any) -> None:
+        """Debug mode is for the machine the app is written on. The first
+        visitor from another address is worth a line in the log, since
+        every visitor reads the words of an exception, and is the ``Dev``
+        user where the app has one."""
+        client = scope.get("client")
+        if self._warned_debug or not client:
+            return
+        try:
+            local = ipaddress.ip_address(client[0]).is_loopback
+        except ValueError:
+            # No address at all: a unix socket, a test's client.
+            return
+        who = client[0]
+        if local and not scope.get("millwork.proxied"):
+            # A tunnel or a proxy on this machine connects from this machine.
+            # What it serves shows in what it sends along: an address it
+            # forwards, or the name the visitor asked for.
+            headers = Headers(scope=scope)
+            if "x-forwarded-for" in headers or "forwarded" in headers:
+                who = "a visitor behind a proxy or a tunnel"
+            elif not _local_name(headers.get("host", "")):
+                who = f"a visitor who asked for {headers.get('host')}"
+        if who != client[0] or not local:
+            self._warned_debug = True
+            log.warning(
+                "debug mode is on and %s was served: a visitor reads the text of "
+                "exceptions%s. An app that others reach runs without debug mode",
+                who,
+                ", and is signed in as the Dev user" if self.auth and self.auth.has_dev else "",
+            )
 
     def _begin(self) -> None:
         """A fresh start: an app may be started again after it was stopped."""
@@ -700,8 +774,25 @@ class App:
     @property
     def asgi(self) -> ASGIApp:
         if self._asgi is None:
-            self._asgi = Proxied(self._build_asgi(), lambda: self.proxied)
+            # The headers are put on outside Starlette, whose answer to a route
+            # that raised is made outside its middleware.
+            inner = self._build_asgi()
+            self._asgi = Proxied(
+                inner,
+                lambda: self.proxied,
+                serve=_SecurityHeaders(self, inner),
+                names=self._names,
+            )
         return self._asgi
+
+    def _names(self) -> list[str]:
+        """The names a browser may ask this app by: its ``hosts``, and where
+        its ``origins`` say it is."""
+        names = list(self.hosts)
+        for origin in self.origins:
+            with contextlib.suppress(ValueError):
+                names.append((urlsplit(origin).hostname or "").rstrip("."))
+        return names
 
     def _before_pages(self) -> list[Any]:
         """Every route that answers before a page does, in the order a
@@ -734,7 +825,7 @@ class App:
 
     def _build_asgi(self) -> Starlette:
         routes = [*self._before_pages(), Route("/{path:path}", self._serve_page)]
-        middleware = [Middleware(_SecurityHeaders), *self._middleware]
+        middleware = list(self._middleware)
         app = Starlette(
             routes=routes,
             middleware=middleware,
@@ -754,6 +845,14 @@ class App:
 
     def _stylesheet_mtime(self) -> float:
         return _mtime(self._stylesheet_file())
+
+    async def _keep_files(self) -> None:
+        """Say time and again which file directories are of sessions that are
+        alive here, so that another app of the same user does not sweep them
+        when it starts."""
+        while True:
+            await asyncio.sleep(FILES_KEPT_SECONDS)
+            await asyncio.to_thread(self.files.keep, list(self.sessions))
 
     async def _watch_theme(self) -> None:
         """Debug only: push a changed theme file, or a changed stylesheet of
@@ -851,6 +950,17 @@ class App:
         )
         return session.id in self.sessions
 
+    def pace(self, client: str) -> Pace:
+        """The count of what reading a client's messages costs the loop. It
+        outlives the client's sessions for as long as something is owed, so
+        that coming back with a new session settles nothing."""
+        pace = self.paces.get(client)
+        if pace is None:
+            if len(self.paces) > 2 * len(self.sessions) + 64:
+                self.paces = {c: p for c, p in self.paces.items() if not p.settled}
+            pace = self.paces[client] = Pace()
+        return pace
+
     def _gone(self, session: Session[Any]) -> None:
         """A session's life is done, or never began: nothing of it is left."""
         session.dismiss()
@@ -934,9 +1044,15 @@ class App:
         if self.components_dir is None:
             return PlainTextResponse("Not found", status_code=404)
         name = request.path_params["name"]
-        base = self.components_dir.resolve()
-        path = (base / f"{name}.jsx").resolve()
-        if not path.is_relative_to(base) or not path.is_file():
+        try:
+            base = self.components_dir.resolve()
+            path = (base / f"{name}.jsx").resolve()
+            found = path.is_relative_to(base) and path.is_file()
+        except (OSError, ValueError):
+            # A name no file can have: too long, or with a character a path
+            # cannot hold.
+            found = False
+        if not found:
             return PlainTextResponse("Not found", status_code=404)
         # Asked for by its current version, the source may be kept for good; the
         # URL changes with the content. Any other request is revalidated each time.

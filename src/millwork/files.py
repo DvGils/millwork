@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -57,6 +58,24 @@ class FileRef(BaseModel):
         if major == "text" or self.mime in ("application/json",):
             return "text"
         return "file"
+
+
+# The name of a session's directory, which is the session's id.
+_SESSION_DIR = re.compile(r"[A-Za-z0-9_-]{22}")
+
+
+def _plain_type(mime: str | None) -> str | None:
+    """A declared type as one ``type/subtype`` and an encoding at most. A
+    browser reads anything else in such a line in ways of its own, so what
+    is not plainly a type is no type."""
+    if not mime:
+        return None
+    bare, _, rest = mime.partition(";")
+    bare = bare.strip().lower()
+    if not re.fullmatch(r"[a-z0-9][\w.+-]*/[a-z0-9][\w.+-]*", bare, re.ASCII):
+        return None
+    charset = re.fullmatch(r"\s*charset=([\w.:-]+)\s*", rest, re.ASCII | re.IGNORECASE)
+    return f"{bare}; charset={charset[1]}" if charset else bare
 
 
 class Reject(Exception):
@@ -231,28 +250,60 @@ class Files:
         Windows has no file mode or owner id to check; its temp directory is
         per user already, and a root given explicitly is the app's own."""
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if not hasattr(os, "getuid"):
+        if not self._own_root():
             return
-        st = self.root.stat()
-        if st.st_uid != os.getuid():
-            raise RuntimeError(f"files root {self.root} is owned by another user")
-        if st.st_mode & 0o077:
+        if self.root.stat().st_mode & 0o077:
             os.chmod(self.root, 0o700)
+
+    def _own_root(self) -> bool:
+        """Whether there is a root, which is then this user's own. One that
+        is another user's raises, and so does a link another user put in its
+        place: in a temporary directory anyone can make the name first, and
+        a link there stands for whatever its maker pointed it at."""
+        try:
+            at = os.lstat(self.root)
+        except FileNotFoundError:
+            return False
+        if not hasattr(os, "getuid"):
+            return True
+        if at.st_uid != os.getuid() or self.root.stat().st_uid != os.getuid():
+            raise RuntimeError(
+                f"files root {self.root} is owned by another user. Remove it, or "
+                "give the app a folder of its own with App(files=...)"
+            )
+        return True
 
     def discard(self, session_id: str) -> None:
         with self._lock:
             self._usage.pop(session_id, None)
         shutil.rmtree(self.session_dir(session_id), ignore_errors=True)
 
+    def keep(self, session_ids: Collection[str]) -> None:
+        """Mark the directories of these sessions as in use now. A sweep goes
+        by when a directory was last changed, and one that only holds files
+        does not change, so a process says in this way which are its own."""
+        for session_id in session_ids:
+            with contextlib.suppress(OSError):
+                os.utime(self.session_dir(session_id))
+
     def sweep(self, older_than: float) -> int:
-        """Remove session directories untouched for ``older_than`` seconds. Startup only."""
-        if not self.root.is_dir():
+        """Remove session directories untouched for ``older_than`` seconds. Startup only.
+
+        The root may be shared with other processes of the same user, whose
+        sessions are alive. Each keeps its own directories from this with
+        ``keep``, far more often than ``older_than``."""
+        if not self._own_root() or not self.root.is_dir():
             return 0
         cutoff = time.time() - older_than
         removed = 0
         for d in self.root.iterdir():
+            # Only what a session left: a directory by a session's id, and
+            # never what a link by such a name points at.
+            if not _SESSION_DIR.fullmatch(d.name):
+                continue
             try:
-                if d.is_dir() and d.stat().st_mtime < cutoff:
+                at = d.lstat()
+                if stat.S_ISDIR(at.st_mode) and at.st_mtime < cutoff:
                     shutil.rmtree(d, ignore_errors=True)
                     removed += 1
             except OSError:
@@ -355,7 +406,7 @@ class FileWriter:
         self.id = file_id
         self.name = name
         self.path = path
-        self._mime = mime
+        self._mime = _plain_type(mime)
         self._limit = limit
         self._node = node
         self._size = 0
