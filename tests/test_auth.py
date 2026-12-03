@@ -940,12 +940,10 @@ def test_every_answer_carries_the_headers_and_debug_mode_says_who_it_served(
         # The developer's own browser is no such visitor, by name or by address.
         caplog.clear()
         app._warned_debug = False
-        for own in ("http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000"):
-            here = TestClient(
-                app.asgi, base_url=own, raise_server_exceptions=False, client=("127.0.0.1", 5)
-            )
+        for own in ("localhost:8000", "127.0.0.1:8000", "[::1]:8000"):
+            here = TestClient(app.asgi, raise_server_exceptions=False, client=("127.0.0.1", 5))
             with here:
-                here.get("/boom")
+                assert here.get("/boom", headers={"host": own}).status_code == 500
         assert "debug mode is on" not in caplog.text
         # A proxy on this machine connects from this machine, for anyone, and
         # so does whoever asks for the machine by a name of its network.
