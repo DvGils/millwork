@@ -199,7 +199,6 @@ def example(s):
             "The first half" if half.second else "The second half",
             variant="outline",
             on_click=lambda s, _: setattr(half, "second", not half.second),
-            cls="self-start",
         ),
         ui.Grid(
             ui.BarChart(rows, x="month", y="sales", labels=True, animate=True, height=200),

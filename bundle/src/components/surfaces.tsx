@@ -305,8 +305,10 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
       <div data-slot="dialog-body" className="-mx-4 -my-1 min-h-0 min-w-0 overflow-auto px-4 py-1 wrap-break-word">
         <div className="flex flex-col gap-4">{children}</div>
       </div>
+      {/* On a narrow screen the footer is a column, and a button of the
+          page's own fills it. */}
       {props.footer ? (
-        <DialogFooter>
+        <DialogFooter className="max-sm:[&>[data-node]>[data-slot=button]]:w-full">
           <Slot value={props.footer} />
         </DialogFooter>
       ) : null}

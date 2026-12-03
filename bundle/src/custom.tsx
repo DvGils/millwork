@@ -1,7 +1,8 @@
-// An app's custom component: JSX fetched as text, compiled once per source,
-// rendered as a real component with `props`, `emit` and `children` as React
-// props, so its own state survives a server push. The compiler (react-runner
-// with sucrase) is a lazy chunk: pages without custom components never load it.
+// An app's custom component: JSX fetched as text, compiled once per source
+// however many of it a page holds, rendered as a real component with `props`,
+// `emit` and `children` as React props, so its own state survives a server
+// push. The compiler (react-runner with sucrase) is a lazy chunk: pages
+// without custom components never load it.
 
 import { mw } from "./lib";
 import { useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
@@ -22,6 +23,10 @@ type Compiled = ComponentType<{
 }>;
 
 const sources = new Map<string, Promise<string>>();
+// The compiling of each component, under way or done, with the source it is
+// of: a hundred rows that mount together wait for the one compiling.
+const compiling = new Map<string, { code: string; made: Promise<Compiled> }>();
+// What has been compiled, for a mount that can draw at once.
 const compiled = new Map<string, Compiled>();
 let version = 0;
 
@@ -70,18 +75,41 @@ export function invalidate(name?: string, newVersion?: string) {
   if (name === undefined) {
     version += 1;
     sources.clear();
+    compiling.clear();
     compiled.clear();
     return;
   }
   // Only this component's entries go; the others keep their keys and their mounts.
-  for (const key of [...sources.keys()]) if (key.endsWith(`:${name}`)) sources.delete(key);
-  for (const key of [...compiled.keys()]) if (key.endsWith(`:${name}`)) compiled.delete(key);
+  for (const held of [sources, compiling, compiled]) {
+    for (const key of [...held.keys()]) if (key.endsWith(`:${name}`)) held.delete(key);
+  }
 }
 
-async function compile(name: string, code: string): Promise<Compiled> {
+// `asked` is the fetch the source came from. A source that was asked for
+// before the component changed is compiled for the mount that asked, and
+// kept for no other.
+function compile(name: string, code: string, asked: Promise<string>): Promise<Compiled> {
   const key = `${version}:${name}`;
-  const hit = compiled.get(key);
-  if (hit) return hit;
+  const hit = compiling.get(key);
+  if (hit && hit.code === code) return hit.made;
+  const made = build(name, code);
+  if (sources.get(key) !== asked) return made;
+  const entry = { code, made };
+  compiling.set(key, entry);
+  // Kept for the mounts to come, unless the source moved on meanwhile. A
+  // compiling that failed is not remembered: the next mount tries again.
+  made.then(
+    (component) => {
+      if (compiling.get(key) === entry) compiled.set(key, component);
+    },
+    () => {
+      if (compiling.get(key) === entry) compiling.delete(key);
+    },
+  );
+  return made;
+}
+
+async function build(name: string, code: string): Promise<Compiled> {
   const missing = missingIcons(code);
   if (missing.length) {
     throw new Error(
@@ -92,7 +120,6 @@ async function compile(name: string, code: string): Promise<Compiled> {
   const { importCode } = await import("react-runner");
   const mod = importCode(code, { import: imports }) as { default?: Compiled };
   if (typeof mod.default !== "function") throw new Error(`custom component ${name} has no default export`);
-  compiled.set(key, mod.default);
   return mod.default;
 }
 
@@ -107,7 +134,9 @@ export function CustomComponent({
   emit: (name: string, payload?: unknown) => Promise<void>;
   children: ReactNode;
 }) {
-  const [Comp, setComp] = useState<Compiled | null>(null);
+  // One that is compiled already is drawn at once: a row added to a list, or
+  // a page come back to, shows no empty place first.
+  const [Comp, setComp] = useState<Compiled | null>(() => compiled.get(`${version}:${node.type}`) ?? null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
 
@@ -124,8 +153,9 @@ export function CustomComponent({
     let alive = true;
     setError(null);
     void ensureTailwindRuntime();
-    load(node.type)
-      .then((src) => compile(node.type, src))
+    const asked = load(node.type);
+    asked
+      .then((src) => compile(node.type, src, asked))
       .then((c) => alive && setComp(() => c))
       .catch((e: Error) => alive && setError(e.message));
     return () => {

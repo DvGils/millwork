@@ -360,7 +360,8 @@ export const ButtonGroup: Renderer = ({ props, children }) => (
     role="group"
     className={cn(
       // By data-slot, not by tag: a button with an href is an anchor.
-      "inline-flex items-stretch [&>*>[data-slot=button]]:rounded-none [&>*:first-child>[data-slot=button]]:rounded-l-md [&>*:last-child>[data-slot=button]]:rounded-r-md [&>*:not(:first-child)>[data-slot=button]]:-ml-px [&>*>[data-slot=button]]:relative [&>*>[data-slot=button]:focus-visible]:z-10",
+      // Joined buttons are one height, that of the tallest when a label wraps.
+      "inline-flex items-stretch [&>*>[data-slot=button]]:h-auto [&>*>[data-slot=button]]:rounded-none [&>*:first-child>[data-slot=button]]:rounded-l-md [&>*:last-child>[data-slot=button]]:rounded-r-md [&>*:not(:first-child)>[data-slot=button]]:-ml-px [&>*>[data-slot=button]]:relative [&>*>[data-slot=button]:focus-visible]:z-10",
       props.cls as string,
     )}
   >

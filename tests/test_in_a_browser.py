@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pytest
@@ -3701,3 +3702,170 @@ async def test_a_reply_draws_the_apps_own_pictures_and_links_to_any_other() -> N
         assert await drawn("all") == [["/public/chart.png", theirs], []]
         assert await drawn("own") == [["/public/chart.png"], [theirs]]
         assert await drawn("none") == [[], ["/public/chart.png", theirs]]
+
+
+async def test_a_button_is_as_wide_as_its_label_and_never_wider_than_its_place() -> None:
+    app = mw.App("widths", public=None)
+    long = "A label that says a good deal more than a phone has room for on one line"
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Stack(ui.Button("Save", key="alone"), key="stack"),
+            ui.Card(ui.Button("Save", key="carded"), key="card"),
+            ui.Button("Save", key="filled", cls="w-full"),
+            ui.Button(long, key="long"),
+            ui.Button("Short", key="short"),
+            ui.Grid(
+                ui.Stack(ui.Text("One"), ui.Text("Two"), ui.Text("Three"), key="tall"),
+                ui.Button("Go", key="beside"),
+                cols=2,
+                key="grid",
+            ),
+        )
+
+    def box(node: str) -> str:
+        return (
+            f"(() => {{ const r = document.querySelector(\"[data-node='root/{node}'] > *\")"
+            ".getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right),"
+            " Math.round(r.height)]; })()"
+        )
+
+    async with Page(app) as page:
+        await page.tab.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=360,
+            height=700,
+            deviceScaleFactor=1,
+            mobile=True,
+        )
+        await page.rest()
+        stack = await page.read(box("stack"))
+        # A column does not stretch a button, in a stack or in a card.
+        for node in ("stack/alone", "card/carded"):
+            left, right, _ = await page.read(box(node))
+            assert right - left < 100, node
+        # One that is asked to fill does.
+        left, right, _ = await page.read(box("filled"))
+        assert (left, right) == (stack[0], stack[1])
+        # A label too long for the screen wraps inside the button, which
+        # stays on the screen and grows taller than a button of one line.
+        left, right, height = await page.read(box("long"))
+        one_line = (await page.read(box("short")))[2]
+        assert left >= stack[0] and right <= stack[1]
+        assert height > one_line
+        # Nor does a taller neighbor in a grid stretch a button.
+        assert (await page.read(box("grid/tall")))[2] > one_line
+        assert (await page.read(box("grid/beside")))[2] == one_line
+        assert await page.read(
+            "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+        )
+
+
+async def test_a_button_in_the_footer_of_a_dialog_fills_it_on_a_phone() -> None:
+    app = mw.App("footer", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Dialog(ui.Text("Sure?"), open=True, title="Asked", footer=ui.Button("OK"), key="d")
+        )
+
+    widths = (
+        "(() => { const f = document.querySelector('[data-slot=dialog-footer]');"
+        " if (!f) return null; const b = f.querySelector('[data-slot=button]');"
+        " const pad = parseFloat(getComputedStyle(f).paddingLeft) * 2;"
+        " return [Math.round(f.getBoundingClientRect().width - pad),"
+        " Math.round(b.getBoundingClientRect().width)]; })()"
+    )
+    async with Page(app) as page:
+        await page.tab.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=360,
+            height=700,
+            deviceScaleFactor=1,
+            mobile=True,
+        )
+        await page.rest()
+        footer, button = await page.read(widths)
+        assert button == footer
+        # On a wide screen the footer is a row, and the button is its label's width.
+        await page.tab.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=1000,
+            height=700,
+            deviceScaleFactor=1,
+            mobile=False,
+        )
+        await page.rest()
+        footer, button = await page.read(widths)
+        assert button < 100 < footer
+
+
+async def test_the_options_of_a_question_stay_inside_it_on_a_phone() -> None:
+    app = mw.App("asked", public=None)
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            await reply.ask(
+                "Which of the two should it be?",
+                options={
+                    "a": "The one that was loaded this morning and has not been looked at since",
+                    "b": "The one that is kept by hand and corrected at the end of each month",
+                    "c": "Neither",
+                },
+            )
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Chat(key="c", on_message=answer, cls="h-[30rem]"))
+
+    async with Page(app) as page:
+        await page.tab.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=360,
+            height=700,
+            deviceScaleFactor=1,
+            mobile=True,
+        )
+        await page.rest()
+        await say(page, "[data-node='root/c']", "go")
+        assert await shows(page, "Which of the two", "[data-node='root/c']")
+        edges = await page.read(
+            "(() => { const q = document.querySelector('[data-slot=question]');"
+            " const right = (e) => Math.round(e.getBoundingClientRect().right);"
+            " return [right(q), innerWidth, [...q.querySelectorAll('button')].map(right)]; })()"
+        )
+        question, screen, buttons = edges
+        assert len(buttons) == 3
+        assert question <= screen
+        assert all(b <= question for b in buttons), edges
+
+
+async def test_a_custom_component_is_compiled_once_for_all_of_it_on_a_page(tmp_path: Path) -> None:
+    (tmp_path / "components").mkdir()
+    (tmp_path / "components" / "Item.jsx").write_text(
+        "export default function Item({ props }) {\n"
+        '  return <div data-item="">{props.name}</div>;\n'
+        "}\n"
+    )
+    app = mw.App("many", public=None, components=tmp_path / "components")
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            *(ui.Custom("Item", props={"name": f"Row {i}"}, key=f"r{i}") for i in range(30))
+        )
+
+    # The function React draws each of them with: one compiling gives one.
+    kinds = (
+        "(() => { const kinds = new Set(); const all = document.querySelectorAll('[data-item]');"
+        " const fiber = (e) => e[Object.keys(e).find((k) => k.startsWith('__reactFiber$'))];"
+        " for (const e of all) { let f = fiber(e);"
+        " while (f && !(typeof f.type === 'function' && f.type.name === 'Item')) f = f.return;"
+        " kinds.add(f ? f.type : null); }"
+        " return [all.length, kinds.size, kinds.has(null)]; })()"
+    )
+    async with Page(app) as page:
+        assert await shows(page, "Row 29")
+        assert await page.read(kinds) == [30, 1, False]

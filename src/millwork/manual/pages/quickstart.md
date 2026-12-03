@@ -93,7 +93,7 @@ def example(s):
     st = s.state.taps
     return ui.Stack(
         ui.Text(f"Clicked {st.n} times."),
-        ui.Button("Add one", on_click=lambda s, _: setattr(st, "n", st.n + 1), cls="self-start"),
+        ui.Button("Add one", on_click=lambda s, _: setattr(st, "n", st.n + 1)),
         gap=3,
     )
 ```

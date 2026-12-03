@@ -1141,3 +1141,102 @@ async def test_one_function_is_the_page_of_two_paths() -> None:
     # What app.page gives back is the page, and not a function for another.
     with pytest.raises(TypeError, match="not its function"):
         app.page("/again")(new)  # type: ignore[arg-type]
+
+
+def test_the_bundles_text_is_sent_gzipped_to_a_browser_that_takes_it(tmp_path: Path) -> None:
+    import gzip
+
+    from millwork.app import _takes_gzip
+
+    app = mw.App("zipped", public=None, bundle_dir=tmp_path)
+    script = b"export const words = [" + b", ".join(b'"word %d"' % i for i in range(2000)) + b"];\n"
+    (tmp_path / "main-abcd1234.js").write_bytes(script)
+    (tmp_path / "icons.svg").write_bytes(b"<svg>" + b"<path d='M0 0h1v1z'/>" * 200 + b"</svg>")
+    (tmp_path / "font-abcd1234.woff2").write_bytes(bytes(range(256)) * 16)
+    (tmp_path / "tiny-abcd1234.js").write_bytes(b"export default 1;\n")
+    url = "/_mw/assets/main-abcd1234.js"
+
+    with TestClient(app.asgi) as client:
+        plain = client.get(url, headers={"accept-encoding": "identity"})
+        assert "content-encoding" not in plain.headers and plain.content == script
+        assert plain.headers["vary"] == "Accept-Encoding"
+
+        with client.stream("GET", url, headers={"accept-encoding": "br, gzip"}) as sent:
+            raw = b"".join(sent.iter_raw())
+            headers = sent.headers
+        assert headers["content-encoding"] == "gzip"
+        assert int(headers["content-length"]) == len(raw) < len(script) // 3
+        assert gzip.decompress(raw) == script
+        assert headers["vary"] == "Accept-Encoding"
+        assert headers["cache-control"] == plain.headers["cache-control"]
+        assert headers["content-type"] == plain.headers["content-type"]
+        assert "accept-ranges" not in headers
+        # The two forms are told apart by a browser that asks whether its copy still holds.
+        assert headers["etag"] != plain.headers["etag"] and headers["etag"].endswith('-gzip"')
+        for held, encoding in ((headers["etag"], "gzip"), (plain.headers["etag"], "identity")):
+            again = client.get(url, headers={"accept-encoding": encoding, "if-none-match": held})
+            assert again.status_code == 304 and again.content == b""
+            assert again.headers["etag"] == held
+        stale = client.get(url, headers={"accept-encoding": "gzip", "if-none-match": '"other"'})
+        assert stale.status_code == 200 and stale.content == script
+
+        # A part of the file is a part of the file as it is on disk.
+        part = client.get(url, headers={"accept-encoding": "gzip", "range": "bytes=0-9"})
+        assert part.status_code == 206 and part.content == script[:10]
+        assert "content-encoding" not in part.headers
+
+        head = client.head(url, headers={"accept-encoding": "gzip"})
+        assert head.headers["content-encoding"] == "gzip" and head.content == b""
+        assert head.headers["content-length"] == headers["content-length"]
+
+        # A browser that refuses gzip by name gets none, whatever else it takes.
+        refused = client.get(url, headers={"accept-encoding": "gzip;q=0, *"})
+        assert "content-encoding" not in refused.headers and refused.content == script
+        # What does not shrink, and what is too small to gain, goes as it is.
+        for name in ("font-abcd1234.woff2", "tiny-abcd1234.js"):
+            as_is = client.get(f"/_mw/assets/{name}", headers={"accept-encoding": "gzip"})
+            assert as_is.status_code == 200 and "content-encoding" not in as_is.headers
+        assert client.get("/_mw/assets/nope.js").status_code == 404
+
+        # A file that changed on disk is gzipped anew.
+        icons = client.get("/_mw/assets/icons.svg", headers={"accept-encoding": "gzip"})
+        assert icons.headers["content-encoding"] == "gzip" and icons.text.startswith("<svg><path")
+        (tmp_path / "icons.svg").write_bytes(b"<svg>" + b"<circle r='2'/>" * 300 + b"</svg>")
+        icons = client.get("/_mw/assets/icons.svg", headers={"accept-encoding": "gzip"})
+        assert icons.headers["content-encoding"] == "gzip" and icons.text.startswith("<svg><circle")
+
+    assert _takes_gzip("gzip") and _takes_gzip("br, GZIP;q=0.5") and _takes_gzip("*")
+    assert _takes_gzip("deflate, *;q=0.1") and _takes_gzip("x-gzip")
+    for header in ("", "identity", "br", "gzip;q=0", "gzip; q=0.0, *", "*;q=0", "gzip;q=nope"):
+        assert not _takes_gzip(header), header
+
+
+def test_a_gzipped_file_is_held_once_whatever_it_is_called_and_few_are_held(
+    tmp_path: Path,
+) -> None:
+    from millwork.app import _GZIPPED_KEPT, _Assets
+
+    assets = _Assets(directory=tmp_path, check_dir=False)
+    one = tmp_path / "main-abcd1234.js"
+    one.write_bytes(b"export const n = 1;\n" * 200)
+    first = assets._gzip(str(one), one.stat())
+    assert first is not None and len(assets._gzipped) == 1
+    try:
+        other = tmp_path / "MAIN-ABCD1234.js"
+        os.link(one, other)
+    except OSError:
+        other = one
+    # A second name for the same file, as a file system that ignores case gives it.
+    assert assets._gzip(str(other), other.stat()) is first
+    assert len(assets._gzipped) == 1
+    # A file that is gone gives nothing, and takes no place.
+    gone = tmp_path / "gone-abcd1234.js"
+    gone.write_bytes(b"x" * 2000)
+    stat = gone.stat()
+    gone.unlink()
+    assert assets._gzip(str(gone), stat) is None and len(assets._gzipped) == 1
+    for i in range(_GZIPPED_KEPT + 6):
+        file = tmp_path / f"chunk{i}-abcd1234.js"
+        file.write_bytes(b"export const n = %d;\n" % i * 100)
+        assert assets._gzip(str(file), file.stat()) is not None
+    assert len(assets._gzipped) == _GZIPPED_KEPT
