@@ -4,11 +4,14 @@
 import { useEffect, useReducer, type ComponentType } from "react";
 import type { Node } from "../store";
 import { cn } from "cn";
-import { isInternalPath, linkLook, safeUrl, slugify } from "../lib";
+import { isInternalPath, linkLook, ownPicture, safeUrl, slugify } from "../lib";
 import { CodeBlock } from "./copy";
 import { anchorProps } from "./anchor";
 
-type Props = { content: string; tight?: boolean };
+// Which pictures are drawn: all of them, the app's own, or none. One that
+// is not drawn is a link to its address.
+export type Images = "all" | "own" | "none";
+type Props = { content: string; tight?: boolean; images?: Images };
 
 // The text of a heading's children, for its anchor id.
 function textOf(node: unknown): string {
@@ -23,6 +26,14 @@ function textOf(node: unknown): string {
 // browser path under the app's prefix. Every other URL is checked here.
 export function transformUrl(url: string, tagName: string): string {
   return tagName === "a" ? url : safeUrl(url, { image: true });
+}
+
+// Whether a picture is drawn. A picture is fetched the moment it is drawn,
+// from an address its text chose, so one from another site tells that site
+// whatever the address holds, with no click.
+export function pictureShown(src: unknown, images: Images | undefined): boolean {
+  if (typeof src !== "string" || images === "none") return false;
+  return images !== "own" || ownPicture(src);
 }
 
 // A link to a page of the app opens it on the session, as `ui.Link` does,
@@ -59,7 +70,7 @@ export function needsMarkdown(nodes: Record<string, Node>): boolean {
 }
 
 function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]): ComponentType<Props> {
-  const Rendered: ComponentType<Props> = ({ content, tight }) => (
+  const Rendered: ComponentType<Props> = ({ content, tight, images }) => (
     <div className={tight ? "mw-markdown mw-tight" : "mw-markdown"}>
       <ReactMarkdown
         remarkPlugins={[gfm]}
@@ -70,6 +81,17 @@ function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]
               {children}
             </a>
           ),
+          img: ({ src, alt, title }) =>
+            pictureShown(src, images) ? (
+              <img src={src} alt={alt ?? ""} title={title} />
+            ) : typeof src === "string" && src !== "about:blank" ? (
+              <a href={src} target="_blank" rel="noreferrer" title={title} className={cn("text-primary", linkLook)}>
+                {alt || src}
+              </a>
+            ) : (
+              // An address that leads nowhere is its words and no link.
+              <>{alt}</>
+            ),
           code: ({ className, children }) =>
             className ? (
               <code className={className}>{children}</code>
@@ -104,7 +126,7 @@ function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]
 
 // Markdown that arrives before the chunk, through a patch or a chat turn,
 // shows as its text until the chunk is in, then renders in place.
-export function Markdown({ content, tight }: Props) {
+export function Markdown({ content, tight, images }: Props) {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     if (Renderer) return;
@@ -114,6 +136,6 @@ export function Markdown({ content, tight }: Props) {
       waiting.delete(rerender);
     };
   }, []);
-  if (Renderer) return <Renderer content={content} tight={tight} />;
+  if (Renderer) return <Renderer content={content} tight={tight} images={images} />;
   return <div className="whitespace-pre-wrap text-sm">{content}</div>;
 }

@@ -13,7 +13,7 @@ import { fileType, runsNothing } from "../ws";
 import { rest, sent, useLiveReply } from "../replies";
 import { notTaken, upload, useFileUrl } from "./files";
 import { seenRunning, type Part, type UIMessage } from "../stream";
-import { Markdown } from "./markdown";
+import { Markdown, type Images } from "./markdown";
 import { CopyButton } from "./copy";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -70,6 +70,9 @@ interface Aids {
   userName: string;
   // The label of each command the chat offers, by id.
   commands: Record<string, string>;
+  // Which pictures in the text of a reply are drawn. A reply is a model's
+  // text, so they are the app's own pictures unless the chat says otherwise.
+  images: Images;
 }
 
 // A clock time in the theme's locale, with the date once it is not today.
@@ -165,6 +168,7 @@ export const Chat: Renderer = ({ node, props, emit }) => {
     assistantName: typeof props.assistant_name === "string" && props.assistant_name ? props.assistant_name : t("assistant"),
     userName: user?.name ? String(user.name) : t("you"),
     commands: Object.fromEntries((Array.isArray(props.commands) ? (props.commands as Command[]) : []).map((c) => [c.id, c.label])),
+    images: props.images === "all" || props.images === "none" ? props.images : "own",
   };
 
   return (
@@ -275,7 +279,7 @@ function ChatMessage({ message, inline, showSteps, streaming, tools, last, aids 
             onCancel={() => setEditing(false)}
           />
         ) : (
-          body.map((p, i) => <PartView key={i} part={p} user={user} inline={inline} live={streaming} emit={tools.emit} />)
+          body.map((p, i) => <PartView key={i} part={p} user={user} inline={inline} live={streaming} emit={tools.emit} images={aids.images} />)
         )}
         {/* The command a message was sent under, which is all there is to see
             of a message that was a command and nothing else. */}
@@ -417,7 +421,7 @@ function EditBox({ text, onSave, onCancel }: { text: string; onSave: (text: stri
   );
 }
 
-function PartView({ part, user, inline, live, emit }: { part: Part; user: boolean; inline: Record<string, { $node: string }>; live: boolean; emit: (name: string, payload?: unknown) => void }) {
+function PartView({ part, user, inline, live, emit, images }: { part: Part; user: boolean; inline: Record<string, { $node: string }>; live: boolean; emit: (name: string, payload?: unknown) => void; images: Images }) {
   switch (part.type) {
     case "data-ask":
       // Keyed by whether it is open, so what was pressed is forgotten when
@@ -430,7 +434,7 @@ function PartView({ part, user, inline, live, emit }: { part: Part; user: boolea
         </Bubble>
       ) : (
         <div className="text-sm">
-          <Markdown content={String(part.text)} />
+          <Markdown content={String(part.text)} images={images} />
         </div>
       );
     case "file":

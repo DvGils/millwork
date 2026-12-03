@@ -32,6 +32,12 @@ versions; a release says so here when it does.
   submits a draft gets the same check, with its rows taken as the rows
   the form opened with, in their order. A test that removes or moves
   rows says which row each one was, with `"@row"`.
+- **A chat's reply draws only the app's own pictures.** A picture is
+  fetched the moment it is drawn, so a model that read a document from
+  someone else could be made to send what it read to their site, as the
+  address of a picture at the end of its answer, with no click. A
+  picture from another site is now a link in a reply. `ui.Chat(...,
+  images="all")` draws every picture as before.
 - **An app that browsers reach directly answers only to names it
   knows.** Another site's page could give a name of its own the address
   of the machine an app runs on, localhost included, and then read the
@@ -118,10 +124,17 @@ versions; a release says so here when it does.
   file can have, one that is too long say, is answered with 404. It was
   a 500 with a traceback in the log.
 
+### Features
+
+- `ui.Markdown` and `ui.Chat` take `images`, which says which pictures
+  in the text are drawn: `"all"`, `"own"` for the ones under the app's
+  origin, or `"none"`. A picture that is not drawn is a link to it.
+
 ### The manual
 
 - App options says what a client is for the session cap, and Providers
   that an IPv6 address counts as its network.
+- Chat and Text say which pictures a reply and a Markdown text draw.
 - Form says what a submit is checked against on the server.
 - Deployment says what one visitor's messages may cost the server.
 - Providers shows a password check that takes as long for a name nobody

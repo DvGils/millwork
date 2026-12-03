@@ -85,6 +85,9 @@ origin with a nonce, connections go to the app's origin, images and media
 may come from anywhere over HTTPS, and no other site may frame the page.
 Stylesheets and fonts come from the app's origin, and from a font
 service when the theme names one.
+Inside that policy, the text of a chat's reply draws only the app's own
+pictures unless the chat has `images="all"`, and
+`ui.Markdown(images="own")` does the same for other text.
 An app with a `components/` folder also allows `eval`, since custom
 components are compiled in the tab. A custom component that needs a
 library loads it from `public/`, as the [Custom](/components/custom) page

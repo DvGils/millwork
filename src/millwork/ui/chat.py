@@ -78,6 +78,12 @@ class Chat(Component):
     commands: list[Command] = []
     disabled: bool = False
     show_steps: Literal["full", "collapsed", "hidden"] = "collapsed"
+    images: Literal["all", "own", "none"] = "own"
+    """Which pictures in a reply's Markdown are drawn: the app's own, all of
+    them, or none. A picture is fetched from its address the moment it is
+    drawn, and a reply is a model's text, which can put what the model read
+    into the address of a picture on another site. A picture that is not
+    drawn is a link to it."""
     waiting: Literal["word", "dots"] = "word"
     """What says that a reply is on its way while nothing of it shows yet:
     a spinner and the theme's word for thinking, or three dots in a bubble.
@@ -146,6 +152,7 @@ class Chat(Component):
             commands: list[Command] = ...,
             disabled: bool = False,
             show_steps: Literal["full", "collapsed", "hidden"] = "collapsed",
+            images: Literal["all", "own", "none"] = "own",
             waiting: Literal["word", "dots"] = "word",
             avatar: str | None = None,
             assistant_name: str | None = None,

@@ -564,3 +564,13 @@ async def test_a_reply_that_raises_says_the_themes_line_and_the_log_has_the_rest
             "no route to db-internal-7:5432",
             "no route to db-internal-7:5432",
         ]
+
+
+def test_a_reply_keeps_to_the_apps_own_pictures_unless_the_chat_says_otherwise() -> None:
+    from millwork.nodes import build
+
+    assert build(ui.Chat(key="c")).nodes["root"].props["images"] == "own"
+    assert build(ui.Chat(key="c", images="all")).nodes["root"].props["images"] == "all"
+    assert build(ui.Markdown("text", key="m")).nodes["root"].props["images"] == "all"
+    with pytest.raises(ValueError):
+        ui.Markdown("text", images="some")  # type: ignore[arg-type]

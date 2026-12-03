@@ -315,12 +315,19 @@ catches the exception and calls `reply.error` with it. The error line is
 kept with the message, as a part of the type `error`, so it is there
 after a reload as well.
 
-A picture in a reply's Markdown is fetched from its address, which can
-carry what the model read. An app whose model reads text it does not
-trust gives `App(csp=...)` a policy with `img-src 'self'`, which keeps
-pictures to its own origin. The
-[hosting checklist](/running/hosting-checklist#the-page-s-security-headers)
-says what such a policy has to hold.
+A picture is fetched from its address the moment it is drawn, and a
+reply is a model's text. A model that read a document from someone else
+can be told by it to end its answer with a picture on their site, with
+what it read in the address. So the Markdown of a reply draws only the
+app's own pictures, the ones under its origin. A picture from anywhere
+else is a link, which sends nothing until it is pressed. `images="all"`
+draws every picture, for a chat whose model reads nothing it should not
+pass on, and `images="none"` makes every picture in the text a link.
+
+The setting is for a reply's text. A file sent with `reply.image` is
+drawn whatever it says, and a component put in a reply is the app's
+own, so a `ui.Markdown` there that holds a model's text takes
+`images="own"` itself.
 
 ## Reading aids
 
