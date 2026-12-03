@@ -127,6 +127,12 @@ still takes `cancel`.
 
 A click on a `Button` with `form=` submits that form in a browser. The
 draft is the test's to give, so the test calls `submit(form, draft)`.
+The draft goes through the check a tab's does. A field the form does not
+show holds what `initial` held, whatever the draft says. The rows of a
+list are the rows the form opened with, in their order, with any further
+ones new. A test that removes or moves rows says which row each one was
+with `"@row"`, counted from 0, so `{"@row": 2, "title": "C"}` alone is a
+form that lost its first two rows.
 
 A click on a link to a path that `app.route` or `app.mount` serves
 leaves the session on its page. The browser is told to ask for the

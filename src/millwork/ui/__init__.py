@@ -1795,6 +1795,16 @@ class Custom(Component):
     events: dict[str, Any] = {}
     on_event: Any = None
 
+    @field_validator("events")
+    @classmethod
+    def _names_a_tab_can_send(cls, events: dict[str, Any]) -> dict[str, Any]:
+        for name in events:
+            if not name or len(name) > 64 or not name.isprintable():
+                raise ValueError(
+                    f"an event's name is 1 to 64 characters on one line, and {name!r} is not"
+                )
+        return events
+
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 
         def __init__(

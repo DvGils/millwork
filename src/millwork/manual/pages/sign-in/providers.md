@@ -37,7 +37,9 @@ millwork's icons.
 sync or async, and millwork runs it off the event loop. Hashes are scrypt
 from the standard library. `millwork hash-password --user ada` prints a
 line for a credentials file, and `auth.check_password(password, stored)`
-checks a password against one.
+checks a password against one. For a name nobody has it is given `None`
+and says no after the same work, so the time a wrong sign-in takes does
+not tell a visitor which names are users.
 
 Wrong passwords are counted for a minute. After five for one name from
 one address, or thirty from one address for any names, the next try is
@@ -56,8 +58,7 @@ USERS = {"ada": "scrypt$..."}
 
 
 def verify(username: str, password: str) -> bool:
-    stored = USERS.get(username)
-    return stored is not None and auth.check_password(password, stored)
+    return auth.check_password(password, USERS.get(username))
 ```
 
 ## While developing

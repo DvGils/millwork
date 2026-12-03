@@ -51,6 +51,9 @@ STATE_COOKIE = "mw_oauth_state"
 TOKEN_LIMIT = 8192
 # The most a sign-in may post: a name and a password, with room to spare.
 LOGIN_BODY_LIMIT = 16 * 1024
+# The longest name and password a sign-in is tried with.
+USERNAME_LIMIT = 256
+PASSWORD_LIMIT = 1024
 
 
 def _b64(data: bytes) -> str:
@@ -563,19 +566,30 @@ def hash_password(password: str) -> str:
     return "scrypt$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
 
 
-def check_password(password: str, stored: str) -> bool:
+def check_password(password: str, stored: str | None) -> bool:
+    """Whether ``password`` is the one ``stored`` was made of, by
+    ``hash_password``. With no ``stored``, which is what a name nobody has
+    comes to, the answer is no after the same work, so that how long a
+    wrong sign-in takes does not say which names are users."""
+    salt, expected = b"\0" * 16, None
     try:
-        scheme, salt_b64, digest_b64 = stored.split("$")
-        if scheme != "scrypt":
-            return False
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(digest_b64)
+        scheme, salt_b64, digest_b64 = (stored or "").split("$")
+        if scheme == "scrypt":
+            salt, expected = base64.b64decode(salt_b64), base64.b64decode(digest_b64)
     except ValueError:
-        return False
+        pass
+    # Half of a character pair, which no keyboard types, is still a password
+    # that is wrong.
     digest = hashlib.scrypt(
-        password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024
+        password.encode("utf-8", "surrogatepass"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+        maxmem=64 * 1024 * 1024,
     )
-    return hmac.compare_digest(digest, expected)
+    return expected is not None and hmac.compare_digest(digest, expected)
 
 
 # ------------------------------------------------------------------ the configuration
@@ -1054,7 +1068,7 @@ class Auth:
     def _log_id(self, value: str) -> str:
         if self.log_identity == "hashed":
             return hashlib.sha256(value.encode()).hexdigest()[:12]
-        return value
+        return one_line(value)
 
     # ------------------------------------------------------------- the routes
 
@@ -1078,6 +1092,9 @@ class Auth:
         password = str(body.get("password") or "")
         if not username or not password:
             return JSONResponse({"reason": "username and password are required"}, status_code=400)
+        if len(username) > USERNAME_LIMIT or len(password) > PASSWORD_LIMIT:
+            # Before the count of tries and the log hold what was sent.
+            return JSONResponse({"reason": "bad request"}, status_code=400)
         who = request.client.host if request.client else "?"
         if not self._tries.begin(username, who):
             reason = "too many wrong passwords, try again in a minute"
@@ -1186,7 +1203,9 @@ class Auth:
             return self._login_redirect(request, "/", "Sign-in expired, try again.")
         next_path = _safe_next(state_data.get("next"))
         if q.get("error") or not q.get("code") or not q.get("state"):
-            log.warning("oauth %s returned %s", provider.id, q.get("error") or "no code")
+            log.warning(
+                "oauth %s returned %s", provider.id, one_line(q.get("error") or "no code", 100)
+            )
             return self._login_redirect(request, next_path, "Sign-in was cancelled.")
         if not hmac.compare_digest(str(state_data.get("state")).encode(), q["state"].encode()):
             return self._login_redirect(request, next_path, "Sign-in state did not match.")
@@ -1298,6 +1317,14 @@ class Auth:
             if isinstance(provider, Headers):
                 return provider.sign_out or False
         return None
+
+
+def one_line(text: str, most: int = 300) -> str:
+    """Text a visitor sent, as it goes into the log: on one line, whatever
+    it holds, and no longer than ``most``."""
+    cut = text[:most]
+    plain = "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in cut)
+    return plain + ("..." if len(text) > most else "")
 
 
 async def _small_json(request: Request, most: int) -> Any:

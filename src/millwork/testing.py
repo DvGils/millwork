@@ -21,6 +21,7 @@ from millwork import offers
 from millwork.auth import Forbidden
 from millwork.connection import Connection
 from millwork.files import FileRef, Reject, _read_chunks, fits
+from millwork.forms import START, marked, unmarked
 from millwork.nodes import Component
 from millwork.protocol import (
     Command,
@@ -56,6 +57,16 @@ class Found:
         self.id = node.id
         self.type = node.type
         self.props = node.props
+        if node.type == "Form":
+            # What the form opens with, as the page gave it. On the wire each
+            # row also says which row it is and the start which start it is,
+            # which ``submit`` sees to.
+            given = getattr(component, "initial", None) is not None
+            self.props = {
+                **node.props,
+                "initial": unmarked(node.props.get("initial")) if given else None,
+                "schema": unmarked(node.props.get("schema")),
+            }
         self.children = node.children
         self.component = component
 
@@ -397,6 +408,10 @@ class Page:
 
     async def submit(self, node: Found | str, draft: Any) -> None:
         """Submit a form's draft (a dict or a model instance) as the tab would.
+        The rows of a list are taken as the rows the form opened with, in
+        their order, so a row keeps what it held unshown, such as its id.
+        A row with ``"@row"`` is the row of that place instead, counted
+        from 0, which is how a draft says that rows were removed or moved.
 
         On an ``Input`` or a ``Textarea`` the draft is the text, typed just
         before and entered with Enter, or Ctrl+Enter in a ``Textarea``. The
@@ -416,7 +431,18 @@ class Page:
             await self._send(found, *typed, ("submit", draft), *emptied)
             return
         if hasattr(draft, "model_dump"):
-            draft = draft.model_dump(mode="json")
+            draft = draft.model_dump(mode="json", by_alias=True)
+        spec = found.props.get("schema")
+        if isinstance(spec, dict) and isinstance(draft, dict):
+            # A tab sends each row of a list with the row it was when the
+            # form opened, and the draft with the start it was made from.
+            # Here the rows are those in their order, any further ones are
+            # new, and the start is the form's as it is.
+            draft = marked(spec.get("fields", []), draft)
+            drawn = self.session.tree.nodes.get(found.id) if self.session.tree else None
+            opened = drawn.props.get("initial") if drawn is not None else None
+            if isinstance(opened, dict) and START in opened:
+                draft.setdefault(START, opened[START])
         await self.event(found, "submit", draft)
 
     def issues(self, form: Found | str | None = None) -> list[tuple[str, str]]:

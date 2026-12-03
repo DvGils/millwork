@@ -23,7 +23,8 @@ The section below and the [Custom](/components/custom) page show what goes there
 
 `turn.text`, `turn.files` and `turn.command` are what the user sent. A
 command chosen in the composer goes with the message, and is a message
-without any text too, for a command that takes none.
+without any text too, for a command that takes none. It is one of the
+chat's `commands`, since a message that names any other is not taken.
 Inside `async with turn.reply() as reply`, `reply.text(chunk)` streams
 words, `reply.reasoning()` opens a thinking block, `reply.step(label)`
 opens a tool step, `reply.status(text)` shows a transient marker, and

@@ -17,6 +17,69 @@ versions; a release says so here when it does.
   the ones in how a request's own address is read included. An
   environment that holds Starlette back, with an older FastAPI say, has
   to move it.
+- **A form's submit is checked against the form on the page.** The
+  server checked a draft against the model alone, so a tab could send a
+  value for a field the form hides or leaves out with `fields`, such as
+  a row's id, and a choice or a number outside what `overrides` allows.
+  A field the form does not show now holds what `initial` held, a row
+  of a list keeps the hidden values of the row it was, and a value
+  outside a field's `choices`, `min`, `max`, date bounds or `max_length`
+  is an issue on the field, unless the field held it when the form
+  opened. A draft is checked against the `initial` it was made from,
+  also when the page has drawn the form with another since. A key the
+  form has no field for no longer reaches the model, so a model with
+  `extra="forbid"` does not report it. A test that
+  submits a draft gets the same check, with its rows taken as the rows
+  the form opened with, in their order. A test that removes or moves
+  rows says which row each one was, with `"@row"`.
+- **An app that browsers reach directly answers only to names it
+  knows.** Another site's page could give a name of its own the address
+  of the machine an app runs on, localhost included, and then read the
+  app and press its buttons in the visitor's browser, where the app has
+  no sign-in. An app that is not proxied now answers 421 to such a name.
+  It answers to an address, to `localhost`, to a name without a dot, to
+  a name under `.local`, `.lan`, `.home`, `.corp`, `.internal`,
+  `.home.arpa` or `.test`, and to its machine's own name. An app reached
+  by another name without a proxy, through a tunnel say, names it in the
+  new `App(hosts=[...])`, where `*.example.com` stands for every name
+  under one. A proxied app is not checked, since its proxy decides which
+  names reach it.
+- **The default `files` folder is checked before it is swept, and a
+  folder that is another user's stops the app as it starts.** Where
+  another local user had put a link in its place before the app first
+  started, the sweep at startup removed directories of the app's own
+  user. The sweep now removes only directories named for a session.
+- A chat takes a message's command only when it is one of its
+  `commands`, and a question asked with `dismissable=False` is not
+  answered by a `cancel` sent to its dialog.
+- Parsing what one client sends, and checking its forms, is held to
+  about a tenth of the server's time. One socket that sent large nested
+  messages without a pause held every session of the app for as long as
+  it sent, and made the process take a gigabyte. Such a client is now
+  read more slowly, and nobody else waits.
+- A socket has ten seconds to say hello, in a message no longer than a
+  hello is, and 64 from one address may be waiting to. A socket that
+  said nothing was kept for as long as it liked, outside every cap.
+- Only an event in an open question passes the bound on events in
+  flight, with a bound of its own. Any event on a node with `/@ask:` in
+  its name passed it.
+- A tab that sends requests and does not read the replies is read no
+  further until it has. The replies were kept without a bound.
+- A file's declared type is kept only as a plain `type/subtype`, on the
+  server and in the tab. A type such as `application/pdf;,text/html`
+  passed as a PDF and was opened by the browser as a page, in a
+  `ui.Pdf` or from a `ui.FileCard`.
+- **The name of an event or a request is 64 characters at most, on one
+  line**, and a sign-in name goes into the log on one line. A visitor
+  could write lines of their own into the server's log and fill it a
+  megabyte at a time. A custom component whose `events` has a longer
+  name says so when it is made. A sign-in name over 256 characters or a
+  password over 1024 is refused.
+- `auth.check_password(password, None)` says no after the same work as
+  for a wrong password. The check in the manual's example skipped the
+  work for a name nobody has, so its timing told a visitor which names
+  are users. An app that copied it calls
+  `auth.check_password(password, USERS.get(username))` to close that.
 - `auth.Dev` is allowed by `--debug`, as the manual says. It was decided
   when the app was made, before the flag is read, so an app with `Dev`
   needed `debug=True` in its source, and carried debug mode and that
@@ -59,6 +122,14 @@ versions; a release says so here when it does.
 
 - App options says what a client is for the session cap, and Providers
   that an IPv6 address counts as its network.
+- Form says what a submit is checked against on the server.
+- Deployment says what one visitor's messages may cost the server.
+- Providers shows a password check that takes as long for a name nobody
+  has.
+- Custom says that a component's file is served to anyone, signed in or
+  not.
+- App options and Development say which names an app answers to.
+- Testing says how a submitted draft is checked.
 
 ## 0.8.2
 

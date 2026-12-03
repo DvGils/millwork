@@ -1,4 +1,6 @@
+import contextlib
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -215,15 +217,65 @@ def test_root_permissions_and_sweep(tmp_path: Path) -> None:
         os.chmod(files.root, 0o755)
         files._ensure_root()
         assert files.root.stat().st_mode & 0o777 == 0o700
-    old, new = files.root / "old-session", files.root / "new-session"
+    old, new = files.root / ("o" * 22), files.root / ("n" * 22)
     old.mkdir()
     new.mkdir()
     (old / "f").write_bytes(b"x")
     stale = _time.time() - 10_000
     os.utime(old, (stale, stale))
+    # What no session left is not the sweep's: a directory by another name,
+    # and a link by a session's name to a directory somewhere else.
+    other, elsewhere = files.root / "reports", tmp_path / "elsewhere"
+    for kept in (other, elsewhere):
+        kept.mkdir()
+        (kept / "f").write_bytes(b"x")
+        os.utime(kept, (stale, stale))
+    with contextlib.suppress(OSError):
+        # A Windows account may not be allowed to make links.
+        (files.root / ("l" * 22)).symlink_to(elsewhere, target_is_directory=True)
     assert files.sweep(older_than=3600) == 1
     assert not old.exists() and new.exists()
+    assert (other / "f").exists() and (elsewhere / "f").exists()
     assert Files(tmp_path / "nowhere").sweep(older_than=1) == 0
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="an owner is a POSIX thing")
+def test_a_root_that_is_another_users_is_neither_swept_nor_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine, theirs = tmp_path / "mine", tmp_path / "theirs"
+    old = mine / ("o" * 22)
+    old.mkdir(parents=True)
+    hours_ago = time.time() - 2 * 3600
+    os.utime(old, (hours_ago, hours_ago))
+    # A link that this user made stands for the folder it names.
+    own_link = tmp_path / "own-link"
+    own_link.symlink_to(mine, target_is_directory=True)
+    old_too = mine / ("p" * 22)
+    old_too.mkdir()
+    os.utime(old_too, (hours_ago, hours_ago))
+    assert Files(own_link).sweep(3600) == 2
+    # One that another user made, in a place anyone may write to, stands
+    # for whatever they pointed it at. So does a folder they made there.
+    old.mkdir()
+    os.utime(old, (hours_ago, hours_ago))
+    theirs.symlink_to(mine, target_is_directory=True)
+    link_owner = os.lstat(theirs).st_uid
+
+    def lstat(path: object, **kw: object) -> os.stat_result:
+        at = list(real_lstat(path, **kw))  # type: ignore[arg-type]
+        if Path(str(path)) == theirs:
+            at[4] = link_owner + 1
+        return os.stat_result(at)
+
+    real_lstat = os.lstat
+    monkeypatch.setattr(os, "lstat", lstat)
+    files = Files(theirs)
+    with pytest.raises(RuntimeError, match="owned by another user"):
+        files.sweep(3600)
+    with pytest.raises(RuntimeError, match=r"App\(files="):
+        files._ensure_root()
+    assert old.is_dir()
 
 
 async def test_remove_deletes_the_file_and_frees_its_quota(tmp_path: Path) -> None:
@@ -779,16 +831,17 @@ def test_a_sweep_leaves_the_directories_a_process_keeps(tmp_path: Path) -> None:
     files = Files(tmp_path / "root")
     files._ensure_root()
     hours_ago = time.time() - 2 * 3600
-    for name in ("alive", "left"):
+    alive, left, gone = "a" * 22, "l" * 22, "g" * 22
+    for name in (alive, left):
         directory = files.session_dir(name)
         directory.mkdir()
         (directory / "a.txt").write_text("x")
         os.utime(directory, (hours_ago, hours_ago))
     # A session that is gone is passed over, and nothing is made for it.
-    files.keep(["alive", "gone"])
+    files.keep([alive, gone])
     assert files.sweep(3600) == 1
-    assert files.session_dir("alive").is_dir() and not files.session_dir("left").exists()
-    assert not files.session_dir("gone").exists()
+    assert files.session_dir(alive).is_dir() and not files.session_dir(left).exists()
+    assert not files.session_dir(gone).exists()
 
 
 def test_an_app_keeps_the_directories_of_its_open_sessions(
@@ -816,3 +869,17 @@ def test_an_app_keeps_the_directories_of_its_open_sessions(
         while directory.stat().st_mtime < time.time() - 60:
             assert time.monotonic() < deadline, "the directory was not marked as in use"
             time.sleep(0.01)
+
+
+def test_a_declared_type_is_kept_only_when_it_is_plainly_a_type() -> None:
+    from millwork.files import _plain_type
+
+    assert _plain_type("Application/PDF") == "application/pdf"
+    assert _plain_type("text/plain; charset=UTF-8") == "text/plain; charset=UTF-8"
+    assert _plain_type("image/svg+xml") == "image/svg+xml"
+    # A second type behind the first is what some browsers go by, so what
+    # follows the type is dropped, and what is no one type is none.
+    assert _plain_type("application/pdf;,text/html") == "application/pdf"
+    assert _plain_type("text/plain; charset=utf-8;,text/html") == "text/plain"
+    for no_type in ("text/plain, text/html", "pdf", "text/", "", None):
+        assert _plain_type(no_type) is None

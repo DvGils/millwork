@@ -15,12 +15,13 @@ import logging
 import re
 import secrets
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote, unquote, urlencode
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from starlette.applications import Starlette
 from starlette.datastructures import Headers, MutableHeaders
@@ -39,11 +40,12 @@ from starlette.staticfiles import StaticFiles
 from millwork import __version__, context
 from millwork.access import ALLOWED, REFUSED, Rule, Verdict, ask, rule_for
 from millwork.auth import Auth, _safe_next, _same_origin
+from millwork.connection import Pace
 from millwork.files import Files
 from millwork.marks import spelled
 from millwork.nodes import Component
 from millwork.protocol import PATH_LIMIT, Command
-from millwork.proxy import ASGIApp, Proxied
+from millwork.proxy import ASGIApp, Proxied, host_name
 from millwork.scope import Scope
 from millwork.shell import Shell, plain, root_of
 from millwork.theme import Theme, find_theme, under
@@ -265,6 +267,7 @@ class App:
         state: Callable[[], Any] | type | None = None,
         public: str | Path | None = "public",
         origins: list[str] | None = None,
+        hosts: list[str] | None = None,
         session_grace: float = 300.0,
         debug: bool = False,
         bundle_dir: Path | None = None,
@@ -361,6 +364,8 @@ class App:
         # a version for good and fetches a changed one under a new URL.
         self.component_versions: dict[str, str] = {}
         self.origins = origins or []
+        # The names the app answers to, next to the ones every app does.
+        self.hosts = [host_name(name) for name in hosts or []]
         self.session_grace = session_grace
         self.debug = debug
         self._warned_debug = False
@@ -374,6 +379,10 @@ class App:
             "forbidden": self._error_page_def("forbidden", _forbidden_view),
         }
         self.sessions: dict[str, Session[Any]] = {}
+        # What reading each client's messages has cost the loop, by client.
+        self.paces: dict[str, Pace] = {}
+        # Sockets that were accepted and have yet to say hello, by address.
+        self.unsaid: Counter[str] = Counter()
         # What the app waits for when it stops: the life of every session,
         # to the end of its page's close hook.
         self.lives = Scope("lives")
@@ -768,8 +777,22 @@ class App:
             # The headers are put on outside Starlette, whose answer to a route
             # that raised is made outside its middleware.
             inner = self._build_asgi()
-            self._asgi = Proxied(inner, lambda: self.proxied, serve=_SecurityHeaders(self, inner))
+            self._asgi = Proxied(
+                inner,
+                lambda: self.proxied,
+                serve=_SecurityHeaders(self, inner),
+                names=self._names,
+            )
         return self._asgi
+
+    def _names(self) -> list[str]:
+        """The names a browser may ask this app by: its ``hosts``, and where
+        its ``origins`` say it is."""
+        names = list(self.hosts)
+        for origin in self.origins:
+            with contextlib.suppress(ValueError):
+                names.append((urlsplit(origin).hostname or "").rstrip("."))
+        return names
 
     def _before_pages(self) -> list[Any]:
         """Every route that answers before a page does, in the order a
@@ -926,6 +949,17 @@ class App:
             live(session), f"life of {session.id[:6]}", done=lambda _: self._gone(session)
         )
         return session.id in self.sessions
+
+    def pace(self, client: str) -> Pace:
+        """The count of what reading a client's messages costs the loop. It
+        outlives the client's sessions for as long as something is owed, so
+        that coming back with a new session settles nothing."""
+        pace = self.paces.get(client)
+        if pace is None:
+            if len(self.paces) > 2 * len(self.sessions) + 64:
+                self.paces = {c: p for c, p in self.paces.items() if not p.settled}
+            pace = self.paces[client] = Pace()
+        return pace
 
     def _gone(self, session: Session[Any]) -> None:
         """A session's life is done, or never began: nothing of it is left."""

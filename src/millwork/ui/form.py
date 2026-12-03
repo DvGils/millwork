@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Type  # noqa: UP035
 
 from pydantic import BaseModel, field_validator
 
 from millwork.colors import as_colors
-from millwork.forms import Issue, choice, field_spec
-from millwork.nodes import Component
+from millwork.forms import START, Issue, choice, field_spec, mark_defaults, marked, started
+from millwork.nodes import Component, wire_value
 
 
 class Form(Component):
@@ -26,6 +26,17 @@ class Form(Component):
     model: Type[BaseModel]  # noqa: UP006
     # Any: a ``BaseModel`` annotation would make pydantic try to build one from a dict.
     initial: Any = None
+
+    @field_validator("initial")
+    @classmethod
+    def _rows_that_can_be_read_again(cls, initial: Any) -> Any:
+        """Rows given as something that is spent once read, a generator say,
+        are made a list, since they are read when the form is drawn and
+        again when it is submitted."""
+        if isinstance(initial, Mapping) and any(isinstance(v, Iterator) for v in initial.values()):
+            return {k: list(v) if isinstance(v, Iterator) else v for k, v in initial.items()}
+        return initial
+
     submit: str | None = "Save"
     cancel: str | None = None
     layout: Literal["vertical", "horizontal"] | int = "vertical"
@@ -99,6 +110,11 @@ class Form(Component):
             initial = dict(self.initial)
         elif self.initial is not None:
             raise TypeError("Form.initial is a model instance or a mapping")
+        # Each row of a list says which row it is, so that a submit can say
+        # which rows it still has, and the start says which start it is.
+        mark_defaults(spec["fields"])
+        initial = {} if initial is None else marked(spec["fields"], wire_value(initial))
+        initial[START] = started(initial)
         # The key doubles as the form element's id, so a Button(type="submit", form=key)
         # anywhere on the page submits it.
         return {"schema": spec, "initial": initial, "form_id": self.key}

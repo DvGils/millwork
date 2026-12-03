@@ -226,6 +226,7 @@ async def test_message_actions_feedback_regenerate_edit(tmp_path: Path) -> None:
                 on_feedback=feedback,
                 on_action=action,
                 actions=[ui.Action(id="save", label="Save", icon="bookmark")],
+                commands=[ui.Command(id="shout", label="Shout")],
             )
         )
 
@@ -507,6 +508,10 @@ async def test_a_command_is_a_message_without_any_text(tmp_path: Path) -> None:
         await page.send("main", command="risk")
         # Nothing at all is still nothing.
         await page.send("main")
+        assert turns == [("", "risk")]
+        # A command the composer does not list is not one.
+        with pytest.raises(LookupError, match="does not offer that command"):
+            await page.send("main", "hi", command="purge")
         assert turns == [("", "risk")]
         user, assistant = page.session.chat("main").messages
         assert user.parts == [] and user.metadata["command"] == "risk"

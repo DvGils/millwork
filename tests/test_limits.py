@@ -15,8 +15,11 @@ from starlette.websockets import WebSocketDisconnect
 
 import millwork as mw
 from millwork import auth, ui
+from millwork import ws as socket_endpoint
 from millwork.files import Files, Reject
+from millwork.protocol import Event
 from millwork.session import MAX_INFLIGHT
+from millwork.testing import TestApp
 
 
 def hello(ws: Any, path: str = "/") -> dict[str, Any]:
@@ -387,3 +390,72 @@ def test_custom_components_are_versioned_by_content(tmp_path: Path) -> None:
         (comps / "Hello.jsx").write_text("export default () => 'v2';")
         app.component_versions = app._component_hashes()
         assert app.component_versions["Hello"] != version
+
+
+async def test_only_an_answer_to_an_open_question_passes_the_bound_on_events(
+    tmp_path: Path,
+) -> None:
+    app = mw.App("asked", public=None, bundle_dir=tmp_path)
+    gate = asyncio.Event()
+
+    async def slow(s: mw.Session, _: Any) -> None:
+        await gate.wait()
+
+    async def ask(s: mw.Session, _: Any) -> None:
+        await s.confirm("Sure?")
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Button("slow", key="slow", on_click=slow),
+            ui.Button("ask", key="ask", on_click=ask),
+        )
+
+    async with TestApp(app).open("/") as page:
+        session = page.session
+
+        def click(node: str) -> None:
+            session.event(Event(node=node, name="click"))
+
+        await page.click("ask")
+        question = session._ask_root(next(iter(session._asks)))
+        for _ in range(MAX_INFLIGHT + 5):
+            click("root/slow")
+        assert session.inflight == MAX_INFLIGHT
+        # A name that looks like a question's is not one.
+        click("root/@ask:made-up/ok")
+        assert session.inflight == MAX_INFLIGHT
+        # What is in the open question passes, up to a bound of its own.
+        for _ in range(MAX_INFLIGHT + 5):
+            click(f"{question}/nothing")
+        assert session.inflight == 2 * MAX_INFLIGHT
+        gate.set()
+        await page.answer(True)
+
+
+def test_a_socket_has_a_few_seconds_to_say_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(socket_endpoint, "HELLO_SECONDS", 0.05)
+    app = counter_app(tmp_path)
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+        assert closed.value.code == 4400
+        wait_until(lambda: not app.unsaid)
+        assert not app.sessions
+
+
+def test_the_sockets_of_one_address_that_have_yet_to_say_hello_are_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(socket_endpoint, "HELLO_WAITING", 1)
+    app = counter_app(tmp_path)
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as first:
+        wait_until(lambda: app.unsaid.total() == 1)
+        with pytest.raises(WebSocketDisconnect), client.websocket_connect("/_mw/ws"):
+            pass
+        # One that said hello is a session, and waits no longer.
+        assert hello(first)["type"] == "session"
+        with client.websocket_connect("/_mw/ws") as second:
+            assert hello(second)["type"] == "session"

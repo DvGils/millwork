@@ -1,5 +1,6 @@
 import json
 from datetime import date
+from pathlib import Path
 from typing import Annotated, Literal
 
 import pytest
@@ -7,8 +8,20 @@ from pydantic import BaseModel, Field, SecretStr
 from starlette.testclient import TestClient
 
 import millwork as mw
-from millwork import ui
-from millwork.forms import field_spec, file_fields, pointer_of, resolve_files, validate
+from millwork import forms, ui
+from millwork.forms import (
+    ROW,
+    START,
+    field_spec,
+    file_fields,
+    marked,
+    offered,
+    pointer_of,
+    resolve_files,
+    started,
+    unmarked,
+    validate,
+)
 
 
 class Recode(BaseModel):
@@ -138,7 +151,7 @@ def test_form_submit_validates_before_the_handler(tmp_path) -> None:
         mount = recv(ws)
         form = mount["nodes"]["root/f"]
         assert "model" not in form["props"]
-        assert form["props"]["initial"] == {"project_name": "Ab"}
+        assert unmarked(form["props"]["initial"]) == {"project_name": "Ab"}
         assert form["props"]["schema"]["fields"][0]["label"] == "Naam"
         send(
             ws,
@@ -287,9 +300,10 @@ async def test_forms_over_the_wire_nested_lists_unions_and_rejections(tmp_path) 
         await page.event(form, "cancel")
         assert got[-1] == "cancelled"
 
-        # A strict model reports a stray key; read-only and disabled forms take no submit.
+        # A key the form has no field for never reaches the model, so a strict
+        # one takes the rest. Read-only and disabled forms take no submit.
         await page.submit("strict", {"name": "a", "extra": 1})
-        assert page.commands[-1].args["issues"][0]["pointer"] == "/extra"
+        assert got.pop() == Strict(name="a")
         before = len(page.commands)
         with pytest.raises(LookupError, match="is read-only"):
             await page.submit("ro", {"name": "a"})
@@ -319,7 +333,8 @@ def test_form_initial_must_be_a_model_or_a_mapping() -> None:
     with pytest.raises(TypeError):
         build(ui.Form(Strict, key="f", initial=["nope"]))
     node = build(ui.Form(Strict, key="f", initial=Strict(name="n"))).nodes["root"]
-    assert node.props["initial"] == {"name": "n"}
+    # With the name of the start it is, for a draft to say what it is of.
+    assert node.props["initial"] == {"name": "n", START: started({"name": "n"})}
     assert node.props["schema"]["fields"][0]["name"] == "name"
 
 
@@ -604,3 +619,714 @@ def test_a_cards_tooltip_needs_a_title_to_stand_beside() -> None:
     assert ui.Card(title="Booking", tooltip="For one room.").tooltip
     with pytest.raises(ValueError, match="beside its title"):
         ui.Card(tooltip="For one room.")
+
+
+class Line(BaseModel):
+    id: int = Field(0, json_schema_extra={"hidden": True})
+    title: str = ""
+
+
+class Account(BaseModel):
+    id: int = Field(0, json_schema_extra={"hidden": True})
+    name: str
+    plan: str = "free"
+    is_admin: bool = False
+    seats: int = 1
+    since: date = Field(date(2026, 1, 1), json_schema_extra={"min_date": "2026-01-01"})
+    note: str = ""
+    lines: list[Line] = []
+
+
+def account_form(**props: object) -> ui.Form:
+    return ui.Form(
+        Account,
+        key="f",
+        initial={
+            "id": 7,
+            "name": "Ada",
+            "note": "kept",
+            "lines": [{"id": 3, "title": "a"}, {"id": 4, "title": "b"}],
+        },
+        fields=["name", "plan", "seats", "since", "note", "lines"],
+        overrides={
+            "/plan": {"choices": ["free", "team", {"value": "old", "disabled": True}]},
+            "/seats": {"widget": "slider", "min": 1, "max": 5},
+            "/note": {"widget": "hidden"},
+        },
+        **props,
+    )
+
+
+def spec_of(form: ui.Form) -> dict:
+    return form.wire_extra()["schema"]
+
+
+def test_a_draft_holds_what_the_form_does_not_show_as_initial_held_it() -> None:
+    form = account_form()
+    draft, issues = offered(
+        spec_of(form),
+        {"id": 1, "name": "Mallory", "is_admin": True, "note": "mine", "stray": 1},
+        form.initial,
+    )
+    assert issues == []
+    # The id is hidden in the model, the flag is left out with ``fields`` and
+    # the note has the hidden widget: none of them is the tab's to say.
+    assert draft["id"] == 7 and draft["note"] == "kept" and draft["name"] == "Mallory"
+    assert "is_admin" not in draft and "stray" not in draft
+    # With nothing held, the model's own default is what is left.
+    bare, _ = offered(spec_of(form), {"id": 1, "name": "x", "is_admin": True}, None)
+    assert Account.model_validate(bare) == Account(name="x")
+    # An instance as ``initial`` is held the same way.
+    kept, _ = offered(spec_of(form), {"id": 1, "name": "x"}, Account(id=9, name="Ada"))
+    assert kept["id"] == 9
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "pointer"),
+    [
+        ("plan", "enterprise", "/plan"),
+        ("plan", "old", "/plan"),
+        ("plan", ["free"], "/plan"),
+        ("seats", 5000, "/seats"),
+        ("seats", 0, "/seats"),
+        ("seats", "5000", "/seats"),
+        ("seats", "nan", "/seats"),
+        ("since", "2025-12-31", "/since"),
+        ("since", 1700000000, "/since"),
+    ],
+)
+def test_a_value_the_form_did_not_offer_is_an_issue(
+    field: str, value: object, pointer: str
+) -> None:
+    form = account_form()
+    _, issues = offered(spec_of(form), {"name": "Ada", field: value}, form.initial)
+    assert [i.pointer for i in issues] == [pointer]
+    assert issues[0].code == "not_offered"
+
+
+def test_what_the_form_offered_passes() -> None:
+    form = account_form()
+    sent = {"name": "Ada", "plan": "team", "seats": 5, "since": "2026-01-01"}
+    draft, issues = offered(spec_of(form), sent, form.initial)
+    assert issues == [] and {k: draft[k] for k in sent} == sent
+    # Nothing chosen is the model's to judge, not a wrong choice.
+    assert offered(spec_of(form), {"name": "Ada", "plan": None, "seats": ""}, None)[1] == []
+    # A choice that can no longer be picked stays where the field held it.
+    held = {"name": "Ada", "plan": "old"}
+    assert offered(spec_of(form), dict(held), held)[1] == []
+
+
+def test_a_widget_that_writes_its_choices_as_text_is_understood() -> None:
+    class Pick(BaseModel):
+        sizes: list[int] = []
+        on: bool = False
+
+    form = ui.Form(
+        Pick,
+        overrides={
+            "/sizes": {"widget": "multiselect", "choices": [1, 2, 3], "max_items": 2},
+            "/on": {"widget": "toggle", "choices": [(True, "On"), (False, "Off")]},
+        },
+    )
+    assert offered(spec_of(form), {"sizes": ["1", "3"], "on": "true"}, None)[1] == []
+    assert [i.pointer for i in offered(spec_of(form), {"sizes": ["1", "4"]}, None)[1]] == ["/sizes"]
+    assert [i.pointer for i in offered(spec_of(form), {"sizes": [1, 2, 3]}, None)[1]] == ["/sizes"]
+
+
+def test_a_row_keeps_what_the_row_it_was_held_unshown() -> None:
+    form = account_form()
+    # The form opens with each row saying which row it is.
+    assert [r[ROW] for r in form.wire_extra()["initial"]["lines"]] == [0, 1]
+    sent = {
+        "name": "Ada",
+        "lines": [
+            {ROW: 1, "id": 3, "title": "B"},
+            {"id": 3, "title": "made up"},
+            {ROW: 1, "title": "claimed twice"},
+            {ROW: 7, "title": "no such row"},
+            {ROW: True, "title": "nor this"},
+            {ROW: 0, "title": "A"},
+        ],
+    }
+    draft, issues = offered(spec_of(form), sent, form.initial)
+    assert issues == []
+    assert draft["lines"] == [
+        {"id": 4, "title": "B"},
+        {"title": "made up"},
+        {"title": "claimed twice"},
+        {"title": "no such row"},
+        {"title": "nor this"},
+        {"id": 3, "title": "A"},
+    ]
+
+
+def test_rows_inside_rows_go_by_the_row_they_were_in() -> None:
+    class Meta(BaseModel):
+        id: int = Field(0, json_schema_extra={"hidden": True})
+        note: str = ""
+
+    class Step(BaseModel):
+        id: int = Field(0, json_schema_extra={"hidden": True})
+        text: str = ""
+
+    class Phase(BaseModel):
+        name: str = ""
+        meta: Meta = Meta()
+        steps: list[Step] = []
+
+    class Plan(BaseModel):
+        phases: list[Phase] = []
+
+    # Rows that hold nothing unshown themselves, as models and as mappings.
+    initial = Plan(
+        phases=[
+            Phase(name="a", meta=Meta(id=1), steps=[Step(id=11)]),
+            Phase(name="b", meta=Meta(id=2), steps=[Step(id=21), Step(id=22)]),
+        ]
+    )
+    spec = field_spec(Plan)
+    opened = marked(spec["fields"], initial.model_dump(mode="json"))
+    assert [[s[ROW] for s in p["steps"]] for p in opened["phases"]] == [[0], [0, 1]]
+    sent = {
+        "phases": [
+            # The second phase, first now, with its steps the other way round
+            # and one that claims to be a step of the other phase.
+            {
+                ROW: 1,
+                "name": "b",
+                "meta": {"id": 9, "note": "n"},
+                "steps": [{ROW: 1, "text": "x"}, {ROW: 0}, {ROW: 0, "id": 11}],
+            },
+            {"name": "new", "meta": {"id": 1}, "steps": [{ROW: 0, "id": 11}]},
+        ]
+    }
+    for held in (initial, initial.model_dump()):
+        draft, issues = offered(spec, sent, held)
+        assert issues == []
+        assert Plan.model_validate(draft) == Plan(
+            phases=[
+                Phase(
+                    name="b",
+                    meta=Meta(id=2, note="n"),
+                    steps=[Step(id=22, text="x"), Step(id=21), Step()],
+                ),
+                Phase(name="new", steps=[Step()]),
+            ]
+        )
+
+
+def test_a_row_is_the_row_it_says_whatever_its_unshown_values_are() -> None:
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    class Entry(BaseModel):
+        id: UUID | None = Field(None, json_schema_extra={"hidden": True})
+        seen: datetime | None = Field(None, json_schema_extra={"hidden": True})
+        ratio: float = Field(0, json_schema_extra={"hidden": True})
+        title: str = ""
+
+    class Log(BaseModel):
+        entries: list[Entry] = []
+
+    entry = Entry(id=UUID(int=7), seen=datetime(2026, 1, 2, 3, 4, tzinfo=UTC), ratio=2.0, title="a")
+    form = ui.Form(Log, initial={"entries": [entry.model_dump()]})
+    # What the tab was sent, sent back as it came.
+    echoed = json.loads(json.dumps(mw.nodes.wire_value(form.wire_extra()["initial"])))
+    draft, issues = offered(spec_of(form), echoed, form.initial)
+    assert issues == [] and Log.model_validate(draft) == Log(entries=[entry])
+
+
+def test_a_row_that_becomes_another_model_keeps_what_both_hold_unshown() -> None:
+    class Mail(BaseModel):
+        kind: Literal["mail"] = "mail"
+        id: int = Field(0, json_schema_extra={"hidden": True})
+        owner: str = Field("", json_schema_extra={"hidden": True})
+        address: str = ""
+
+    class Phone(BaseModel):
+        kind: Literal["phone"] = "phone"
+        id: int = Field(0, json_schema_extra={"hidden": True})
+        number: str = ""
+
+    class Book(BaseModel):
+        ways: list[Annotated[Mail | Phone, Field(discriminator="kind")]] = []
+        first: Annotated[Mail | Phone, Field(discriminator="kind")] | None = None
+
+    initial = {
+        "ways": [{"kind": "mail", "id": 5, "owner": "ada", "address": "a@example.com"}],
+        "first": {"kind": "mail", "id": 6, "owner": "ada", "address": ""},
+    }
+    spec = field_spec(Book)
+    # A field that the form hides is held like one the model leaves out.
+    hides = ui.Form(Book, overrides={"/first/address": {"widget": "hidden"}})
+    hidden, _ = offered(
+        spec_of(hides), {"first": {"kind": "mail", "id": 1, "address": "eve"}}, initial
+    )
+    assert hidden["first"] == {"kind": "mail", "id": 6, "owner": "ada", "address": ""}
+    # A row that changed its model keeps what both models hold unshown.
+    draft, issues = offered(
+        spec,
+        {
+            "ways": [{ROW: 0, "kind": "phone", "id": 1, "owner": "eve", "number": "1"}],
+            "first": {"kind": "phone", "id": 1, "owner": "eve", "number": "2"},
+        },
+        initial,
+    )
+    assert issues == []
+    assert draft["ways"] == [{"kind": "phone", "id": 5, "number": "1"}]
+    assert draft["first"] == {"kind": "phone", "id": 6, "number": "2"}
+    same, _ = offered(spec, {"ways": [{"kind": "mail", "id": 5, "owner": "eve"}]}, initial)
+    assert same["ways"] == [{"kind": "mail"}]
+
+
+def test_what_a_field_held_when_the_form_opened_passes_as_it_is() -> None:
+    import enum
+
+    class Color(enum.Enum):
+        RED = "red"
+        BLUE = "blue"
+
+    class Card(BaseModel):
+        color: str = "red"
+        due: date = Field(date(2026, 12, 1), json_schema_extra={"min_date": "2026-12-01"})
+        kind: str = ""
+        size: int = 1
+
+    form = ui.Form(
+        Card,
+        initial=Card(color="green", due=date(2026, 6, 1), size=12),
+        overrides={
+            # The members of an enum are the choices their values are.
+            "/color": {"choices": list(Color)},
+            "/size": {"min": 1, "max": 10},
+            # A field that is hidden with a value of its own, and none held.
+            "/kind": {"widget": "hidden", "default": "note"},
+        },
+    )
+    spec = spec_of(form)
+    as_opened = {"color": "green", "due": "2026-06-01", "size": 12}
+    draft, issues = offered(spec, dict(as_opened), form.initial)
+    assert issues == [] and draft["kind"] == ""
+    assert offered(spec, {"color": "blue"}, form.initial)[1] == []
+    late = offered(
+        spec, {**as_opened, "due": "2026-07-01", "size": 11, "color": "pink"}, form.initial
+    )[1]
+    assert {i.pointer for i in late} == {"/due", "/size", "/color"}
+    # With nothing held, the form's own value for the hidden field stands.
+    assert offered(spec, {"kind": "mine"}, None)[0] == {"kind": "note"}
+    # A number of any size is a number, and compared as the one it is.
+    big = ui.Form(Card, overrides={"/size": {"max": 10**18}})
+    for over in (10**18 + 1, 10**400, "1e999", float("inf")):
+        assert [i.pointer for i in offered(spec_of(big), {"size": over}, None)[1]] == ["/size"]
+    assert offered(spec_of(big), {"size": 10**18}, None)[1] == []
+
+
+def tab_default(f: dict) -> object:
+    """What the tab opens a field with, as the bundle works it out."""
+    if "default" in f:
+        return f["default"]
+    widget = f.get("widget")
+    if widget == "fieldset":
+        return {x["name"]: tab_default(x) for x in f.get("fields", [])}
+    if widget in ("list", "tags", "checkboxes", "multiselect", "files"):
+        return []
+    if widget in ("switch", "checkbox"):
+        return False
+    if widget == "union" and f.get("variants"):
+        first = f["variants"][0]
+        tag = {f["discriminator"]: first["tag"]} if f.get("discriminator") else {}
+        return {**{x["name"]: tab_default(x) for x in first["fields"]}, **tag}
+    return "" if f.get("required") and not f.get("clearable") and widget != "file" else None
+
+
+def tab_start(form: ui.Form) -> dict:
+    """The draft a tab has of a form nobody has touched."""
+    wire = json.loads(json.dumps(mw.nodes.wire_value(form.wire_extra())))
+    return {
+        **{f["name"]: tab_default(f) for f in wire["schema"]["fields"]},
+        **(wire["initial"] or {}),
+    }
+
+
+def test_a_form_nobody_touched_submits_what_it_opened_with() -> None:
+    class Meta(BaseModel):
+        id: int = Field(0, json_schema_extra={"hidden": True})
+        note: str = "n"
+
+    class Cat(BaseModel):
+        kind: Literal["cat"] = "cat"
+        name: str = ""
+        lines: list[Line] = [Line(id=5, title="fur")]
+
+    class Dog(BaseModel):
+        kind: Literal["dog"] = "dog"
+        name: str = ""
+
+    class Doc(BaseModel):
+        name: str = ""
+        meta: Meta = Meta(id=5)
+        maybe: Meta | None = None
+        pet: Annotated[Cat | Dog, Field(discriminator="kind")] = Dog()
+        lines: list[Line] = [Line(id=1, title="first")]
+
+    class Box(BaseModel):
+        lines: list[Line] = [Line(id=5, title="in")]
+
+    class Needs(BaseModel):
+        box: Box
+        pet: Annotated[Cat | Dog, Field(discriminator="kind")]
+
+    # What a form opens with is what it was given, and the name of the
+    # start. A field the start leaves out is left for the tab's default.
+    form = ui.Form(Doc, initial={"name": "x"})
+    assert form.wire_extra()["initial"] == {"name": "x", START: started({"name": "x"})}
+    # A form that was given nothing has a start too, which is nothing.
+    assert ui.Form(Doc).wire_extra()["initial"] == {START: started({})}
+    # The rows of a default say which rows they are, at any depth.
+    spec = spec_of(ui.Form(Needs))
+    assert spec["fields"][0]["fields"][0]["default"] == [{"id": 5, "title": "in", ROW: 0}]
+    assert spec_of(form)["fields"][-1]["default"] == [{"id": 1, "title": "first", ROW: 0}]
+    for of, expected in (
+        (form, Doc(name="x")),
+        (ui.Form(Doc), Doc()),
+        (ui.Form(Doc, initial={}), Doc()),
+        (ui.Form(Doc, initial=Doc(maybe=Meta(id=8))), Doc(maybe=Meta(id=8))),
+        (ui.Form(Needs), Needs(box=Box(), pet=Cat())),
+        (ui.Form(Needs, initial={}), Needs(box=Box(), pet=Cat())),
+    ):
+        sent, issues = offered(spec_of(of), tab_start(of), of.initial)
+        assert issues == []
+        # What a default holds unshown is held as well, and no mark of a
+        # row or of the start is in what the model gets.
+        assert of.model.model_validate(sent) == expected
+        assert "@" not in json.dumps(mw.nodes.wire_value(sent))
+
+
+def test_rows_given_as_something_read_once_are_rows() -> None:
+    class Rows(BaseModel):
+        lines: list[Line] = []
+
+    stored = [Line(id=3, title="A"), Line(id=4, title="B")]
+    form = ui.Form(Rows, initial={"lines": (line for line in stored)})
+    assert form.initial == {"lines": stored}
+    sent, _ = offered(spec_of(form), tab_start(form), form.initial)
+    assert Rows.model_validate(sent).lines == stored
+
+
+def test_what_no_widget_makes_is_not_the_tabs_to_send() -> None:
+    from collections import deque
+
+    from pydantic import Discriminator, Tag
+
+    class A(BaseModel):
+        x: int = 0
+
+    class B(BaseModel):
+        x: int = Field(0, json_schema_extra={"hidden": True})
+        y: str = ""
+
+    def which(value: object) -> str:
+        return "b" if "y" in (value if isinstance(value, dict) else vars(value)) else "a"
+
+    class Box(BaseModel):
+        # Models told apart by a function, by nothing, and a model in a field
+        # the form draws as text.
+        told: Annotated[Annotated[A, Tag("a")] | Annotated[B, Tag("b")], Discriminator(which)]
+        either: A | B = B()
+        plain: B = B()
+        lines: list[Line] = []
+
+    held = Box(told=B(x=7, y="t"), either=B(x=7), plain=B(x=7), lines=[Line(id=3, title="A")])
+    form = ui.Form(Box, initial=held, overrides={"/plain": {"widget": "input"}})
+    sent = {
+        "told": {"x": 999, "y": "typed"},
+        "either": {"x": 999, "y": "typed"},
+        "plain": {"x": 999, "y": "typed"},
+        "lines": [{ROW: 0, "id": 999, "title": "A"}],
+    }
+    draft, issues = offered(spec_of(form), sent, form.initial)
+    assert issues == []
+    got = Box.model_validate(draft)
+    # Where a field any of the models hides is concerned, it is hidden.
+    assert got.told == B(x=7, y="typed")
+    assert got.either == B(x=7) and got.plain == B(x=7)
+    # Rows in any sequence are the rows.
+    rows = ui.Form(Box, initial={"told": A(), "lines": deque([Line(id=3, title="A")])})
+    draft, _ = offered(spec_of(rows), {"lines": sent["lines"]}, rows.initial)
+    assert draft["lines"] == [{"id": 3, "title": "A"}]
+
+
+def test_a_model_with_other_names_on_the_wire_holds_what_it_held() -> None:
+    from pydantic import ConfigDict
+
+    class Person(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        id: int = Field(0, alias="personId", json_schema_extra={"hidden": True})
+        name: str = Field("", alias="fullName")
+
+    form = ui.Form(Person, initial=Person(personId=4, fullName="Ada"))
+    draft, issues = offered(spec_of(form), {"personId": 9, "fullName": "Ada L."}, form.initial)
+    assert issues == []
+    assert Person.model_validate(draft) == Person(personId=4, fullName="Ada L.")
+
+
+def test_a_row_that_became_another_model_holds_nothing_the_other_showed() -> None:
+    class Mail(BaseModel):
+        kind: Literal["mail"] = "mail"
+        id: int = Field(0, json_schema_extra={"hidden": True})
+        level: int = 0
+
+    class Phone(BaseModel):
+        kind: Literal["phone"] = "phone"
+        id: int = Field(0, json_schema_extra={"hidden": True})
+        level: int = Field(0, json_schema_extra={"hidden": True})
+
+    class Book(BaseModel):
+        way: Annotated[Mail | Phone, Field(discriminator="kind")] = Mail()
+
+    form = ui.Form(
+        Book,
+        initial={"way": {"kind": "mail", "id": 5, "level": 50}},
+        overrides={"/way/level": {"max": 10}},
+    )
+    spec = spec_of(form)
+    # What the form opened with stands, and another model starts from nothing
+    # but the id both hold unshown.
+    assert offered(spec, {"way": {"kind": "mail", "level": 50}}, form.initial)[1] == []
+    draft, _ = offered(spec, {"way": {"kind": "phone", "level": 50}}, form.initial)
+    assert draft["way"] == {"kind": "phone", "id": 5}
+
+
+def test_many_rows_are_checked_against_their_choices_once() -> None:
+    class Pick(BaseModel):
+        color: str = ""
+
+    class Picks(BaseModel):
+        rows: list[Pick] = []
+
+    choices = [f"c{i}" for i in range(300)]
+    form = ui.Form(Picks, overrides={"/rows/color": {"choices": choices}})
+    said: list[object] = []
+    real = forms._said
+
+    def counted(value: object) -> str:
+        said.append(value)
+        return real(value)
+
+    forms._said = counted  # type: ignore[assignment]
+    try:
+        rows = [{"color": "c1"}] * 1000
+        assert offered(spec_of(form), {"rows": rows}, None)[1] == []
+    finally:
+        forms._said = real
+    # Each row says its own value and the one it held, and the choices are
+    # said once.
+    assert len(said) <= 2 * len(rows) + len(choices)
+
+
+async def test_a_submit_is_held_to_the_form_on_the_page_and_so_is_an_answer(
+    tmp_path: Path,
+) -> None:
+    from millwork.testing import TestApp
+
+    got: list[object] = []
+    app = mw.App("t", public=None, bundle_dir=tmp_path)
+
+    async def ask(s: mw.Session, _: object) -> None:
+        got.append(await s.ask(ui.Dialog(account_form(), title="Account")))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            account_form(on_submit=lambda s, v: got.append(v)),
+            ui.Button("ask", key="ask", on_click=ask),
+        )
+
+    forged = {"id": 1, "name": "Mallory", "plan": "enterprise", "is_admin": True, "seats": 5000}
+    async with TestApp(app).open("/") as page:
+        await page.submit("f", forged)
+        assert got == []
+        assert {i["pointer"] for i in page.commands[-1].args["issues"]} == {"/plan", "/seats"}
+        await page.submit("f", {**forged, "plan": "team", "seats": 5})
+        assert got.pop() == Account(id=7, name="Mallory", plan="team", seats=5, note="kept")
+        # A test's rows are the form's rows in their order, and more are new.
+        lines = [{"title": "A"}, {"id": 9, "title": "B"}, {"id": 9, "title": "C"}]
+        await page.submit("f", {"name": "Ada", "lines": lines})
+        assert got.pop().lines == [Line(id=3, title="A"), Line(id=4, title="B"), Line(title="C")]
+        # A draft that lost its first row says which row the other one was.
+        await page.submit("f", {"name": "Ada", "lines": [{ROW: 1, "title": "B"}]})
+        assert got.pop().lines == [Line(id=4, title="B")]
+        await page.click("ask")
+        asked = next(f for f in page.find_all(ui.Form) if "@ask:" in f.id)
+        await page.submit(asked, forged)
+        assert got == []
+        await page.submit(asked, {**forged, "plan": "free", "seats": 2})
+        assert got.pop() == Account(id=7, name="Mallory", seats=2, note="kept")
+
+
+async def test_a_draft_is_of_the_start_it_was_made_from(tmp_path: Path) -> None:
+    from millwork.session import STARTS_KEPT
+    from millwork.testing import TestApp
+
+    class Rows(BaseModel):
+        owner: int = Field(0, json_schema_extra={"hidden": True})
+        lines: list[Line] = []
+
+    class State(BaseModel):
+        owner: int = 1
+        lines: list[Line] = [Line(id=1, title="A"), Line(id=2, title="B")]
+
+    got: list[Rows] = []
+    app = mw.App("t", public=None, bundle_dir=tmp_path, state=State)
+
+    def drop(s: mw.Session, _: object) -> None:
+        # In place, as a page does that holds its rows in a list of its own.
+        del s.state.lines[0]
+        s.refresh()
+
+    def turn(s: mw.Session, _: object) -> None:
+        s.state.owner += 1
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(
+                Rows,
+                key="f",
+                initial={"owner": s.state.owner, "lines": s.state.lines},
+                on_submit=lambda s, v: got.append(v),
+            ),
+            ui.Button("drop", key="drop", on_click=drop),
+            ui.Button("turn", key="turn", on_click=turn),
+        )
+
+    def on_the_wire(page: object) -> dict:
+        opened = page.session.tree.nodes[page.find("f").id].props["initial"]  # type: ignore[attr-defined]
+        return json.loads(json.dumps(opened))
+
+    async with TestApp(app).open("/") as page:
+        # A person is editing both rows when the page draws the form again
+        # without the first one.
+        draft = on_the_wire(page)
+        draft["lines"][0]["title"] = "A edited"
+        draft["lines"][1]["title"] = "B edited"
+        await page.click("drop")
+        assert on_the_wire(page)[START] != draft[START]
+        assert page.find("f").props["initial"] == {"owner": 1, "lines": [{"id": 2, "title": "B"}]}
+        # Their rows are the rows they were editing.
+        await page.event("f", "submit", draft)
+        assert got.pop().lines == [Line(id=1, title="A edited"), Line(id=2, title="B edited")]
+        # A draft that names no start is of the form as it is.
+        await page.event("f", "submit", {"owner": 9, "lines": [{ROW: 0, "id": 9, "title": "x"}]})
+        assert got.pop() == Rows(owner=1, lines=[Line(id=2, title="x")])
+        # A start that was used stays, however often the form is drawn anew.
+        for _ in range(STARTS_KEPT + 2):
+            await page.click("turn")
+            await page.event("f", "submit", draft)
+            assert got.pop().owner == 1
+        # One that was left for that long is not kept, and its draft is
+        # refused whole.
+        kept = on_the_wire(page)
+        for _ in range(STARTS_KEPT):
+            await page.click("turn")
+        await page.event("f", "submit", kept)
+        assert got == []
+        refused = page.commands[-1]
+        assert refused.name == "form_issues" and refused.args["issues"][0]["pointer"] == ""
+        assert "Load the page again" in refused.args["issues"][0]["message"]
+        # As is one that makes a start up.
+        await page.event("f", "submit", {**draft, START: "0" * 16})
+        assert got == [] and page.commands[-1].args["issues"][0]["code"] == "form_changed"
+
+
+async def test_a_test_submits_a_model_by_the_names_its_form_has(tmp_path: Path) -> None:
+    from pydantic import AliasChoices, ConfigDict
+    from pydantic.alias_generators import to_camel
+
+    from millwork.testing import TestApp
+
+    class Person(BaseModel):
+        model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+        row_id: int = Field(0, json_schema_extra={"hidden": True})
+        full_name: str = ""
+
+    class Other(BaseModel):
+        row_id: int = Field(0, validation_alias="rowId", json_schema_extra={"hidden": True})
+        code: int = Field(
+            0, validation_alias=AliasChoices("theCode", "code"), json_schema_extra={"hidden": True}
+        )
+        name: str = ""
+
+    got: list[BaseModel] = []
+    app = mw.App("t", public=None, bundle_dir=tmp_path)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        take = lambda s, v: got.append(v)  # noqa: E731
+        return ui.Page(
+            ui.Form(Person, key="p", initial=Person(row_id=7, full_name="Ada"), on_submit=take),
+            ui.Form(Other, key="o", initial=Other(rowId=7, theCode=3, name="a"), on_submit=take),
+        )
+
+    async with TestApp(app).open("/") as page:
+        await page.submit("p", Person(row_id=9, full_name="Ann"))
+        assert got.pop() == Person(row_id=7, full_name="Ann")
+        await page.submit("o", {"rowId": 9, "theCode": 9, "name": "b"})
+        assert got.pop() == Other(rowId=7, theCode=3, name="b")
+
+
+async def test_what_a_form_opened_with_is_its_own_page_and_its_own_start(tmp_path: Path) -> None:
+    from millwork.testing import TestApp
+
+    class Rows(BaseModel):
+        owner: int = Field(0, json_schema_extra={"hidden": True})
+        lines: list[Line] = [Line(id=7, title="d")]
+
+    class State(BaseModel):
+        loaded: bool = False
+
+    got: list[Rows] = []
+    app = mw.App("t", public=None, bundle_dir=tmp_path, state=State)
+
+    def load(s: mw.Session, _: object) -> None:
+        s.state.loaded = True
+
+    def form(initial: object) -> ui.Form:
+        return ui.Form(Rows, key="f", initial=initial, on_submit=lambda s, v: got.append(v))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        given = {"owner": 1, "lines": [Line(id=100, title="x")]} if s.state.loaded else None
+        return ui.Page(form(given), ui.Button("load", key="load", on_click=load))
+
+    @app.page("/other")
+    def other(s: mw.Session) -> ui.Component:
+        return ui.Page(form({"owner": 2, "lines": []}))
+
+    def on_the_wire(page: object) -> dict:
+        drawn = page.session.tree.nodes[page.find("f").id]  # type: ignore[attr-defined]
+        return json.loads(json.dumps(drawn.props))
+
+    async with TestApp(app).open("/") as page:
+        # A form that was given nothing opens with its defaults, and a test
+        # reads it as the page gave it.
+        assert page.find("f").props["initial"] is None
+        assert "@" not in json.dumps(page.find("f").props["schema"])
+        wire = on_the_wire(page)
+        draft = {"lines": wire["schema"]["fields"][0]["default"], **wire["initial"]}
+        draft["lines"][0]["title"] = "d edited"
+        # The page gives the form a record while the default is being edited.
+        await page.click("load")
+        await page.event("f", "submit", draft)
+        assert got.pop() == Rows(lines=[Line(id=7, title="d edited")])
+        # What a list was sent that is no list is the model's to refuse, and
+        # nothing of the form's own comes back in its place.
+        await page.event("f", "submit", {**on_the_wire(page)["initial"], "lines": {"x": 1}})
+        assert got == [] and page.commands[-1].args["issues"][0]["pointer"] == "/lines"
+        # On another page a form of the same key has starts of its own.
+        loaded = on_the_wire(page)["initial"]
+        await page.navigate("/other")
+        await page.event("f", "submit", loaded)
+        assert got == [] and page.commands[-1].args["issues"][0]["code"] == "form_changed"
+        await page.submit("f", {"owner": 1, "lines": []})
+        assert got.pop() == Rows(owner=2, lines=[])

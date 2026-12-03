@@ -98,6 +98,17 @@ is checked on the server as well as in the browser, and goes before the
 same keys in the model's `json_schema_extra`. A field that `fields`
 leaves out takes no upload.
 
+A submit is checked on the server against the form as it was drawn,
+since a tab can send anything. A value that is not one of the choices of
+a select, a radio group, a toggle, a multiselect or checkboxes, below a
+number's `min`, above its `max`, outside a date's `min_date` and
+`max_date` or longer than a text's `max_length` comes back as an issue on
+the field. That holds whether the model set the limit or `overrides` did. A
+value the field held when the form opened passes as it is, so a record
+from before a limit can still be saved. A field that `fields` leaves out
+holds what `initial` held, or the model's default, whatever the tab sent
+for it.
+
 A text field that may hold more than 200 characters is drawn as a
 multi-line box. `overrides={"/label": {"widget": "input"}}` keeps it to
 one line. The button under a repeatable list says `Add` and the name of a
@@ -209,7 +220,14 @@ A field is kept off the page in two ways. The `hidden` widget, given in
 `overrides`, hides it in one form. `json_schema_extra={"hidden": True}`
 on the model's field leaves it out of every form. Either way, what
 `initial` holds of it comes back on submit, which is how a row keeps its
-id.
+id. It comes back from the server's own copy, so a tab cannot make one
+up. The value is still sent to the browser, so a hidden field is no
+place for a secret. In a list, a row keeps the hidden values of the row of
+`initial` it was, wherever it stands now, and a row that was added has
+none. A form that is drawn with another `initial` while a person is
+editing it leaves their draft as it is, and the draft is still checked
+against what it was made from. The server keeps the last 16 of a form's
+starts for that.
 
 A model that holds itself, such as a folder with a list of folders,
 cannot be a form, since a form is drawn whole. `ui.Form` refuses it and

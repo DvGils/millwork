@@ -8,16 +8,21 @@ way. ``json_schema_extra`` carries widget hints: ``widget``, ``choices``,
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from decimal import Decimal
+import functools
+import hashlib
+import json
+from collections.abc import Callable, Collection, Mapping
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from types import UnionType
 from typing import Any, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, ValidationError
 from pydantic_core import PydanticKnownError, to_jsonable_python
 
 from millwork.colors import as_colors
 from millwork.icons import check_icon
+from millwork.nodes import wire_value
 
 Widget = str  # input, textarea, password, number, slider, switch, checkbox, select, radio,
 # toggle, checkboxes, multiselect, date, datetime, color, fieldset, list, union, file, hidden
@@ -213,6 +218,409 @@ def validate(
                 Issue(pointer=pointer, message=_issue_message(err, words), code=err.get("type"))
             )
         return None, issues
+
+
+# ---------------------------------------------------------------- what a form offered
+
+# The widgets that hold one of their options, and the ones that hold some.
+_ONE_OF = frozenset({"select", "radio", "toggle"})
+_SOME_OF = frozenset({"multiselect", "checkboxes"})
+_MODELS = frozenset({"fieldset", "union", "list"})
+# Where a row of a list says which row it was when the form opened, by its
+# place there. What a form opens with goes to the tab with it, and a row the
+# person adds has none.
+ROW = "@row"
+# Where a draft says which start of its form it was made from. A form that
+# is drawn again with another ``initial`` has another start, and a draft
+# the person is still editing stays the one it was.
+START = "@start"
+_NOTHING: Any = object()
+_NO_FIELDS: list[dict[str, Any]] = []
+
+
+class _Spec:
+    """What a spec says of its models, worked out once each. A list has one
+    spec for all of its rows, and a draft may have a great many."""
+
+    def __init__(self) -> None:
+        self._levels: dict[int, tuple[Any, ...]] = {}
+        self._variants: dict[tuple[int, Any], tuple[list[dict[str, Any]], frozenset[str]]] = {}
+
+    def level(
+        self, fields: list[dict[str, Any]]
+    ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, Any]], list[dict[str, Any]]]:
+        """The fields of one model that a person can fill in, the values the
+        form gives the ones it hides, and the fields that hold models."""
+        known = self._levels.get(id(fields))
+        if known is None:
+            shown = _shown(fields)
+            own = [
+                (f["name"], f["default"])
+                for f in fields
+                if f["name"] not in shown and "default" in f
+            ]
+            inside = [f for f in fields if f.get("widget") in _MODELS]
+            # The list is kept with what was read off it, so that no other
+            # takes its place in memory while this is in use.
+            known = self._levels[id(fields)] = (shown, own, inside, fields)
+        return known[0], known[1], known[2]
+
+    def variant(
+        self, f: Mapping[str, Any], value: Any
+    ) -> tuple[list[dict[str, Any]], frozenset[str]]:
+        """The fields and the unshown names of the model a union's value says
+        it is. A value that names none of them has those of every model, and
+        is the model's to refuse."""
+        key = f.get("discriminator")
+        named = wire_value(value.get(key)) if key and isinstance(value, Mapping) else None
+        if not isinstance(named, str | int):
+            named = None
+        known = self._variants.get((id(f), named))
+        if known is None:
+            known = self._variants[id(f), named] = _variant(f, named)
+        return known
+
+
+def marked(fields: list[dict[str, Any]], value: Any, spec: _Spec | None = None) -> Any:
+    """What a form opens with, each row of its lists saying which row it
+    is. A row that says so already is left to say it, and no other row is
+    that row then."""
+    if not isinstance(value, Mapping):
+        return value
+    spec = spec or _Spec()
+    out = dict(value)
+    for f in spec.level(fields)[2]:
+        name, widget = f["name"], f.get("widget")
+        if name not in out:
+            continue
+        inside = out[name]
+        if widget == "fieldset":
+            out[name] = marked(f.get("fields") or _NO_FIELDS, inside, spec)
+        elif widget == "union":
+            out[name] = marked(spec.variant(f, inside)[0], inside, spec)
+        elif isinstance(inside, list | tuple):
+            item = f.get("item") or {}
+            union = item.get("widget") == "union"
+            taken = {r[ROW] for r in inside if isinstance(r, Mapping) and type(r.get(ROW)) is int}
+            rows = []
+            for i, row in enumerate(inside):
+                if isinstance(row, Mapping):
+                    of = spec.variant(item, row)[0] if union else item.get("fields") or _NO_FIELDS
+                    row = marked(of, row, spec)
+                    if ROW not in row and i not in taken:
+                        row[ROW] = i
+                rows.append(row)
+            out[name] = rows
+    return out
+
+
+def mark_defaults(fields: list[dict[str, Any]], spec: _Spec | None = None) -> None:
+    """Have the rows of every default in a spec say which rows they are, as
+    the rows of what a form opens with do. A field that opens with its
+    default, in a form with no start or in a row the person adds, then has
+    rows a submit can tell from new ones."""
+    spec = spec or _Spec()
+    for f in fields:
+        widget = f.get("widget")
+        if widget not in _MODELS:
+            continue
+        if "default" in f:
+            f["default"] = marked([f], {f["name"]: wire_value(f["default"])}, spec)[f["name"]]
+        for of in (f, f.get("item") or {}):
+            mark_defaults(of.get("fields") or _NO_FIELDS, spec)
+            for variant in of.get("variants") or ():
+                mark_defaults(variant.get("fields") or _NO_FIELDS, spec)
+
+
+def unmarked(value: Any) -> Any:
+    """What a form opens with as the page gave it, with nothing said of
+    which row a row is or which start it is."""
+    if isinstance(value, Mapping):
+        return {k: unmarked(v) for k, v in value.items() if k != ROW and k != START}
+    if isinstance(value, list):
+        return [unmarked(v) for v in value]
+    return value
+
+
+def started(opened: Any) -> str:
+    """A name for what a form opens with, the same for the same start."""
+    said = json.dumps(opened, separators=(",", ":"), default=str)
+    return hashlib.blake2b(said.encode(), digest_size=8).hexdigest()
+
+
+def offered(
+    spec: Mapping[str, Any],
+    draft: Any,
+    initial: Any,
+    words: Callable[..., str] | None = None,
+) -> tuple[Any, list[Issue]]:
+    """A draft as the form that was drawn could have sent it.
+
+    The tab is not trusted with what the page did not offer. A field the form
+    does not show, hidden or left out, holds what ``initial`` held and never
+    what the draft says. A row of a list holds the unshown values of the row
+    of ``initial`` it says it was, and each of those is one row of the draft
+    at most. What a field narrows in its spec is checked here as the tab
+    checks it: its choices, a number's ``min`` and ``max``, a date's bounds
+    and a text's ``max_length``. A value the field held when the form opened
+    passes as it is. The model's own constraints are left to the model.
+
+    ``initial`` is what the draft was made from, which is for the caller to
+    know when the form has been drawn with another since."""
+    check = _Offer(words)
+    fields = spec.get("fields") or _NO_FIELDS
+    out = check.level(fields, None, None, draft, _held(initial), "")
+    return out, check.issues
+
+
+@functools.cache
+def _names(model: type[BaseModel]) -> dict[str, str]:
+    """The name a draft has for each field of a model, which is the one it
+    is validated by."""
+    names: dict[str, str] = {}
+    for name, info in model.model_fields.items():
+        by = info.validation_alias
+        if isinstance(by, AliasChoices):
+            by = next((c for c in by.choices if isinstance(c, str)), None)
+        names[name] = by if isinstance(by, str) else info.alias or name
+    return names
+
+
+def _held(value: Any) -> Mapping[str, Any] | None:
+    """What ``initial`` has in the place of one model of the draft, by the
+    names a draft has for its fields."""
+    if isinstance(value, BaseModel):
+        names = _names(type(value))
+        return {names.get(k, k): v for k, v in dict(value).items()}
+    return value if isinstance(value, Mapping) else None
+
+
+def _is_rows(value: Any) -> bool:
+    """Whether a value is what a list of a form holds: rows in an order,
+    that can be read more than once."""
+    return isinstance(value, Collection) and not isinstance(value, str | bytes | Mapping)
+
+
+def _said(value: Any) -> str:
+    """A value as a tab writes it into text, which is how a widget that lists
+    its options hands one back."""
+    value = wire_value(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _number(value: Any) -> Decimal | None:
+    """A number a tab sent or a spec holds, exactly, or None for what is none."""
+    if isinstance(value, bool) or not isinstance(value, int | float | str | Decimal):
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _shown(fields: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The fields a person can fill in. A value the model fixes is among
+    them, since the model is what checks it."""
+    return {f["name"]: f for f in fields if f.get("widget") != "hidden" or f.get("fixed")}
+
+
+class _Offer:
+    def __init__(self, words: Callable[..., str] | None) -> None:
+        self.words = words
+        self.issues: list[Issue] = []
+        self.spec = _Spec()
+        # The choices of a field that can be picked, as a tab says them.
+        self._open: dict[int, frozenset[str]] = {}
+
+    def issue(self, at: str, key: str, **said: Any) -> None:
+        message = self.words(key, **said) if self.words else key
+        self.issues.append(Issue(pointer=at, message=message, code="not_offered"))
+
+    def level(
+        self,
+        fields: list[dict[str, Any]],
+        unseen: frozenset[str] | None,
+        tag: str | None,
+        draft: Any,
+        held: Mapping[str, Any] | None,
+        at: str,
+    ) -> Any:
+        """One model of the draft. ``held`` is what ``initial`` has in its
+        place, or None for a row that was added. ``unseen`` names the unshown
+        fields this model has, where the spec says, and ``tag`` the field
+        that says which model of a union it is."""
+        if not isinstance(draft, Mapping):
+            return draft
+        shown, own, _ = self.spec.level(fields)
+        out: dict[str, Any] = {}
+        if held is not None:
+            for name, value in held.items():
+                if name in shown or name == tag or name == ROW:
+                    continue
+                if unseen is None or name in unseen:
+                    out[name] = value
+        for name, default in own:
+            # A field the form hides and gives a value of its own.
+            if name not in out:
+                out[name] = default
+        if tag is not None and tag in draft:
+            out[tag] = draft[tag]
+        for name, sent in draft.items():
+            f = shown.get(name)
+            if f is None:
+                continue
+            if held is not None and name in held:
+                under = held[name]
+            else:
+                # A field that ``initial`` leaves out opened with its default.
+                under = f.get("default", _NOTHING)
+            value = self.field(f, sent, under, f"{at}/{name}")
+            if value is not _NOTHING:
+                out[name] = value
+        return out
+
+    def field(self, f: Mapping[str, Any], value: Any, held: Any, at: str) -> Any:
+        widget = f.get("widget")
+        if widget == "fieldset" and "fields" in f:
+            return self.level(f["fields"], None, None, value, _held(held), at)
+        if widget == "union":
+            fields, unseen, under = self.model_of(f, value, _held(held))
+            return self.level(fields, unseen, f.get("discriminator"), value, under, at)
+        if widget == "list" and isinstance(value, list):
+            before = list(held) if _is_rows(held) else []
+            return self.rows(f.get("item") or {}, value, before, at)
+        if widget == "list":
+            # Not rows at all, which is the model's to refuse.
+            return value
+        if _holds_a_model(value):
+            # No widget makes one. It is what the field held, sent back, so
+            # what the field held is taken, and what is inside it is not the
+            # tab's to say.
+            return held
+        self.check(f, value, held, at)
+        return value
+
+    def model_of(
+        self, f: Mapping[str, Any], value: Any, held: Mapping[str, Any] | None
+    ) -> tuple[list[dict[str, Any]], frozenset[str], Mapping[str, Any] | None]:
+        """The fields and the unshown names of the model a union's value
+        says it is, and what it holds of what the union held. A value that
+        has become another model holds what both models keep unshown, such
+        as an id, and nothing of what the other one showed."""
+        fields, unseen = self.spec.variant(f, value)
+        tag = f.get("discriminator")
+        if held is not None and tag and isinstance(value, Mapping):
+            if wire_value(held.get(tag)) != value.get(tag):
+                unseen = unseen & self.spec.variant(f, held)[1]
+                held = {k: v for k, v in held.items() if k in unseen}
+        return fields, unseen, held
+
+    def rows(self, item: Mapping[str, Any], rows: list[Any], before: Any, at: str) -> Any:
+        union = item.get("widget") == "union"
+        fields = item.get("fields") or _NO_FIELDS
+        tag = item.get("discriminator") if union else None
+        unseen: frozenset[str] | None = None
+        claimed: set[int] = set()
+        out: list[Any] = []
+        for i, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                out.append(row)
+                continue
+            was, held = row.get(ROW), None
+            if type(was) is int and 0 <= was < len(before) and was not in claimed:
+                claimed.add(was)
+                held = _held(before[was])
+            if union:
+                fields, unseen, held = self.model_of(item, row, held)
+            out.append(self.level(fields, unseen, tag, row, held, f"{at}/{i}"))
+        return out
+
+    def check(self, f: Mapping[str, Any], value: Any, held: Any, at: str) -> None:
+        """One value against what its field offered."""
+        if value is None or value == "":
+            return
+        if held is not _NOTHING and wire_value(held) == value:
+            # What the field held when the form opened is not the tab's doing.
+            return
+        widget, options = f.get("widget"), f.get("options")
+        if options is not None and widget in _ONE_OF | _SOME_OF:
+            # A choice that cannot be picked stays where the field held it.
+            open_ = self._open.get(id(f))
+            if open_ is None:
+                open_ = self._open[id(f)] = frozenset(
+                    _said(o["value"]) for o in options if not o.get("disabled")
+                )
+            before = [] if held is _NOTHING else held if isinstance(held, list | tuple) else [held]
+            kept = {_said(v) for v in before}
+            picked = value if widget in _SOME_OF and isinstance(value, list) else [value]
+            if any(isinstance(v, Mapping | list) for v in picked) or any(
+                said not in open_ and said not in kept for said in map(_said, picked)
+            ):
+                self.issue(at, "issue_choice")
+            most = f.get("max_items")
+            if widget in _SOME_OF and isinstance(most, int) and len(picked) > most:
+                self.issue(at, "issue_too_many", n=most)
+        if widget in ("number", "slider") and ("min" in f or "max" in f):
+            number, least, top = _number(value), _number(f.get("min")), _number(f.get("max"))
+            if number is None:
+                self.issue(at, "issue_number")
+            elif least is not None and number < least:
+                self.issue(at, "issue_min", n=_plain_number(least))
+            elif top is not None and number > top:
+                self.issue(at, "issue_max", n=_plain_number(top))
+        if widget == "date" and (f.get("min_date") or f.get("max_date")):
+            first, last = _day(f.get("min_date")), _day(f.get("max_date"))
+            day = _day(value) if isinstance(value, str) else None
+            if day is None:
+                self.issue(at, "issue_date")
+            elif first is not None and day < first:
+                self.issue(at, "issue_min", n=first.isoformat())
+            elif last is not None and day > last:
+                self.issue(at, "issue_max", n=last.isoformat())
+        most = f.get("max_length")
+        if isinstance(value, str) and isinstance(most, int) and len(value) > most:
+            self.issue(at, "issue_too_long_one" if most == 1 else "issue_too_long", n=most)
+
+
+def _holds_a_model(value: Any) -> bool:
+    """Whether a value is a mapping, or a list with one in it."""
+    if isinstance(value, Mapping):
+        return True
+    return isinstance(value, list) and any(isinstance(v, Mapping) for v in value)
+
+
+def _day(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        # A moment is the day it is on.
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
+
+
+def _variant(f: Mapping[str, Any], named: Any) -> tuple[list[dict[str, Any]], frozenset[str]]:
+    """The fields and the unshown names of the model of a union that has a
+    tag, or of all of its models for a tag that none has."""
+    variants = list(f.get("variants", []))
+    chosen = [v for v in variants if named is not None and v.get("tag") == named] or variants
+    fields: dict[str, dict[str, Any]] = {}
+    for v in chosen:
+        for x in v.get("fields", []):
+            fields.setdefault(x["name"], x)
+    # What the model leaves out of every form, and what this form hides.
+    # Where no one model is meant, a field that any of them holds unshown
+    # is unshown.
+    hidden = {x["name"] for v in chosen for x in v.get("fields", []) if not _shown([x])}
+    unseen = frozenset(hidden).union(*(v.get("unseen", ()) for v in chosen))
+    return [x for x in fields.values() if x["name"] not in unseen or x.get("fixed")], unseen
 
 
 # ---------------------------------------------------------------- files in a draft

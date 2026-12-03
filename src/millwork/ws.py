@@ -9,16 +9,17 @@ detaches it.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import ValidationError
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from millwork.connection import Connection
 from millwork.protocol import (
+    PATH_LIMIT,
     PROTOCOL_VERSION,
     Command,
     Hello,
@@ -32,6 +33,14 @@ from millwork.shell import root_of
 from millwork.visitors import Visitor
 
 log = logging.getLogger("millwork.ws")
+
+# How long a socket has to say hello, and how many of one address may be
+# waiting to.
+HELLO_SECONDS = 10.0
+HELLO_WAITING = 64
+# What a hello may be: the path the tab is on and a few short words. It is
+# read before anyone counts what reading for this client costs.
+HELLO_CHARS = PATH_LIMIT + 4096
 
 
 def origin_allowed(ws: WebSocket, origins: list[str]) -> bool:
@@ -55,17 +64,33 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     if not origin_allowed(ws, app.origins):
         await ws.close(code=4403)
         return
-    await ws.accept()
+    # A socket that has not said hello has no session, so no cap of the
+    # sessions' counts it. It is counted here, and given a few seconds.
+    address = network_of(ws.client.host) if ws.client else "?"
+    if app.unsaid[address] >= HELLO_WAITING or app.unsaid.total() >= app.max_sessions:
+        await ws.close(code=1013)
+        return
+    app.unsaid[address] += 1
+    try:
+        await ws.accept()
+        async with asyncio.timeout(HELLO_SECONDS):
+            said = await ws.receive_text()
+        if len(said) > HELLO_CHARS:
+            raise ValueError("a hello is short")
+        _, first = unpack_client(said)
+    except (ValueError, WebSocketDisconnect, KeyError, TimeoutError):
+        with contextlib.suppress(Exception):
+            await ws.close(code=4400)
+        return
+    finally:
+        app.unsaid[address] -= 1
+        if not app.unsaid[address]:
+            del app.unsaid[address]
 
     async def refuse(key: str, code: int, **vars: Any) -> None:
         await ws.send_text(pack(0, ServerError(message=app.theme.text(key, **vars), fatal=True)))
         await ws.close(code=code)
 
-    try:
-        _, first = unpack_client(await ws.receive_text())
-    except (ValidationError, WebSocketDisconnect, KeyError):
-        await ws.close(code=4400)
-        return
     if not isinstance(first, Hello):
         await ws.send_text(pack(0, ServerError(message="expected hello", fatal=True)))
         await ws.close(code=4400)
@@ -161,6 +186,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             return
 
     conn = Connection(ws, session.id[:6])
+    conn.pace = app.pace(session.client or "?")
     try:
         session.attached(conn, seen)
         session.in_zone(zone)

@@ -947,8 +947,9 @@ def test_every_answer_carries_the_headers_and_debug_mode_says_who_it_served(
             with here:
                 here.get("/boom")
         assert "debug mode is on" not in caplog.text
-        # A tunnel on this machine connects from this machine, for anyone.
-        for sent in ({"host": "abc.tunnel.example"}, {"x-forwarded-for": "203.0.113.9"}):
+        # A proxy on this machine connects from this machine, for anyone, and
+        # so does whoever asks for the machine by a name of its network.
+        for sent in ({"host": "box.local"}, {"x-forwarded-for": "203.0.113.9"}):
             caplog.clear()
             app._warned_debug = False
             tunnel = TestClient(
@@ -982,3 +983,52 @@ async def test_a_tests_harness_opens_an_app_with_dev_that_is_not_in_debug_mode(
     # The harness serves nobody, and signs in whom the test names.
     async with TestApp(app).open("/", user=auth.User(id="t", name="T")) as page:
         assert page.find("t").props["content"] == "t"
+
+
+def test_a_name_or_a_password_of_any_length_is_not_tried(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = make_app(tmp_path)
+    with TestClient(app.asgi) as client, caplog.at_level("WARNING", logger="millwork"):
+        for tried in (
+            {"username": "d" * (auth.USERNAME_LIMIT + 1), "password": "pw"},
+            {"username": "demian", "password": "p" * (auth.PASSWORD_LIMIT + 1)},
+        ):
+            r = client.post("/_mw/auth/login", json=tried)
+            assert r.status_code == 400 and r.json() == {"reason": "bad request"}
+        assert "login denied" not in caplog.text
+        # A name with a line of its own in it is one line in the log.
+        app.auth.log_identity = "plain"
+        forged = {"username": "x\nINFO millwork.auth: user admin signed in", "password": "no"}
+        assert client.post("/_mw/auth/login", json=forged).status_code == 401
+        denied = [r.getMessage() for r in caplog.records if "login denied" in r.getMessage()]
+        assert len(denied) == 1 and "\n" not in denied[0] and "x\\nINFO" in denied[0]
+
+
+def test_text_for_the_log_is_one_line_and_short() -> None:
+    assert auth.one_line("Zoë O\u2019Neil") == "Zoë O\u2019Neil"
+    assert auth.one_line("a\r\n\x1b[2Jb\u2028c") == "a\\r\\n\\x1b[2Jb\\u2028c"
+    assert auth.one_line("x" * 500) == "x" * 300 + "..."
+
+
+def test_a_name_nobody_has_costs_a_password_check_the_same_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+
+    stored = auth.hash_password("pw")
+    worked: list[int] = []
+    scrypt = hashlib.scrypt
+
+    def counted(*args: Any, **kw: Any) -> bytes:
+        worked.append(1)
+        return scrypt(*args, **kw)
+
+    monkeypatch.setattr(hashlib, "scrypt", counted)
+    assert auth.check_password("pw", stored) is True
+    assert auth.check_password("pw", None) is False
+    assert auth.check_password("pw", "not a hash") is False
+    assert auth.check_password("pw", "md5$a$b") is False
+    # Text that is no character at all is a wrong password like any other.
+    assert auth.check_password("\ud800", stored) is False
+    assert len(worked) == 5

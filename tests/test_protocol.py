@@ -122,3 +122,20 @@ def test_binary_frames_carry_the_request_id() -> None:
             unpack_frame(bad)
     with pytest.raises(ValueError):
         pack_frame("x" * 33, b"")
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        {"type": "event", "node": "n" * 5000, "name": "click"},
+        {"type": "event", "node": "root/a", "name": "click\nERROR forged"},
+        {"type": "event", "node": "root/a", "name": "c" * 65},
+        {"type": "event", "node": "root/a", "name": ""},
+        {"type": "request", "node": "root/a", "name": "se\tarch", "request": "r1"},
+        {"type": "answer", "request": "x\nINFO forged"},
+        {"type": "answer", "request": "r" * 33},
+    ],
+)
+def test_what_a_tab_names_is_short_and_fits_on_a_line(msg: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        unpack_client(json.dumps({"seq": 1, "msg": msg}))

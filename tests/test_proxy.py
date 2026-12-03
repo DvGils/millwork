@@ -10,11 +10,12 @@ from typing import Any
 
 import pytest
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 import millwork as mw
-from millwork import auth, ui
+from millwork import auth, proxy, ui
 from millwork.proxy import _host_port
 
 
@@ -337,3 +338,96 @@ def test_the_cli_hands_the_switch_to_the_app(
     monkeypatch.setenv("MILLWORK_PROXIED", "1")
     asgi_factory()
     assert sys.modules["demo"].app.proxied is True
+
+
+@pytest.mark.parametrize(
+    ("asked", "known"),
+    [
+        ("127.0.0.1:8000", True),
+        ("[::1]:8000", True),
+        ("localhost:8000", True),
+        ("app.localhost", True),
+        ("tools:8000", True),
+        ("box.local", True),
+        ("box.corp.example:8000", True),
+        ("APP.example.com", True),
+        ("app.example.com.:443", True),
+        ("", True),
+        ("evil.example:8000", False),
+        ("evil.example.", False),
+        ("127.0.0.1.evil.example", False),
+        ("[::1].evil.example", False),
+        ("localhost.evil.example", False),
+        ("evil.example:8000:1", False),
+        ("a@127.0.0.1", False),
+        ("0x7f.1", False),
+    ],
+)
+def test_a_name_is_this_apps_or_one_no_site_can_point_here(asked: str, known: bool) -> None:
+    assert proxy.known_name(asked, ["app.example.com"], "box.corp.example") is known
+
+
+def test_an_app_names_the_names_it_answers_to() -> None:
+    names = [proxy.host_name(n) for n in ("Box.Example.com.", "*.tunnel.example")]
+    assert names == ["box.example.com", "*.tunnel.example"]
+    assert proxy.known_name("BOX.example.com:8000", names)
+    assert proxy.known_name("a1b2.tunnel.example", names)
+    # Every name under one, which is not the name itself or one that ends like it.
+    assert not proxy.known_name("tunnel.example", names)
+    assert not proxy.known_name("eviltunnel.example", names)
+    assert not proxy.known_name("tunnel.example.evil.example", names)
+    # What a router or an office hands out is in no public DNS.
+    for private in ("box.lan", "nas.home", "wiki.corp"):
+        assert proxy.known_name(private, [])
+    # A name with other letters is given in the ASCII form a browser asks by.
+    assert proxy.host_name("XN--bcher-kva.example") == "xn--bcher-kva.example"
+    with pytest.raises(ValueError, match="in ASCII"):
+        proxy.host_name("bücher.example")
+    for wrong in ("https://box.example.com", "box.example.com:8000", "*", "", "a b", "*.*.c"):
+        with pytest.raises(ValueError, match="hosts takes names"):
+            proxy.host_name(wrong)
+    with pytest.raises(ValueError, match="hosts takes names"):
+        mw.App("t", public=None, hosts=["http://box.example.com"])
+
+
+def test_an_app_that_browsers_reach_answers_to_no_name_of_another_site(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = mw.App("t", public=None, bundle_dir=tmp_path, hosts=["app.example.com"])
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("inside"))
+
+    async def data(request: Any) -> Any:
+        return PlainTextResponse("inside")
+
+    app.route("/data", data, public=True)
+
+    with TestClient(app.asgi) as client, caplog.at_level("WARNING", logger="millwork"):
+        assert client.get("/data").text == "inside"
+        assert client.get("/data", headers={"host": "app.example.com"}).text == "inside"
+        # Another site gave a name of its own this machine's address.
+        theirs = {"host": "evil.example:8000", "origin": "http://evil.example:8000"}
+        for path in ("/", "/data", "/_mw/health"):
+            refused = client.get(path, headers=theirs)
+            assert refused.status_code == 421 and "inside" not in refused.text
+            assert "App(hosts=" in refused.text
+        # The origin is the name's own, so only the name stands in the way.
+        with (
+            pytest.raises(WebSocketDisconnect) as closed,
+            client.websocket_connect("/_mw/ws", headers=theirs),
+        ):
+            pass
+        assert closed.value.code == 1008
+        assert not app.sessions
+        # Where an app says its origin is, it is asked for by that name.
+        app.origins = ["https://There.Example.com.", "there.example.org", "http://[bad"]
+        assert client.get("/data", headers={"host": "there.example.com"}).text == "inside"
+        assert client.get("/data", headers={"host": "there.example.org"}).status_code == 421
+        app.origins = []
+        # Said once, with what to do about it.
+        assert caplog.text.count("was refused") == 1 and "evil.example" in caplog.text
+        # Behind a proxy the names are the proxy's, which may send one of its own.
+        app.proxied = True
+        assert client.get("/data", headers={"host": "upstream.example"}).text == "inside"

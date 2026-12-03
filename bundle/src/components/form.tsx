@@ -187,6 +187,9 @@ function fits(was: FieldSpec, f: FieldSpec, value: unknown): boolean {
   return true;
 }
 
+// Where a row of a list says which row of the form's start it is.
+const ROW = "@row";
+
 // What a row keeps when it becomes another variant: the fields both show in
 // the same way, and what both hold unseen, such as the row's id. What was
 // typed in a name is not lost to a change of the row's type.
@@ -202,6 +205,9 @@ export function carried(from: Variant | undefined, to: Variant, row: Draft | nul
   for (const name of to.unseen ?? []) {
     if (from.unseen?.includes(name) && name in row) out[name] = row[name];
   }
+  // Which row of the form's start this is, for the server, which holds what
+  // the row does not show.
+  if (ROW in row) out[ROW] = row[ROW];
   return out;
 }
 

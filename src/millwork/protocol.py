@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
 
 PROTOCOL_VERSION = 5
 
@@ -174,10 +174,28 @@ class Hello(Wire):
     timezone: str | None = Field(None, max_length=64)
 
 
+# A node's id, which the server made and a tab says back.
+NodeId = Annotated[str, Field(max_length=4096)]
+
+
+def _one_line(name: str) -> str:
+    if not name.isprintable():
+        raise ValueError("a name is plain text on one line")
+    return name
+
+
+# What happened on a node, or what is asked of it: a word of its component's,
+# or a few. It is written to the log as it came, so it is short and has
+# nothing in it that ends a line.
+EventName = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_one_line)]
+# Printable ASCII, short: it goes into every binary frame's header as is.
+RequestId = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[\x21-\x7e]+$")]
+
+
 class Event(Wire):
     type: Literal["event"] = "event"
-    node: str
-    name: str
+    node: NodeId
+    name: EventName
     payload: Any = None
     # What the tab calls this one event, when it waits to hear that the
     # session is done with it. It is said back as it came.
@@ -186,7 +204,7 @@ class Event(Wire):
 
 class Answer(Wire):
     type: Literal["answer"] = "answer"
-    request: str
+    request: RequestId
     payload: Any = None
 
 
@@ -195,18 +213,14 @@ class Navigate(Wire):
     path: str = Field(max_length=PATH_LIMIT)
 
 
-# Printable ASCII, short: it goes into every binary frame's header as is.
-RequestId = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[\x21-\x7e]+$")]
-
-
 class Request(Wire):
     """Something the session answers over the socket without a render: a handler's
     return value (a Combobox ``search``), a file (``file``), or an upload (``upload``,
     where ``size`` bytes follow as binary frames). The ``reply`` carries ``request``."""
 
     type: Literal["request"] = "request"
-    node: str
-    name: str
+    node: NodeId
+    name: EventName
     request: RequestId
     payload: Any = None
     size: int | None = Field(default=None, ge=0)

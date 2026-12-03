@@ -34,6 +34,10 @@ Debug mode is for the machine the app is written on. An app in debug
 mode that serves a visitor from another address, or through a tunnel or
 a proxy on the same machine, says so in the log, once.
 
+An app reached through a tunnel is asked for by the tunnel's name, which
+it does not know, and answers 421. Name the tunnel in `App(hosts=[...])`,
+as `*.tunnel.example` when the first part changes with every run.
+
 Tests drive a session without a browser, so for most changes the loop is
 edit, run pytest, and open the browser only to look. [Testing](/testing)
 shows how. The catalog is typed for mypy and pyright, so a misspelled
