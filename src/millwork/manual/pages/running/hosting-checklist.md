@@ -29,6 +29,12 @@ millwork app. It provides:
 - A path prefix per app, or a hostname per app, when several share a
   host.
 
+The proxy has no need to compress millwork's own files. millwork sends
+its scripts and stylesheet gzipped to a browser that takes gzip, which
+is a third of their size, and it compresses each once. Pages are sent as
+they are, since a page is small and holds what belongs to one visitor.
+So are the files of `public/`, which a proxy may compress.
+
 The millwork parts of a service definition are the command line. Under
 systemd, with the socket in the unit's runtime directory and the files in
 its state directory:

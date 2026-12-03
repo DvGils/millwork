@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import hashlib
 import inspect
 import ipaddress
 import logging
+import os
 import re
 import secrets
+import threading
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -33,6 +36,7 @@ from starlette.responses import (
     JSONResponse,
     PlainTextResponse,
     RedirectResponse,
+    Response,
 )
 from starlette.routing import Match, Mount, Route, WebSocketRoute, compile_path
 from starlette.staticfiles import StaticFiles
@@ -79,7 +83,17 @@ DEFAULT_CSP = "; ".join(
 
 class _Assets(StaticFiles):
     """The bundle: hashed file names are cached for a year, the few unhashed ones
-    (the manifest, the icons) are revalidated."""
+    (the manifest, the icons) are revalidated. Text is sent gzipped to a browser
+    that takes it, which is a third of the script's size."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Text files of the bundle gzipped, each with the size and the time
+        # of the file it was made from, the latest to be made last. A file
+        # is known by what it is on disk and not by the name it was asked
+        # for, so one that answers to several spellings is held once.
+        self._gzipped: dict[tuple[Any, ...], tuple[int, int, bytes]] = {}
+        self._gzipping = threading.Lock()
 
     def file_response(self, *args: Any, **kwargs: Any) -> Any:
         response = super().file_response(*args, **kwargs)
@@ -88,7 +102,104 @@ class _Assets(StaticFiles):
         response.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable" if hashed else "no-cache"
         )
+        if Path(path).suffix in _TEXT:
+            # A cache between the server and the browsers keeps the two
+            # forms of the file apart.
+            response.headers["Vary"] = "Accept-Encoding"
         return response
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        asked = Headers(scope=scope)
+        # The whole file, of a kind that shrinks, for a browser that asked
+        # for no part of it and takes gzip. Anything else goes as it is.
+        if (
+            not isinstance(response, FileResponse)
+            or response.status_code != 200
+            or response.stat_result is None
+            or Path(response.path).suffix not in _TEXT
+            or "range" in asked
+            or not _takes_gzip(asked.get("accept-encoding", ""))
+        ):
+            return response
+        stat = response.stat_result
+        if not _GZIP_FROM <= stat.st_size <= _GZIP_UP_TO:
+            return response
+        body = await asyncio.to_thread(self._gzip, str(response.path), stat)
+        if body is None:
+            return response
+        headers = {
+            name: response.headers[name]
+            for name in ("content-type", "last-modified", "cache-control", "vary")
+            if name in response.headers
+        }
+        # The gzipped file is a different sequence of bytes from the file,
+        # so it has a tag of its own for a browser that asks whether its
+        # copy still holds.
+        headers["etag"] = response.headers["etag"].rstrip('"') + '-gzip"'
+        known = asked.get("if-none-match", "").split(",")
+        if headers["etag"] in [tag.strip().removeprefix("W/") for tag in known]:
+            kept = {k: v for k, v in headers.items() if k in ("cache-control", "etag", "vary")}
+            return Response(status_code=304, headers=kept)
+        headers["content-encoding"] = "gzip"
+        headers["content-length"] = str(len(body))
+        return Response(b"" if scope["method"] == "HEAD" else body, headers=headers)
+
+    def _gzip(self, path: str, stat: os.stat_result) -> bytes | None:
+        """The file at ``path`` gzipped, made once for the file as it is."""
+        # Where a file system gives a file no number, its path stands in.
+        key = (stat.st_dev, stat.st_ino) if stat.st_ino else (path,)
+        made = (stat.st_size, stat.st_mtime_ns)
+        with self._gzipping:
+            held = self._gzipped.get(key)
+            if held is not None and held[:2] == made:
+                return held[2]
+            try:
+                data = Path(path).read_bytes()
+            except OSError:
+                return None
+            body = gzip.compress(data, compresslevel=9, mtime=0)
+            self._gzipped.pop(key, None)
+            self._gzipped[key] = (*made, body)
+            # A bundle is a dozen files. Past this many, the ones made
+            # longest ago go: files a rebuild has since replaced.
+            while len(self._gzipped) > _GZIPPED_KEPT:
+                del self._gzipped[next(iter(self._gzipped))]
+            return body
+
+
+# What of the bundle shrinks under gzip. Fonts and pictures are compressed
+# already.
+_TEXT = frozenset({".js", ".mjs", ".css", ".svg", ".json", ".map", ".txt", ".html"})
+# A file smaller than a packet gains nothing, and one this large is no
+# part of a bundle.
+_GZIP_FROM = 1024
+_GZIP_UP_TO = 32 * 1024 * 1024
+_GZIPPED_KEPT = 64
+
+
+def _takes_gzip(accept: str) -> bool:
+    """Whether an ``Accept-Encoding`` header takes gzip: named with a
+    quality above zero, or covered by ``*`` and not refused by name."""
+    star: bool | None = None
+    for part in accept.split(","):
+        name, _, params = part.strip().partition(";")
+        name = name.strip().lower()
+        if name not in ("gzip", "x-gzip", "*"):
+            continue
+        quality = 1.0
+        for param in params.split(";"):
+            key, _, value = param.strip().partition("=")
+            if key.strip().lower() == "q":
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        if name == "*":
+            star = quality > 0
+        else:
+            return quality > 0
+    return bool(star)
 
 
 _HASHED = re.compile(r"-[A-Za-z0-9_-]{8}\.[a-z0-9]+$")

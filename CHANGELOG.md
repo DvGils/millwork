@@ -24,9 +24,17 @@ versions; a release says so here when it does.
   times. One that is compiled already is drawn at once, where a row
   added to a list showed an empty place first.
 
+### Features
+
+- millwork sends its scripts and its stylesheet gzipped to a browser that
+  takes gzip. The first visit to an app fetched about 1.2 MB of them, and
+  fetches about 340 KB now, unless a proxy in front compressed them
+  already. Each file is compressed once and kept.
+
 ### The manual
 
 - The custom component in Custom wraps on a narrow screen.
+- Hosting checklist says what millwork compresses.
 
 ## 0.8.3
 
