@@ -50,6 +50,14 @@ def example(s):
     )
 ```
 
+A choice that Python owns shows what Python holds. A switch or a select
+does not move when it is pressed, and changes when the handler changes
+the value. A slider follows the drag, and goes back when the handler
+kept the old value. Text is different. An `Input` or a `NumberInput`
+keeps what was typed until Python gives it another value, so that typing
+is never undone by an answer on its way. A handler that turns a text
+down calls `s.reset(key)`, which puts the field back to Python's value.
+
 ## What a handler gets
 <!-- keywords: payload, validation, untrusted, tampering, crafted -->
 

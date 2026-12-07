@@ -132,6 +132,8 @@ around one, as [Feedback](/components/feedback) shows.
 `ui.Button(form=key)` finds its form.
 A key that several components have names them all: a reset reaches each
 of them, and the keyboard goes to the first on the page.
+A key is any text, a path or an address included. A slash in it is part
+of the key, so `audit` does not name a component keyed `nav/audit`.
 
 `hidden=True` keeps a component in the tree without showing it, so its
 browser-side state survives. It is sent to the browser all the same, so

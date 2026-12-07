@@ -156,12 +156,12 @@ export function answer(request: string, payload: unknown) {
 
 // ------------------------------------------------------------ events heard
 //
-// A component of the app's own may wait to hear that the session is done
-// with an event it sent: the handler has run, or there was none, and the
-// page is drawn. Such an event goes with a tag, and the session says the
-// tag back. A session that says nothing, its connection gone or the page
-// the event was for left behind, is not waited for longer than this. It is
-// long, so that a handler that takes its time is waited for.
+// A component may wait to hear that the session is done with an event it
+// sent: the handler has run, or there was none, and the page is drawn.
+// Such an event goes with a tag, and the session says the tag back. A
+// session that says nothing, its connection gone or the page the event was
+// for left behind, is not waited for longer than this. It is long, so that
+// a handler that takes its time is waited for.
 const HEARD_WITHIN = 30000;
 const unheard = new Map<string, () => void>();
 let tagged = 0;
