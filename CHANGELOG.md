@@ -18,6 +18,13 @@ versions; a release says so here when it does.
   value. It stayed where it was dragged to, and showed a value the page
   did not hold.
 
+### Features
+
+- Bundle packages updated: lucide-react 1.75, Tailwind 4.3.5, recharts
+  3.11 and Vite 8.3.8. lucide gave two icons new names, so
+  `circle-exclamation-point` and `triangle-exclamation-point` work beside
+  `circle-alert` and `triangle-alert`.
+
 ### The manual
 
 - Lists and keys says that a key is any text.
