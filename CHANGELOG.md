@@ -30,6 +30,11 @@ versions; a release says so here when it does.
 - Lists and keys says that a key is any text.
 - Inputs says what a control that Python owns shows when the handler
   keeps the old value, and how a handler turns a typed text down.
+- Layout says that a text field, a select and a combobox fill their
+  width, so each takes a line of its own in a row that wraps, and that
+  `cls="w-40"` gives one a width.
+- Inputs says that Alt with an arrow moves the last or the first row of
+  a `ui.Sortable` into the next list of its group.
 
 ## 0.8.4
 
