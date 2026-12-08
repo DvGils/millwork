@@ -729,6 +729,60 @@ async def test_a_reset_puts_back_the_default_the_handler_gave_with_it() -> None:
         assert await page.read(typed) == ""
 
 
+async def test_a_reset_puts_a_field_the_page_owns_back_to_what_the_page_holds() -> None:
+    class Held(BaseModel):
+        count: int = 4
+        name: str = "abc"
+
+    app = mw.App("held", state=Held, public=None)
+
+    def count(s: mw.Session[Held], value: float | None) -> None:
+        if value is None:
+            s.reset("count")
+        else:
+            s.state.count = int(value)
+
+    def name(s: mw.Session[Held], text: str) -> None:
+        if text.isalpha():
+            s.state.name = text
+        else:
+            s.reset("name")
+
+    @app.page("/")
+    def home(s: mw.Session[Held]) -> ui.Component:
+        return ui.Page(
+            ui.NumberInput(value=s.state.count, min=1, on_change=count, key="count"),
+            ui.Input(value=s.state.name, on_change=name, key="name"),
+            ui.Text(f"held: {s.state.count} {s.state.name}.", key="held"),
+        )
+
+    def field(key: str) -> str:
+        return f"document.querySelector({json.dumps(f'[data-node="root/{key}"] input')})"
+
+    async def comes_to(key: str, text: str) -> bool:
+        for _ in range(100):
+            if await page.read(field(key) + ".value") == text:
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    async with Page(app) as page:
+        # A number that is emptied is turned down, and the field has it back.
+        await page.read(field("count") + ".select()")
+        await page.key("Backspace", 8)
+        assert await page.read(field("count") + ".value") == ""
+        await page.key("Enter", 13)
+        assert await comes_to("count", "4")
+        # So has a text, with the keyboard still in it for what is typed next.
+        await page.read(field("name") + ".focus()")
+        await page.tab.call("Input.insertText", text="1")
+        assert await comes_to("name", "abc")
+        assert await page.read(f"document.activeElement === {field('name')}")
+        await page.tab.call("Input.insertText", text="d")
+        assert await shows(page, "held: 4 abcd.")
+        assert await page.read(field("name") + ".value") == "abcd"
+
+
 async def test_a_bar_whose_task_failed_says_what_went_wrong() -> None:
     class Reading(BaseModel):
         job: mw.Task | None = None
@@ -3869,3 +3923,90 @@ async def test_a_custom_component_is_compiled_once_for_all_of_it_on_a_page(tmp_p
     async with Page(app) as page:
         assert await shows(page, "Row 29")
         assert await page.read(kinds) == [30, 1, False]
+
+
+async def test_a_slider_has_one_thumb_and_goes_back_when_the_page_keeps_its_value() -> None:
+    class Dose(BaseModel):
+        amount: float = Field(3, ge=0, le=10, json_schema_extra={"widget": "slider"})
+
+    class Levels(BaseModel):
+        kept: int = 25
+        taken: int = 25
+
+    told: list[int] = []
+    app = mw.App("slider", state=Levels, public=None)
+
+    def keep(s: mw.Session[Levels], value: int) -> None:
+        told.append(value)
+
+    async def ask(s: mw.Session[Levels], value: int) -> None:
+        if await s.confirm(f"Set it to {value}?"):
+            s.state.kept = value
+
+    def take(s: mw.Session[Levels], value: int) -> None:
+        s.state.taken = value
+
+    @app.page("/")
+    def home(s: mw.Session[Levels]) -> ui.Component:
+        return ui.Page(
+            ui.Slider(value=s.state.kept, on_change=keep, key="kept"),
+            ui.Slider(value=s.state.kept, on_change=ask, key="asked"),
+            ui.Slider(value=s.state.taken, on_change=take, key="taken"),
+            ui.Slider(value=40, key="fixed"),
+            ui.Slider(default=10, key="own"),
+            ui.Form(Dose, key="dose"),
+        )
+
+    def field(key: str) -> str:
+        return json.dumps(f'[data-node="root/{key}"] input[type=range]')
+
+    def thumbs(key: str) -> str:
+        return f"document.querySelectorAll({field(key)}).length"
+
+    def at(key: str) -> str:
+        return f"Number(document.querySelector({field(key)}).value)"
+
+    async def to_the_end(key: str) -> None:
+        await page.read(f"document.querySelector({field(key)}).focus()")
+        await page.key("End", 35)
+
+    async def comes_to(key: str, value: int) -> bool:
+        """Whether the slider comes to show the value, given a few seconds."""
+        for _ in range(100):
+            if await page.read(at(key)) == value:
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    async with Page(app) as page:
+        for key in ("kept", "asked", "taken", "fixed", "own", "dose"):
+            assert await page.read(thumbs(key)) == 1, key
+        # The page was told and kept what it had, which is what the slider shows.
+        await to_the_end("kept")
+        assert await comes_to("kept", 25)
+        # It stays where it was put for as long as the page is asking.
+        await to_the_end("asked")
+        assert await shows(page, "Set it to 100?")
+        assert await page.read(at("asked")) == 100
+        await page.press("Cancel")
+        assert await comes_to("asked", 25)
+        await to_the_end("asked")
+        await page.press("OK")
+        assert await comes_to("kept", 100) and await page.read(at("asked")) == 100
+        # A page that takes the value has the slider stay, and one with no
+        # handler has nothing that could move it.
+        await to_the_end("taken")
+        assert await page.read(at("taken")) == 100
+        await to_the_end("fixed")
+        assert await comes_to("fixed", 40)
+        # The browser's own keeps what it was given.
+        await to_the_end("own")
+        assert await page.read(at("own")) == 100
+        # Dragged with the mouse it follows the mouse, and then the page.
+        thumb = '[data-node="root/kept"] [data-slot=slider-thumb]'
+        x, y = await page.middle(thumb)
+        await page.drag(thumb, (x - 120, y), let_go=False)
+        assert await page.read(at("kept")) < 100
+        await page.let_go((x - 120, y))
+        assert await comes_to("kept", 100)
+        assert len(told) == 2 and told[0] == 100 and told[1] < 100

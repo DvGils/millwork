@@ -189,7 +189,7 @@ class Page:
                 continue
             component = tree.components.get(node_id)
             if isinstance(what, str):
-                hit = names(what, node_id, component)
+                hit = names(what, node_id, component, tree.above)
             else:
                 hit = isinstance(component, what) or node.type == what.type
             if hit and all(_has(node, component, k, v) for k, v in props.items()):

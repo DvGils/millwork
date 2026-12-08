@@ -50,6 +50,14 @@ def example(s):
     )
 ```
 
+A choice that Python owns shows what Python holds. A switch or a select
+does not move when it is pressed, and changes when the handler changes
+the value. A slider follows the drag, and goes back when the handler
+kept the old value. Text is different. An `Input` or a `NumberInput`
+keeps what was typed until Python gives it another value, so that typing
+is never undone by an answer on its way. A handler that turns a text
+down calls `s.reset(key)`, which puts the field back to Python's value.
+
 ## What a handler gets
 <!-- keywords: payload, validation, untrusted, tampering, crafted -->
 
@@ -153,6 +161,10 @@ validation, from `text`, `password`, `email`, `number`, `search` and
 clear button. A password has a button that shows what was typed, as does
 a password field in a form and on the sign-in page. `on_change` fires after a pause in typing, set by
 `debounce_ms` and 250 ms by default, and `on_submit` fires on Enter.
+
+An input is as wide as where it sits, and `cls="w-40"` gives it a width
+of its own, as [Stack and Row](/components/layout#stack-and-row) says of
+a row that wraps.
 
 What is typed reaches the server before anything else the tab sends, so
 a button pressed right after typing finds the text in state. The page
@@ -604,6 +616,11 @@ row's `key`, the list the row came from as `source`, the list it was
 dropped in as `target`, and its place there as `to`. `to` counts the
 other rows from 0, so taking the row out and inserting it at `to` puts
 it where it was dropped.
+
+On the keyboard a row leaves its list at either end. Alt with the down
+arrow on the last row puts it at the top of the next list of the group,
+and Alt with the up arrow on the first row puts it at the end of the
+list before.
 
 ```python live
 from pydantic import BaseModel

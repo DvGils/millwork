@@ -357,6 +357,8 @@ class Tree:
         self.handlers: dict[tuple[str, str], Handler] = {}
         self.callables: dict[tuple[str, str], Callable[..., Any]] = {}
         self.components: dict[str, Component] = {}
+        # What each node sits in, a child or the content of a slot.
+        self.above: dict[str, str] = {}
         # The nodes that do nothing without a session behind them.
         self.session_bound: list[str] = []
         # Nodes whose children include a run of keyless siblings of one type, and
@@ -381,6 +383,7 @@ class Tree:
     def take(self, other: Tree) -> None:
         """Everything of another tree becomes part of this one."""
         self.nodes.update(other.nodes)
+        self.above.update(other.above)
         self.handlers.update(other.handlers)
         self.callables.update(other.callables)
         self.components.update(other.components)
@@ -601,6 +604,7 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
             value = _built(value)
             if value is not None:
                 slot_id = f"{node_id}/@{name}"
+                tree.above[slot_id] = node_id
                 _walk(value, slot_id, tree, how, shows)
                 props[name] = {"$node": slot_id}
             continue
@@ -613,6 +617,7 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
                 slot_id = f"{node_id}/@{name}.{item.key or index}"
                 if slot_id in tree.nodes:
                     raise ValueError(f"duplicate key {item.key!r} in {name} of {node_id}")
+                tree.above[slot_id] = node_id
                 _walk(item, slot_id, tree, how, shows)
                 items.append({"$node": slot_id})
             props[name] = items
@@ -629,6 +634,7 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
             value = _built(value)
             if value is not None:
                 slot_id = f"{node_id}/@{name}"
+                tree.above[slot_id] = node_id
                 _walk(value, slot_id, tree, how, shows)
                 props[name] = {"$node": slot_id}
         elif (
@@ -642,6 +648,7 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
                 if child is None:
                     continue
                 slot_id = f"{node_id}/@{name}.{key}"
+                tree.above[slot_id] = node_id
                 _walk(child, slot_id, tree, how, shows)
                 slots[str(key)] = {"$node": slot_id}
             props[name] = slots
@@ -703,6 +710,8 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
         # A lazy part below goes by what shows here, and the page does not
         # say what that is, so the tab does.
         props["track"] = True
+    for below in children_ids:
+        tree.above[below] = node_id
     tree.nodes[node_id] = Node(
         id=node_id, type=component.wire_type(), props=props, children=children_ids
     )

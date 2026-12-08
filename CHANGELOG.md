@@ -3,6 +3,39 @@
 Notable changes to millwork. Before 1.0 the API may move between minor
 versions; a release says so here when it does.
 
+## 0.8.5
+
+### Bug fixes
+
+- A key with a slash in it no longer answers to the part behind the
+  slash. With a link keyed `nav/audit` on the page, `s.focus("audit")`,
+  `s.highlight("audit")` and `page.find("audit")` in a test went to that
+  link, and not to the component keyed `audit`.
+- A `ui.Slider` has one thumb. It drew two on top of each other, so it
+  took two presses of Tab to pass and a screen reader read two sliders.
+  The slider of a `ui.Form` did the same.
+- A `ui.Slider` with `value=` goes back when the handler keeps the old
+  value. It stayed where it was dragged to, and showed a value the page
+  did not hold.
+
+### Features
+
+- Bundle packages updated: lucide-react 1.75, Tailwind 4.3.5, recharts
+  3.11 and Vite 8.3.8. lucide gave two icons new names, so
+  `circle-exclamation-point` and `triangle-exclamation-point` work beside
+  `circle-alert` and `triangle-alert`.
+
+### The manual
+
+- Lists and keys says that a key is any text.
+- Inputs says what a control that Python owns shows when the handler
+  keeps the old value, and how a handler turns a typed text down.
+- Layout says that a text field, a select and a combobox fill their
+  width, so each takes a line of its own in a row that wraps, and that
+  `cls="w-40"` gives one a width.
+- Inputs says that Alt with an arrow moves the last or the first row of
+  a `ui.Sortable` into the next list of its group.
+
 ## 0.8.4
 
 ### Bug fixes

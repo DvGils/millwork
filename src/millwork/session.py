@@ -130,15 +130,22 @@ def _drawn(tree: Tree, node_id: str) -> bool:
     return True
 
 
-def names(name: str, node_id: str, component: Component | None) -> bool:
-    """Whether a name stands for this component: its id, the end of its id
-    from a slash on, or its key. ``one/qty`` is the ``qty`` in ``one``, for a
-    key that several have."""
-    return (
-        node_id == name
-        or node_id.endswith("/" + name)
-        or (component is not None and component.key == name)
-    )
+def names(name: str, node_id: str, component: Component | None, above: Mapping[str, str]) -> bool:
+    """Whether a name stands for this component: its id, its key, or the
+    end of its id from a component it sits in on. ``one/qty`` is the
+    ``qty`` in ``one``, for a key that several have. A key may hold a slash
+    itself, and the part behind it is no name: what stands before a name
+    in an id is the id of one of the components above, which ``above``
+    gives for each."""
+    if node_id == name or (component is not None and component.key == name):
+        return True
+    if not node_id.endswith("/" + name):
+        return False
+    holder = node_id[: -len(name) - 1]
+    at = above.get(node_id)
+    while at is not None and len(at) > len(holder):
+        at = above.get(at)
+    return at == holder
 
 
 class Session[S]:
@@ -951,7 +958,7 @@ class Session[S]:
         tree = self.tree
         if tree is None:
             return []
-        return [i for i in tree.nodes if names(name, i, tree.components.get(i))]
+        return [i for i in tree.nodes if names(name, i, tree.components.get(i), tree.above)]
 
     def place(self, name: str) -> tuple[str, str | None] | None:
         """Where a name points: the id of the first component it stands

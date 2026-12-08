@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { Render, Slot } from "../render";
 import { useHiddenAbove } from "../veil";
-import { useStatus } from "../ws";
+import { emitHeard, useStatus } from "../ws";
 import { useMounts, useNode } from "../store";
 import { cn } from "cn";
 import { has } from "../lib";
@@ -464,12 +464,20 @@ export const Sheet: Renderer = ({ node, props, children, emit }) => {
   );
 };
 
-export const Slider: Renderer = ({ props, emit }) => {
+export const Slider: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "value");
   const min = typeof props.min === "number" ? props.min : 0;
   const max = typeof props.max === "number" ? props.max : 100;
   const [draft, setDraft] = useDraft<number>(controlled, Number(props.value ?? min), typeof props.default === "number" ? props.default : min);
   const marks = Array.isArray(props.marks) ? (props.marks as { value: number; label: string | null }[]) : [];
+  // The page's value as it is now, and a count of the times the thumb was
+  // moved, for a slider the page owns. It shows where it is dragged to,
+  // and once the page has answered it shows what the page holds, which is
+  // the old value when the handler kept it. An answer to a move that
+  // another came after is not the one to go by.
+  const held = useRef(Number(props.value ?? min));
+  held.current = Number(props.value ?? min);
+  const moved = useRef(0);
   const slider = (
     <UiSlider
       value={draft}
@@ -477,11 +485,23 @@ export const Slider: Renderer = ({ props, emit }) => {
       max={max}
       step={typeof props.step === "number" ? props.step : 1}
       disabled={Boolean(props.disabled)}
-      onValueChange={(v) => setDraft(Array.isArray(v) ? Number(v[0]) : Number(v))}
+      onValueChange={(v) => {
+        moved.current += 1;
+        setDraft(Array.isArray(v) ? Number(v[0]) : Number(v));
+      }}
       onValueCommitted={(v) => {
         const n = Array.isArray(v) ? Number(v[0]) : Number(v);
-        if (!controlled) setDraft(n);
-        if (props.on_change) emit("change", n);
+        if (!controlled) {
+          setDraft(n);
+          if (props.on_change) emit("change", n);
+          return;
+        }
+        const mine = moved.current;
+        const answered = () => {
+          if (moved.current === mine) setDraft(held.current);
+        };
+        if (props.on_change) void emitHeard(node.id, "change", n).then(answered, answered);
+        else answered();
       }}
     />
   );

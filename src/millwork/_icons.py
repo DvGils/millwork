@@ -162,6 +162,7 @@ RENAMED: dict[str, str] = {
     "ChartPie": "PieChart",
     "CircleAlert": "AlertCircle",
     "CircleCheck": "CheckCircle2",
+    "CircleExclamationPoint": "AlertCircle",
     "CircleQuestionMark": "CircleHelp",
     "CircleStop": "StopCircle",
     "CircleX": "XCircle",
@@ -175,5 +176,6 @@ RENAMED: dict[str, str] = {
     "RotateCcwClock": "History",
     "Trash": "Trash2",
     "TriangleAlert": "AlertTriangle",
+    "TriangleExclamationPoint": "AlertTriangle",
     "WandSparkles": "Wand2",
 }

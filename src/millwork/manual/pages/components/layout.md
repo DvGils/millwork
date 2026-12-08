@@ -151,6 +151,12 @@ def example(s):
 `ui.Stack` lays children out vertically and `ui.Row` horizontally. Both
 take `gap`, `align` and `justify`, and a `Row` can `wrap`.
 
+An `Input`, a `Textarea`, a `Select` and a `Combobox` are as wide as
+where they sit. In a row they share the width with what is beside them.
+In a row that wraps each takes a line of its own, and so does the button
+after it. `cls="w-40"` gives a field a width, and then it sits beside
+the others.
+
 ```python live
 ui.Stack(
     ui.Row(ui.Badge("one"), ui.Badge("two"), ui.Badge("three"), gap=2),

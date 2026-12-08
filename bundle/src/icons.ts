@@ -321,6 +321,7 @@ const renamed: Record<string, string> = {
   ChartPie: "PieChart",
   CircleAlert: "AlertCircle",
   CircleCheck: "CheckCircle2",
+  CircleExclamationPoint: "AlertCircle",
   CircleQuestionMark: "CircleHelp",
   CircleStop: "StopCircle",
   CircleX: "XCircle",
@@ -334,6 +335,7 @@ const renamed: Record<string, string> = {
   RotateCcwClock: "History",
   Trash: "Trash2",
   TriangleAlert: "AlertTriangle",
+  TriangleExclamationPoint: "AlertTriangle",
   WandSparkles: "Wand2",
 };
 for (const [now, was] of Object.entries(renamed)) byPascal[now] = byPascal[was];

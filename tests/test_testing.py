@@ -1449,3 +1449,39 @@ async def test_a_wait_inside_work_of_the_session_does_not_wait_for_that_work() -
         asked.future.set_result(True)
         await asyncio.wait_for(pressed, 5)
         assert page.state.went is True
+
+
+async def test_a_key_with_a_slash_does_not_answer_to_what_stands_behind_it(tmp_path: Path) -> None:
+    app = mw.App("f", state=State, public=None, bundle_dir=tmp_path, components=None)
+
+    def point(s: mw.Session[State], _: Any) -> None:
+        s.focus("audit")
+
+    @app.page("/")
+    def home(s: mw.Session[State]) -> ui.Component:
+        return ui.Page(
+            ui.Link(label="Audit", href="/", key="nav/audit"),
+            ui.Link(label="Mine", href="/", key="/mine"),
+            # Beside one whose key is the part before the slash.
+            ui.Link(label="Settings", href="/", key="/settings"),
+            ui.Link(label="Users", href="/", key="/settings/users"),
+            ui.Card(key="/settings/users/all", footer=ui.Text("All", key="every/one")),
+            ui.Stack(ui.Input(default="", key="audit"), key="filters"),
+            ui.Button("Go", on_click=point, key="go"),
+        )
+
+    async with TestApp(app).open("/") as page:
+        assert page.find("audit").type == "Input"
+        assert page.session.named("audit") == ["root/filters/audit"]
+        assert page.session.named("mine") == []
+        assert page.session.named("users") == []
+        assert page.session.named("all") == page.session.named("one") == []
+        assert page.find("/settings/users/all/@footer").type == "Text"
+        # Its own key names it, and so does the end of its id from a component on.
+        assert page.find("nav/audit").type == "Link"
+        assert page.find("/mine").type == "Link"
+        assert page.find("filters/audit").type == "Input"
+        assert page.find("root/nav/audit").type == "Link"
+        await page.click("go")
+        focused = [c.args for c in page.commands if c.name == "focus"]
+        assert focused == [{"id": "root/filters/audit"}]
