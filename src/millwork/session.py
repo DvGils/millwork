@@ -1664,7 +1664,7 @@ class Session[S]:
                 ),
             ]
         )
-        return Dialog(
+        return _ConfirmDialog(
             *([Text(description)] if description else []),
             title=title,
             size="sm",
@@ -2608,6 +2608,14 @@ class _Ask:
     request: str
     component: Component
     future: asyncio.Future[Any]
+
+
+class _ConfirmDialog(Dialog):
+    """The window of a confirm: a Dialog that says it wants an answer, which
+    a screen reader tells apart from a window to read or to fill in."""
+
+    def wire_extra(self) -> dict[str, Any]:
+        return {"alert": True}
 
 
 class _ConfirmButtons(Component):

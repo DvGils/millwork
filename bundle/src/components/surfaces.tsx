@@ -1,6 +1,6 @@
 // Surfaces and feedback: tabs, dialogs, empties, alerts, progress, split panes.
 
-import { type CSSProperties, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { Renderer } from "../render";
 import { Slot } from "../render";
 import { useStatus } from "../ws";
@@ -269,6 +269,10 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
   const shown = Boolean(props.open) && status !== "closed" && !hidden;
   const urgent = isUrgent(node.id, props.dismissable);
   useUrgent(shown && urgent);
+  // A yes-or-no question is an alert to a screen reader, which reads out what
+  // stands above the buttons as the window opens.
+  const body = useId();
+  const alert = props.alert ? { role: "alertdialog", "aria-describedby": node.children.length ? body : undefined } : undefined;
   return (
   <UiDialog
     open={shown}
@@ -287,6 +291,7 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
       className={cn("flex max-h-[calc(100dvh-2rem)] flex-col", dialogSize[String(props.size ?? "md")], urgent && URGENT, props.cls as string)}
       overlayClassName={urgent ? URGENT : undefined}
       showCloseButton={props.dismissable !== false}
+      {...alert}
     >
       {/* The cross has the top right corner to itself: a title stops short of
           it, and a dialog without a title begins under it. */}
@@ -302,7 +307,7 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
           cut off. It is a plain box that scrolls, with the column inside it: a
           column that scrolled itself would first squeeze every child that
           clips its own overflow, a card for one, down to nothing. */}
-      <div data-slot="dialog-body" className="-mx-4 -my-1 min-h-0 min-w-0 overflow-auto px-4 py-1 wrap-break-word">
+      <div id={body} data-slot="dialog-body" className="-mx-4 -my-1 min-h-0 min-w-0 overflow-auto px-4 py-1 wrap-break-word">
         <div className="flex flex-col gap-4">{children}</div>
       </div>
       {/* On a narrow screen the footer is a column, and a button of the

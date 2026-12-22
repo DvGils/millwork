@@ -3925,6 +3925,49 @@ async def test_a_custom_component_is_compiled_once_for_all_of_it_on_a_page(tmp_p
         assert await page.read(kinds) == [30, 1, False]
 
 
+async def test_a_yes_or_no_question_is_an_alert_to_a_screen_reader() -> None:
+    app = mw.App("alert", public=None)
+
+    async def ask(s: mw.Session[Any], _: Any) -> None:
+        await s.confirm("Archive it?", "It can be restored.")
+
+    async def bare(s: mw.Session[Any], _: Any) -> None:
+        await s.ask(ui.Dialog(ui.Text("A note"), title="Read this"))
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            ui.Button("Archive", key="archive", on_click=ask),
+            ui.Button("Drop", key="drop", confirm="Drop it?", on_click=lambda s, _: None),
+            ui.Button("Note", key="note", on_click=bare),
+        )
+
+    # The role, the name and the description a screen reader has of the window.
+    says = """(() => {
+      const w = document.querySelector('[data-slot=dialog-content]');
+      const text = (name) => document.getElementById(w.getAttribute(name))?.textContent ?? null;
+      return w && [w.role, text('aria-labelledby'), text('aria-describedby')];
+    })()"""
+
+    async def comes_to(what: Any) -> Any:
+        for _ in range(100):
+            if (said := await page.read(says)) == what:
+                break
+            await asyncio.sleep(0.05)
+        return said
+
+    async with Page(app) as page:
+        for button, window in (
+            ("Archive", ["alertdialog", "Archive it?", "It can be restored."]),
+            ("Drop", ["alertdialog", "Drop it?", None]),
+            ("Note", ["dialog", "Read this", None]),
+        ):
+            await page.press(button)
+            assert await comes_to(window) == window
+            await page.key("Escape", 27)
+            assert await comes_to(None) is None
+
+
 async def test_a_slider_has_one_thumb_and_goes_back_when_the_page_keeps_its_value() -> None:
     class Dose(BaseModel):
         amount: float = Field(3, ge=0, le=10, json_schema_extra={"widget": "slider"})

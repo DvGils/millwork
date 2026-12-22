@@ -306,7 +306,8 @@ The question is shown in a dialog. A `ui.Dialog` or a `ui.Sheet` given to
 `s.ask` is shown as it is, with its own title and size. One with
 `dismissable=False` stays until it is answered, and
 `s.confirm(..., dismissable=False)` leaves its two buttons as the only
-way out.
+way out. A screen reader reads out the question of `s.confirm` as it
+opens, since its window has the role `alertdialog`.
 
 When the question closes, the keyboard goes back to the button that asked
 it, so an Enter right after presses that button again. A handler that

@@ -3,6 +3,26 @@
 Notable changes to millwork. Before 1.0 the API may move between minor
 versions; a release says so here when it does.
 
+## 1.0.0
+
+### Breaking changes
+
+- **A yes-or-no question has the role `alertdialog`.** That is the window
+  of `s.confirm` and of `confirm=` on a button, a menu item or a row
+  action, and a screen reader reads out its text as it opens. A browser
+  test that finds it by the role `dialog` looks for `alertdialog` now. A
+  `ui.Dialog` of the app's own is a `dialog` as before.
+- **A number field of a form that is given `choices` is a select.** It
+  stayed a number input and showed none of them, where a text field became
+  a select. A number that is none of the choices is refused on submit, and
+  an optional field needs a choice for `None` to be emptied.
+  `overrides={"/field": {"widget": "number"}}` keeps the input.
+
+### Features
+
+- Packages updated: lucide-react 1.86, recharts 3.11.3 and Vite 8.4.1 in
+  the bundle.
+
 ## 0.8.5
 
 ### Bug fixes
