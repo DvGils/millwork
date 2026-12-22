@@ -30,21 +30,12 @@
     "isDynamicEntry": true
   },
   "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js": {
-    "file": "react-markdown-DrzyOJwm.js",
+    "file": "react-markdown-6GvuXJVR.js",
     "name": "react-markdown",
     "src": "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js",
     "isDynamicEntry": true,
     "imports": [
       "_lib-Db4-A_Ie.js",
-      "src/main.tsx"
-    ]
-  },
-  "node_modules/.pnpm/react-runner@1.0.5_react-dom@19.3.1_react@19.3.1__react@19.3.1/node_modules/react-runner/dist/index.modern.js": {
-    "file": "index.modern-DmRB793P.js",
-    "name": "index.modern",
-    "src": "node_modules/.pnpm/react-runner@1.0.5_react-dom@19.3.1_react@19.3.1__react@19.3.1/node_modules/react-runner/dist/index.modern.js",
-    "isDynamicEntry": true,
-    "imports": [
       "src/main.tsx"
     ]
   },
@@ -57,8 +48,17 @@
       "_lib-Db4-A_Ie.js"
     ]
   },
+  "node_modules/.pnpm/sucrase@3.35.1/node_modules/sucrase/dist/esm/index.js": {
+    "file": "esm-ZM0-SFnV.js",
+    "name": "esm",
+    "src": "node_modules/.pnpm/sucrase@3.35.1/node_modules/sucrase/dist/esm/index.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "src/main.tsx"
+    ]
+  },
   "src/components/charts-inner.tsx": {
-    "file": "charts-inner-DYTypBC8.js",
+    "file": "charts-inner-DXT5AL0T.js",
     "name": "charts-inner",
     "src": "src/components/charts-inner.tsx",
     "isDynamicEntry": true,
@@ -67,13 +67,13 @@
     ]
   },
   "src/main.tsx": {
-    "file": "main-DsVQS8b7.js",
+    "file": "main-BKkw4EjX.js",
     "name": "main",
     "src": "src/main.tsx",
     "isEntry": true,
     "dynamicImports": [
       "node_modules/.pnpm/@tailwindcss+browser@4.3.5/node_modules/@tailwindcss/browser/dist/index.global.js",
-      "node_modules/.pnpm/react-runner@1.0.5_react-dom@19.3.1_react@19.3.1__react@19.3.1/node_modules/react-runner/dist/index.modern.js",
+      "node_modules/.pnpm/sucrase@3.35.1/node_modules/sucrase/dist/esm/index.js",
       "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js",
       "node_modules/.pnpm/remark-gfm@4.0.1/node_modules/remark-gfm/index.js",
       "src/components/charts-inner.tsx"
