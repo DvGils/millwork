@@ -121,7 +121,7 @@ export const Input: Renderer = ({ props, emit }) => {
   const cls = props.cls as string;
   const { box, rest } = placed(counted ? cls : "");
   const own = counted ? rest : cls;
-  const clearable = Boolean(props.clearable) && current !== "" && !props.disabled && !props.readonly;
+  const clearable = Boolean(props.clearable) && current !== "" && !props.disabled && !props.read_only;
   const fieldRef = useRef<HTMLInputElement>(null);
   const clear = () => {
     setDraft("");
@@ -141,7 +141,7 @@ export const Input: Renderer = ({ props, emit }) => {
       maxLength={max}
       spellCheck={typeof props.spellcheck === "boolean" ? props.spellcheck : undefined}
       disabled={Boolean(props.disabled)}
-      readOnly={Boolean(props.readonly)}
+      readOnly={Boolean(props.read_only)}
       // The keyboard is in it whenever it is put on the page: at the first
       // drawing, after a reload, in a dialog as it opens.
       autoFocus={Boolean(props.autofocus)}

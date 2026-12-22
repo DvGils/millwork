@@ -93,9 +93,9 @@ def test_the_reference_covers_every_component_and_the_tables(capsys) -> None:
         "- `on_feedback`: handler `(session, message, value, comment)`, arguments the message,"
         " 'up', 'down' or None when withdrawn, and the comment" in text
     )
-    assert "- `on_action`: handler `(session, payload)`, payload [action_id, row_key]" in text
-    assert "`ui.Form(model=None, *children, **props)`" in text
-    assert "`ui.BarChart(rows=(), *children, **props)`" in text
+    assert "- `on_action`: handler `(session, payload)`, payload a RowAction: the" in text
+    assert "`ui.Form(model=None, **props)`" in text
+    assert "`ui.BarChart(rows=(), **props)`" in text
     for section in ("## Tasks", "## Forms", "## Testing"):
         assert f"\n{section}\n" in text
     assert "- `p.step(label)`: ``with p.step(" in text and "- `task.ok`: Finished" in text
@@ -105,19 +105,37 @@ def test_the_reference_covers_every_component_and_the_tables(capsys) -> None:
     assert "also takes plain strings" in text
     assert "- `page.stream`: Every chunk the chats on the page streamed" in text
     assert "\n## Signing in\n" in text and "- `auth.Auth(providers, *, on_login=None" in text
-    assert "### ui.SignIn" in text and "`ui.SignIn(provider, *children, **props)`" in text
+    assert "### ui.SignIn" in text and "`ui.SignIn(provider, **props)`" in text
     assert "``(row, value) -> tone`` for a cell's" in text
-    assert "- `cols: int | dict['sm' | 'md' | 'lg' | 'xl', int]` = `2`" in text
+    assert "- `columns: int | dict['sm' | 'md' | 'lg' | 'xl', int]` = `2`" in text
     assert "- `label: str` (required)" in text  # Stat
-    assert "`ui.Button(label='', *children, **props)`" in text
-    assert "### ui.Header\n" in text
-    assert "`ui.AreaChart(rows=(), *children, **props)`" in text
+    assert "`ui.Button(label='', **props)`" in text
+    assert "### ui.Header\n" in text and "`ui.Header(*children, **props)`" in text
+    assert "`ui.Input(**props)`" in text and "`ui.Checkbox(label=None, **props)`" in text
+    assert "`ui.AreaChart(rows=(), **props)`" in text
     assert "- `rows: Sequence[Any]` = `()`" in text
     assert "one owner" not in text  # an inherited docstring is not the component's
     assert "`s.task(" in text and "`mw.App(name, *, state=None" in text
     assert "`multiselect`" in text and "`currency`" in text and "file-text" in text
     assert main(["reference"]) == 0
     assert capsys.readouterr().out.startswith("# millwork ")
+
+
+def test_the_reference_names_everything_an_app_can_import() -> None:
+    import millwork as mw
+    from millwork import auth, testing
+
+    text = reference()
+    for name in set(mw.__all__) - {"__version__"}:
+        assert f"mw.{name}" in text or f"import {name}" in text or f"ui.{name}" in text, name
+    for name in ui.__all__:
+        assert f"ui.{name}" in text, name
+    for name in auth.__all__:
+        assert f"auth.{name}" in text or f"mw.{name}" in text, name
+    for name in set(testing.__all__) - {"Found", "Notice", "Page"}:
+        assert name in text, name
+    # An old name works and is not written any more.
+    assert "session=" not in text and "cols=" not in text and "readonly" not in text
 
 
 async def test_the_manual_serves_the_reference(tmp_path) -> None:

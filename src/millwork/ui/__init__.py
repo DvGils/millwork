@@ -14,16 +14,26 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from millwork.colors import as_color, as_colors
+from millwork.deprecation import Renamed
 from millwork.files import FileRef
 from millwork.forms import FormIssues, Issue
 from millwork.icons import check_icon
 from millwork.nodes import Component, Lazy, Showing, Text, Tone, lazy
-from millwork.ui.charts import AreaChart, BarChart, LineChart, PieChart
+from millwork.ui.charts import AreaChart, BarChart, ChartClick, LineChart, PieChart, SliceClick
 from millwork.ui.chat import Accept, Action, Chat, Command
-from millwork.ui.files import Download, FileCard, FileUpload, Image, Pdf
+from millwork.ui.files import Download, FileCard, FileUpload, Image, Pdf, RejectedFile
 from millwork.ui.form import Form
 from millwork.ui.sortable import Move, Sortable
-from millwork.ui.table import CellEdit, Column, MenuItem, RowMove, Table
+from millwork.ui.table import (
+    CellEdit,
+    Column,
+    ColumnSort,
+    MenuItem,
+    RowAction,
+    RowMove,
+    Table,
+    TableFilter,
+)
 
 Variant = Literal["primary", "secondary", "outline", "ghost", "link", "destructive"]
 Size = Literal["sm", "md", "lg"]
@@ -139,12 +149,13 @@ class Logo(Component):
     theme has none. For a page outside the app bar: a login-like page, an error page."""
 
     type: ClassVar[str] = "Logo"
+    takes_children: ClassVar[bool] = False
 
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -231,21 +242,24 @@ class Row(Component):
 
 
 class Grid(Component):
-    """Children in columns. ``cols`` is a count from 1 to 12, or counts by
+    """Children in columns. ``columns`` is a count from 1 to 12, or counts by
     width: ``sm`` is the count on the narrowest screens, and ``md``, ``lg`` and
     ``xl`` take over from 768, 1024 and 1280 pixels up."""
 
     type: ClassVar[str] = "Grid"
-    cols: int | dict[Literal["sm", "md", "lg", "xl"], int] = 2
+    old_names: ClassVar[dict[str, Renamed]] = {
+        "cols": Renamed("columns", since="1.0", removed="1.2")
+    }
+    columns: int | dict[Literal["sm", "md", "lg", "xl"], int] = 2
     gap: int = 4
 
-    @field_validator("cols")
+    @field_validator("columns")
     @classmethod
-    def _counts(cls, cols: int | dict[str, int]) -> int | dict[str, int]:
-        for count in cols.values() if isinstance(cols, dict) else [cols]:
+    def _counts(cls, columns: int | dict[str, int]) -> int | dict[str, int]:
+        for count in columns.values() if isinstance(columns, dict) else [columns]:
             if not 1 <= count <= 12:
                 raise ValueError(f"a grid has 1 to 12 columns, not {count}")
-        return cols
+        return columns
 
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 
@@ -255,8 +269,9 @@ class Grid(Component):
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
-            cols: int | dict[Literal["sm", "md", "lg", "xl"], int] = 2,
+            columns: int | dict[Literal["sm", "md", "lg", "xl"], int] = 2,
             gap: int = 4,
+            cols: int | dict[Literal["sm", "md", "lg", "xl"], int] = ...,  # the old name of columns
         ) -> None: ...
 
 
@@ -304,9 +319,12 @@ class Split(Component):
     """Resizable panes. Sizes are percentages; the user's drag is client-owned."""
 
     type: ClassVar[str] = "Split"
+    old_names: ClassVar[dict[str, Renamed]] = {
+        "direction": Renamed("orientation", since="1.0", removed="1.2")
+    }
     sizes: list[int] | None = None
     min_sizes: list[int] | None = None
-    direction: Literal["horizontal", "vertical"] = "horizontal"
+    orientation: Literal["horizontal", "vertical"] = "horizontal"
     # True: every pane collapses when dragged under its minimum; a list says which.
     collapsible: bool | list[bool] = False
 
@@ -320,8 +338,9 @@ class Split(Component):
             cls: str | None = None,
             sizes: list[int] | None = None,
             min_sizes: list[int] | None = None,
-            direction: Literal["horizontal", "vertical"] = "horizontal",
+            orientation: Literal["horizontal", "vertical"] = "horizontal",
             collapsible: bool | list[bool] = False,
+            direction: Literal["horizontal", "vertical"] = ...,  # the old name of orientation
         ) -> None: ...
 
 
@@ -763,6 +782,7 @@ class ScrollArea(Component):
 
 class Separator(Component):
     type: ClassVar[str] = "Separator"
+    takes_children: ClassVar[bool] = False
     orientation: Literal["horizontal", "vertical"] = "horizontal"
     label: str | None = None
 
@@ -770,17 +790,24 @@ class Separator(Component):
 
         def __init__(
             self,
-            *children: Any,
+            label: str | None = None,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
             orientation: Literal["horizontal", "vertical"] = "horizontal",
-            label: str | None = None,
         ) -> None: ...
+    else:
+
+        def __init__(self, label: str | None = None, **props: Any) -> None:
+            if label is not None:
+                props["label"] = label
+            super().__init__(**props)
 
 
 class Empty(Component):
     type: ClassVar[str] = "Empty"
+    takes_children: ClassVar[bool] = False
     title: str
     description: str | None = None
     icon: str | None = None
@@ -790,7 +817,7 @@ class Empty(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -806,6 +833,7 @@ class Empty(Component):
 
 class Markdown(Component):
     type: ClassVar[str] = "Markdown"
+    takes_children: ClassVar[bool] = False
     content: str = ""
     tight: bool = False
     images: Literal["all", "own", "none"] = "all"
@@ -820,7 +848,7 @@ class Markdown(Component):
         def __init__(
             self,
             content: str = "",
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -835,6 +863,7 @@ class Markdown(Component):
 
 class Code(Component):
     type: ClassVar[str] = "Code"
+    takes_children: ClassVar[bool] = False
     content: str = ""
     language: str | None = None
     title: str | None = None
@@ -847,7 +876,7 @@ class Code(Component):
         def __init__(
             self,
             content: str = "",
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -865,6 +894,7 @@ class Code(Component):
 
 class Badge(Component):
     type: ClassVar[str] = "Badge"
+    takes_children: ClassVar[bool] = False
     label: str = ""
     tone: Tone = "default"
     icon: str | None = None
@@ -874,7 +904,7 @@ class Badge(Component):
         def __init__(
             self,
             label: str = "",
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -893,6 +923,7 @@ class Icon(Component):
     cannot see it. Without one it is decoration."""
 
     type: ClassVar[str] = "Icon"
+    takes_children: ClassVar[bool] = False
     name: str
     size: Size = "md"
     tone: Tone = "default"
@@ -911,7 +942,7 @@ class Icon(Component):
         def __init__(
             self,
             name: str,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -927,13 +958,14 @@ class Icon(Component):
 
 class Kbd(Component):
     type: ClassVar[str] = "Kbd"
+    takes_children: ClassVar[bool] = False
     keys: list[str]
 
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -963,6 +995,7 @@ def link_href(value: str) -> str:
 
 class Link(Component):
     type: ClassVar[str] = "Link"
+    takes_children: ClassVar[bool] = False
     label: str
     href: str
     target: Literal["_self", "_blank"] = "_self"
@@ -979,7 +1012,7 @@ class Link(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1000,6 +1033,7 @@ class Stat(Component):
     and coloured by whether up is ``good``; ``trend`` draws a sparkline."""
 
     type: ClassVar[str] = "Stat"
+    takes_children: ClassVar[bool] = False
     label: str
     value: str
     hint: str | None = None
@@ -1014,7 +1048,7 @@ class Stat(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1066,6 +1100,7 @@ class Alert(Component):
 
 class Button(Component):
     type: ClassVar[str] = "Button"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_click": "None",
     }
@@ -1106,7 +1141,7 @@ class Button(Component):
         def __init__(
             self,
             label: str = "",
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1149,6 +1184,7 @@ class DropdownMenu(Component):
     """A menu behind a trigger button. ``on_select`` receives the item's id."""
 
     type: ClassVar[str] = "DropdownMenu"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_select": "the chosen item's id",
     }
@@ -1168,7 +1204,7 @@ class DropdownMenu(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1209,6 +1245,7 @@ class Field(Component):
 
 class ToggleGroup(_Owned):
     type: ClassVar[str] = "ToggleGroup"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the chosen value, a list when multiple",
     }
@@ -1225,7 +1262,7 @@ class ToggleGroup(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1240,6 +1277,10 @@ class ToggleGroup(_Owned):
 
 class Input(_Owned):
     type: ClassVar[str] = "Input"
+    takes_children: ClassVar[bool] = False
+    old_names: ClassVar[dict[str, Renamed]] = {
+        "readonly": Renamed("read_only", since="1.0", removed="1.2")
+    }
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the text",
         "on_submit": "the text, on Enter",
@@ -1252,7 +1293,7 @@ class Input(_Owned):
     suffix: str | None = None
     disabled: bool = False
     autofocus: bool = False
-    readonly: bool = False
+    read_only: bool = False
     clearable: bool = False
     max_length: int | None = None
     counter: bool = False
@@ -1266,7 +1307,7 @@ class Input(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1278,7 +1319,7 @@ class Input(_Owned):
             suffix: str | None = None,
             disabled: bool = False,
             autofocus: bool = False,
-            readonly: bool = False,
+            read_only: bool = False,
             clearable: bool = False,
             max_length: int | None = None,
             counter: bool = False,
@@ -1287,11 +1328,16 @@ class Input(_Owned):
             clear_on_submit: bool = False,
             on_change: Any = None,
             on_submit: Any = None,
+            readonly: bool = ...,  # the old name of read_only
         ) -> None: ...
 
 
 class Textarea(_Owned):
     type: ClassVar[str] = "Textarea"
+    takes_children: ClassVar[bool] = False
+    old_names: ClassVar[dict[str, Renamed]] = {
+        "readonly": Renamed("read_only", since="1.0", removed="1.2")
+    }
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the text",
         "on_submit": "the text, on Ctrl+Enter",
@@ -1306,7 +1352,7 @@ class Textarea(_Owned):
     spellcheck: bool | None = None
     disabled: bool = False
     autofocus: bool = False
-    readonly: bool = False
+    read_only: bool = False
     debounce_ms: int = 250
     clear_on_submit: bool = False
     on_change: Any = None
@@ -1316,7 +1362,7 @@ class Textarea(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1330,16 +1376,18 @@ class Textarea(_Owned):
             spellcheck: bool | None = None,
             disabled: bool = False,
             autofocus: bool = False,
-            readonly: bool = False,
+            read_only: bool = False,
             debounce_ms: int = 250,
             clear_on_submit: bool = False,
             on_change: Any = None,
             on_submit: Any = None,
+            readonly: bool = ...,  # the old name of read_only
         ) -> None: ...
 
 
 class NumberInput(_Owned):
     type: ClassVar[str] = "NumberInput"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the number, or None when cleared",
     }
@@ -1358,7 +1406,7 @@ class NumberInput(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1382,6 +1430,7 @@ class Combobox(_Owned):
     something that is no option."""
 
     type: ClassVar[str] = "Combobox"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the chosen value, or None",
         "on_search": "the text typed; the handler returns the options to show",
@@ -1403,7 +1452,7 @@ class Combobox(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1423,6 +1472,7 @@ class MultiSelect(_Owned):
     """Several choices from a list, shown as chips; typing filters the list."""
 
     type: ClassVar[str] = "MultiSelect"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the chosen values, in order",
     }
@@ -1444,7 +1494,7 @@ class MultiSelect(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1475,6 +1525,7 @@ class DatePicker(_Owned):
     objects are accepted and converted). ``min`` and ``max`` bound what can be picked."""
 
     type: ClassVar[str] = "DatePicker"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the ISO date, or [start, end] for a range, or None",
     }
@@ -1496,7 +1547,7 @@ class DatePicker(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1524,6 +1575,7 @@ class ColorPicker(_Owned):
     when it is let go."""
 
     type: ClassVar[str] = "ColorPicker"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the color as '#rrggbb', or None",
     }
@@ -1548,7 +1600,7 @@ class ColorPicker(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1566,6 +1618,7 @@ class ColorPicker(_Owned):
 
 class Select(_Owned):
     type: ClassVar[str] = "Select"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the chosen value, or None",
     }
@@ -1583,7 +1636,7 @@ class Select(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1599,6 +1652,7 @@ class Select(_Owned):
 
 class Checkbox(_Owned):
     type: ClassVar[str] = "Checkbox"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "True when checked",
     }
@@ -1613,21 +1667,28 @@ class Checkbox(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            label: str | None = None,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
-            label: str | None = None,
             description: str | None = None,
             checked: bool | None = None,
             default_checked: bool | None = None,
             disabled: bool = False,
             on_change: Any = None,
         ) -> None: ...
+    else:
+
+        def __init__(self, label: str | None = None, **props: Any) -> None:
+            if label is not None:
+                props["label"] = label
+            super().__init__(**props)
 
 
 class CheckboxGroup(_Owned):
     type: ClassVar[str] = "CheckboxGroup"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the checked values",
     }
@@ -1644,7 +1705,7 @@ class CheckboxGroup(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1659,6 +1720,7 @@ class CheckboxGroup(_Owned):
 
 class RadioGroup(_Owned):
     type: ClassVar[str] = "RadioGroup"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the chosen value",
     }
@@ -1676,7 +1738,7 @@ class RadioGroup(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1692,6 +1754,7 @@ class RadioGroup(_Owned):
 
 class Switch(_Owned):
     type: ClassVar[str] = "Switch"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "True when on",
     }
@@ -1706,21 +1769,28 @@ class Switch(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            label: str | None = None,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
-            label: str | None = None,
             description: str | None = None,
             checked: bool | None = None,
             default_checked: bool | None = None,
             disabled: bool = False,
             on_change: Any = None,
         ) -> None: ...
+    else:
+
+        def __init__(self, label: str | None = None, **props: Any) -> None:
+            if label is not None:
+                props["label"] = label
+            super().__init__(**props)
 
 
 class Slider(_Owned):
     type: ClassVar[str] = "Slider"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_change": "the number",
     }
@@ -1746,7 +1816,7 @@ class Slider(_Owned):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1857,6 +1927,7 @@ class Progress(Component):
     shows none."""
 
     type: ClassVar[str] = "Progress"
+    takes_children: ClassVar[bool] = False
     value: float | None = None
     label: str | None = None
     description: str | None = None
@@ -1869,7 +1940,7 @@ class Progress(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1886,6 +1957,7 @@ class Steps(Component):
     each a ``mw.Step``."""
 
     type: ClassVar[str] = "Steps"
+    takes_children: ClassVar[bool] = False
     items: list[Any] | None = None
     task: Any = None
     compact: bool = False
@@ -1894,7 +1966,7 @@ class Steps(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1914,6 +1986,7 @@ class SignIn(Component):
     out with, and it works on a public page of the app as well."""
 
     type: ClassVar[str] = "SignIn"
+    takes_children: ClassVar[bool] = False
     provider: str
     intent: str | None = None
     label: str | None = None
@@ -1923,7 +1996,7 @@ class SignIn(Component):
         def __init__(
             self,
             provider: str,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1978,6 +2051,7 @@ class SignIn(Component):
 
 class Skeleton(Component):
     type: ClassVar[str] = "Skeleton"
+    takes_children: ClassVar[bool] = False
     rows: int = 3
     shape: Literal["text", "card", "table"] = "text"
 
@@ -1985,7 +2059,7 @@ class Skeleton(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -1996,6 +2070,7 @@ class Skeleton(Component):
 
 class Spinner(Component):
     type: ClassVar[str] = "Spinner"
+    takes_children: ClassVar[bool] = False
     size: Size = "md"
     label: str | None = None
 
@@ -2003,13 +2078,19 @@ class Spinner(Component):
 
         def __init__(
             self,
-            *children: Any,
+            label: str | None = None,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
             size: Size = "md",
-            label: str | None = None,
         ) -> None: ...
+    else:
+
+        def __init__(self, label: str | None = None, **props: Any) -> None:
+            if label is not None:
+                props["label"] = label
+            super().__init__(**props)
 
 
 __all__ = [
@@ -2026,7 +2107,9 @@ __all__ = [
     "Button",
     "Card",
     "CellEdit",
+    "ChartClick",
     "Column",
+    "ColumnSort",
     "Chat",
     "Checkbox",
     "Code",
@@ -2065,6 +2148,8 @@ __all__ = [
     "Progress",
     "RadioGroup",
     "Row",
+    "RejectedFile",
+    "RowAction",
     "RowMove",
     "ScrollArea",
     "Select",
@@ -2080,6 +2165,7 @@ __all__ = [
     "SidebarGroup",
     "SignIn",
     "Skeleton",
+    "SliceClick",
     "Slider",
     "Sortable",
     "Spinner",
@@ -2090,6 +2176,7 @@ __all__ = [
     "Switch",
     "Tab",
     "Table",
+    "TableFilter",
     "Tabs",
     "Text",
     "Logo",
@@ -2097,6 +2184,5 @@ __all__ = [
     "ToggleGroup",
     "Tone",
     "Tooltip",
-    "as_options",
     "lazy",
 ]

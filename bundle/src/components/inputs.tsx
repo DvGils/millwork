@@ -333,7 +333,7 @@ export const Textarea: Renderer = ({ props, emit }) => {
       spellCheck={typeof props.spellcheck === "boolean" ? props.spellcheck : undefined}
       placeholder={props.placeholder ? String(props.placeholder) : undefined}
       disabled={Boolean(props.disabled)}
-      readOnly={Boolean(props.readonly)}
+      readOnly={Boolean(props.read_only)}
       autoFocus={Boolean(props.autofocus)}
       aria-describedby={counted ? countId : undefined}
       // In the box the field takes the height there is, for a box that was

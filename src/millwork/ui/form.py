@@ -5,17 +5,23 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Type  # noqa: UP035
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, PrivateAttr, field_validator
 
 from millwork.colors import as_colors
 from millwork.forms import (
+    FIELD_KEYS,
+    LABEL_KEYS,
     START,
     Issue,
+    Stray,
+    about_stray,
     choice,
     field_spec,
     mark_defaults,
     marked,
+    names_in,
     started,
+    strays,
     with_choices,
 )
 from millwork.nodes import Component, wire_value
@@ -23,6 +29,7 @@ from millwork.nodes import Component, wire_value
 
 class Form(Component):
     type: ClassVar[str] = "Form"
+    takes_children: ClassVar[bool] = False
     needs_session: ClassVar[bool] = True
     payloads: ClassVar[dict[str, str]] = {
         "on_submit": "the validated model instance",
@@ -76,7 +83,7 @@ class Form(Component):
         def __init__(
             self,
             model: Type[BaseModel] | None = None,  # noqa: UP006
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -101,8 +108,22 @@ class Form(Component):
                 props["model"] = model
             super().__init__(**props)
 
+    # What the form was told of its fields that changes nothing, and the names
+    # its fields have, for the session to warn about.
+    _strays: list[Stray] = PrivateAttr(default_factory=list)
+    _names: frozenset[str] = PrivateAttr(default_factory=frozenset)
+
     def wire_extra(self) -> dict[str, Any]:
         spec = field_spec(self.model)
+        if self.labels or self.overrides or self.fields:
+            # A field that ``fields`` leaves out or the model hides may be named.
+            self._names = names = frozenset(names_in(spec["fields"])) | _hidden(self.model)
+            own = {f["name"] for f in spec["fields"]} | _hidden(self.model)
+            self._strays = [
+                *(Stray("fields=", name) for name in self.fields or () if name not in own),
+                *strays(self.labels or {}, "labels=", LABEL_KEYS, names),
+                *strays(self.overrides or {}, "overrides=", FIELD_KEYS, names),
+            ]
         if self.fields is not None:
             order = {name: i for i, name in enumerate(self.fields)}
             spec["fields"] = sorted(
@@ -129,8 +150,28 @@ class Form(Component):
         return {"schema": spec, "initial": initial, "form_id": self.key}
 
 
+def _about(form: Form, stray: Stray) -> str | None:
+    """What to say of something a form was told that changes nothing."""
+    if stray.given_as == "fields=":
+        # It picks the fields of the model itself, by name.
+        own = [n[1:] for n in form._names if n.startswith("/") and "/" not in n[1:]]
+        return about_stray(stray, own, form.fields or ())
+    table = form.labels if stray.given_as == "labels=" else form.overrides
+    return about_stray(stray, form._names, table or ())
+
+
+def _hidden(model: type[BaseModel]) -> set[str]:
+    """The fields a model keeps out of its forms, by name and pointer."""
+    names = {
+        field.alias or name
+        for name, field in model.model_fields.items()
+        if isinstance(field.json_schema_extra, dict) and field.json_schema_extra.get("hidden")
+    }
+    return names | {f"/{name}" for name in names}
+
+
 def _apply_labels(fields: list[dict[str, Any]], labels: Mapping[str, Mapping[str, Any]]) -> None:
-    _apply(fields, labels, keys=("label", "help", "placeholder", "tooltip"))
+    _apply(fields, labels, keys=LABEL_KEYS)
 
 
 def _apply_overrides(

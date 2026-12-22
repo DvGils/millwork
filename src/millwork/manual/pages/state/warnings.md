@@ -1,7 +1,7 @@
 ---
 title: Framework warnings
 order: 4
-description: Seven mistakes millwork can see, and how it tells you.
+description: Nine mistakes millwork can see, and how it tells you.
 related: /running/development, /components/tasks
 ---
 
@@ -32,6 +32,14 @@ log line with the page's path, and in debug mode as a toast as well.
 - **An icon file that is not there**, a component's `icon` given as a
   path under `/public/` whose file is not in the public folder. The
   page draws nothing in its place, which is easy to miss.
+- **Something put in a component that draws no children**, such as
+  `ui.Input("Name")`. Its text goes in a prop, `ui.Input(placeholder="Name")`,
+  and the page shows nothing of what was put in it.
+- **A misspelled field in a form's `fields`, `labels` or `overrides`**, or
+  a key that no field has. It changes nothing on the page. A table of
+  labels may serve several forms, so a field in it that this form does not
+  have is only warned about when it is spelled nearly like one that the
+  table leaves out.
 - **A progress bar past its end**, a `ui.Progress` whose `value` is
   above 1. The value is a share from 0 to 1, and a percentage such as 50
   is drawn as a full bar.

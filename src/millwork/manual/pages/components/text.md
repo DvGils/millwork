@@ -197,7 +197,7 @@ ui.Grid(
     ui.Stat(label="Tokens", value="12,480", hint="this session", icon="hash"),
     ui.Stat(label="Cost", value="€0.42", tone="success", icon="zap"),
     ui.Stat(label="Latency", value="1.9 s", hint="p95", tone="warning", icon="clock"),
-    cols={"sm": 1, "md": 3},
+    columns={"sm": 1, "md": 3},
 )
 ```
 

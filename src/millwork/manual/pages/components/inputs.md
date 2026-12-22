@@ -243,7 +243,7 @@ ui.Stack(
     ui.Input(placeholder="Distance", suffix="km", kind="number"),
     ui.Input(placeholder="Password", kind="password"),
     ui.Input(placeholder="A short title", max_length=20, counter=True),
-    ui.Input(value="Read only", readonly=True),
+    ui.Input(value="Read only", read_only=True),
     ui.Input(value="Disabled", disabled=True),
     gap=3,
 )
@@ -659,7 +659,7 @@ def example(s):
             )
             for name, chores in lists.items()
         ],
-        cols={"sm": 1, "md": 3},
+        columns={"sm": 1, "md": 3},
     )
 ```
 
@@ -700,6 +700,6 @@ ui.Grid(
         label="Email",
         error="This address bounced.",
     ),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```

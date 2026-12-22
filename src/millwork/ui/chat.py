@@ -57,6 +57,7 @@ class Accept(BaseModel):
 
 class Chat(Component):
     type: ClassVar[str] = "Chat"
+    takes_children: ClassVar[bool] = False
     needs_session: ClassVar[bool] = True
     payloads: ClassVar[dict[str, str]] = {
         "on_message": "the ChatTurn: its text, files and reply()",
@@ -139,7 +140,7 @@ class Chat(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,

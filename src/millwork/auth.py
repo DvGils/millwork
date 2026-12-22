@@ -35,6 +35,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from millwork import context
 from millwork.access import Forbidden
+from millwork.deprecation import Deprecation
 from millwork.icons import check_icon
 from millwork.nodes import Component, Tree, build
 from millwork.proxy import network_of
@@ -559,6 +560,7 @@ def _scrypt(password: str, salt: bytes) -> bytes:
 
 
 def hash_password(password: str) -> str:
+    """What to store for a password, for ``check_password`` to check."""
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(
         password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024
@@ -634,6 +636,10 @@ class _Answer:
     at: float
 
 
+_WEEK = dt.timedelta(days=7)
+_SESSION = Deprecation("Auth(session=)", since="1.0", removed="1.2", instead="expires_after=")
+
+
 class Auth:
     def __init__(
         self,
@@ -643,11 +649,20 @@ class Auth:
         on_logout: OnLogout | None = None,
         recheck: Recheck | None = None,
         recheck_every: dt.timedelta = dt.timedelta(minutes=5),
-        session: dt.timedelta = dt.timedelta(days=7),
+        expires_after: dt.timedelta = _WEEK,
         log_identity: Literal["plain", "hashed"] = "plain",
         intents: dict[str, str] | None = None,
         login: Component | None = None,
+        session: dt.timedelta | Deprecation = _SESSION,
     ) -> None:
+        if not isinstance(session, Deprecation):
+            if expires_after is not _WEEK:
+                raise TypeError(
+                    "Auth got session= and expires_after=, which are one keyword:"
+                    " session= is its old name"
+                )
+            _SESSION.warn()
+            expires_after = session
         self.providers = {p.id: p for p in providers}
         self._tries = Tries()
         self.on_login = on_login
@@ -676,7 +691,8 @@ class Auth:
         # How many times running a hook changed its answer about a person.
         self._changes: dict[str, int] = {}
         self._warned_restless = False
-        self.session = session
+        # How long a sign-in lasts from when it was made.
+        self.expires_after = expires_after
         self.log_identity = log_identity
         self.intents = intents or {}
         # The login page under its heading, laid out by the app: any components
@@ -729,7 +745,7 @@ class Auth:
         payload = {
             **user.model_dump(mode="json"),
             "iat": int(now.timestamp()),
-            "exp": int((now + (lasting or self.session)).timestamp()),
+            "exp": int((now + (lasting or self.expires_after)).timestamp()),
             "jti": secrets.token_urlsafe(8),
         }
         return sign(self.secret, f"auth:{self.app}", payload)
@@ -761,7 +777,7 @@ class Auth:
             httponly=True,
             secure=request.url.scheme == "https",
             samesite="lax",
-            max_age=int(self.session.total_seconds()),
+            max_age=int(self.expires_after.total_seconds()),
             path=_cookie_path(request),
         )
 

@@ -4,6 +4,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from millwork import ui
 from millwork.nodes import Component, Text, apply, build, diff
 from millwork.protocol import AddOp, RemoveOp, SetOp, SpliceOp
 
@@ -13,6 +14,35 @@ class Box(Component):
     label: str | None = None
     on_click: Any = None
     footer: Component | None = None
+
+
+def test_what_is_put_in_a_component_that_draws_no_children_is_noted() -> None:
+    class Chip(ui.Badge):
+        type: ClassVar[str] = "Chip"
+
+    tree = build(
+        ui.Stack(
+            ui.Input("Name", key="a"),
+            ui.Input(None, [], key="b"),
+            ui.Input(ui.Icon("star"), key="c"),
+            # One an app draws itself may show what it holds.
+            Chip("x", children=[ui.Text("y")], key="d"),
+            ui.Badge("x", children=["y"], key="e"),
+        )
+    )
+    assert tree.undrawn == {
+        "root/a": ("ui.Input", "'Name'"),
+        "root/c": ("ui.Input", "ui.Icon(...)"),
+        "root/e": ("ui.Badge", "'y'"),
+    }
+
+
+def test_a_label_comes_first_where_it_is_the_whole_of_a_component() -> None:
+    for kind in (ui.Checkbox, ui.Switch, ui.Spinner, ui.Separator):
+        assert kind("Agree") == kind(label="Agree")
+        assert kind().label is None and "label" not in kind().model_fields_set
+        with pytest.raises(TypeError):
+            kind("Agree", "and more")
 
 
 def test_build_assigns_positional_and_keyed_ids() -> None:
@@ -365,9 +395,9 @@ def test_a_grid_takes_the_widths_it_knows_and_counts_it_can_draw() -> None:
 
     from millwork import ui
 
-    props = build(ui.Grid(cols={"sm": 1, "md": 2, "xl": 7})).nodes["root"].props
-    assert props["cols"] == {"sm": 1, "md": 2, "xl": 7}
-    assert build(ui.Grid(cols=12)).nodes["root"].props["cols"] == 12
+    props = build(ui.Grid(columns={"sm": 1, "md": 2, "xl": 7})).nodes["root"].props
+    assert props["columns"] == {"sm": 1, "md": 2, "xl": 7}
+    assert build(ui.Grid(columns=12)).nodes["root"].props["columns"] == 12
     # What makes a frame of a page is there only where it is asked for.
     assert build(ui.Stack()).nodes["root"].props["fill"] is False
     assert build(ui.Stack(fill=True)).nodes["root"].props["fill"] is True
@@ -377,7 +407,7 @@ def test_a_grid_takes_the_widths_it_knows_and_counts_it_can_draw() -> None:
     assert area["fill"] is True and area["stick_to_end"] is True
     for bad in ({"xxl": 2}, {"md": 0}, 13):
         with pytest.raises(ValidationError):
-            ui.Grid(cols=bad)  # type: ignore[arg-type]
+            ui.Grid(columns=bad)  # type: ignore[arg-type]
     assert build(ui.Sheet(size="lg")).nodes["root"].props["size"] == "lg"
     link = build(ui.Link(label="General", href="/c/general", badge="3")).nodes["root"].props
     assert link["badge"] == "3"

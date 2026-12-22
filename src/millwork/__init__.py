@@ -11,9 +11,9 @@ except PackageNotFoundError:  # a checkout that is not installed
 from millwork import auth, context, theme
 from millwork.app import App, PageDef
 from millwork.auth import Forbidden, NotFound, User
-from millwork.chat import ChatTurn, Reply, UIMessage
+from millwork.chat import ChatTurn, Reply, Thread, UIMessage
 from millwork.deprecation import MillworkDeprecationWarning
-from millwork.files import FileRef, Files
+from millwork.files import FileRef, Files, Reject
 from millwork.icons import ICONS
 from millwork.nodes import Component
 from millwork.session import Session
@@ -38,11 +38,13 @@ __all__ = [
     "MillworkDeprecationWarning",
     "NotFound",
     "PageDef",
+    "Reject",
     "Reply",
     "Session",
     "Signal",
     "Step",
     "Task",
+    "Thread",
     "UIMessage",
     "User",
     "Visitor",

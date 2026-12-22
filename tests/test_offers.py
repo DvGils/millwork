@@ -168,31 +168,31 @@ HEARD = [
     ("accordion", "change", ["nope", "two"], ["two"]),
     # The table's own key comes back, however the tab wrote the number.
     ("table", "row_click", 2.0, 2),
-    ("table", "sort", [["nope", "asc"], ["id", "asc"]], [["id", "asc"]]),
+    ("table", "sort", [["nope", "asc"], ["id", "asc"]], [("id", "asc")]),
     # The order the page starts from can be by a column that is not sorted by hand.
-    ("table", "sort", [["n", "desc"], ["id", "asc"]], [["n", "desc"], ["id", "asc"]]),
+    ("table", "sort", [["n", "desc"], ["id", "asc"]], [("n", "desc"), ("id", "asc")]),
     (
         "table",
         "filter",
         {"columns": {"nope": "x", "n": "a"}, "search": ""},
-        {"columns": {"n": "a"}, "search": ""},
+        ui.TableFilter(columns={"n": "a"}),
     ),
     ("day-timed", "change", "2026-01-01", "2026-01-01"),
     ("color", "change", "#3b82f6", "#3b82f6"),
     ("color-or-none", "change", None, None),
     ("table", "select", [], []),
     ("table", "row_click", 2, 2),
-    ("table", "action", ["open", 1], ["open", 1]),
-    ("table", "sort", [["id", "desc"]], [["id", "desc"]]),
+    ("table", "action", ["open", 1], ("open", 1)),
+    ("table", "sort", [["id", "desc"]], [("id", "desc")]),
     ("table", "sort", [], []),
     (
         "table",
         "filter",
         {"columns": {"n": "a", "id": [1, None]}, "search": "x"},
-        {"columns": {"n": "a", "id": [1, None]}, "search": "x"},
+        ui.TableFilter(columns={"n": "a", "id": [1, None]}, search="x"),
     ),
     ("table-one", "select", [1], [1]),
-    ("chart", "click", {"x": "a", "series": None}, {"x": "a", "series": None}),
+    ("chart", "click", {"x": "a", "series": None}, ui.ChartClick(x="a")),
     # A component of the app's own is its handler's to read, whatever it
     # is called.
     ("own", "click", {"any": ["thing"]}, {"any": ["thing"]}),

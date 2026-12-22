@@ -587,11 +587,11 @@ async def test_a_public_page_can_hold_a_sign_in(tmp_path: Path) -> None:
 
 def sign_in_for(app: mw.App, client: TestClient, user: auth.User, lifetime: float) -> None:
     """Put a sign-in for ``user`` that lasts ``lifetime`` seconds in the client's jar."""
-    usual, app.auth.session = app.auth.session, dt.timedelta(seconds=lifetime)
+    usual, app.auth.expires_after = app.auth.expires_after, dt.timedelta(seconds=lifetime)
     try:
         client.cookies.set("mw_auth", app.auth.issue(user), domain="testserver.local")
     finally:
-        app.auth.session = usual
+        app.auth.expires_after = usual
 
 
 def opened(ws: Any, path: str = "/") -> str:

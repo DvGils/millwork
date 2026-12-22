@@ -18,7 +18,10 @@ def test_the_stub_keeps_the_positional_parameter_and_what_a_validator_accepts() 
     classes = typed_inits.collect()
     form = typed_inits.signature(classes["Form"], classes)
     model = "            model: Type[BaseModel] | None = None,  # noqa: UP006"
-    assert form.index(model) < form.index("            *children: Any,")
+    # What draws no children takes none, so a checker refuses them.
+    assert form.index(model) < form.index("            *,")
+    card = typed_inits.signature(classes["Card"], classes)
+    assert "            *children: Any," in card and "            *children: Any," not in form
     bar = typed_inits.signature(classes["BarChart"], classes)
     assert "            rows: Sequence[Any] = (),\n" in "\n".join(bar) + "\n"
     select = "\n".join(typed_inits.signature(classes["Select"], classes))

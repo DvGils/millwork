@@ -570,7 +570,7 @@ def make_app(theme: Any = None) -> mw.App:
                 )
                 for slug in slugs
             ),
-            cols={"sm": 1, "md": 2},
+            columns={"sm": 1, "md": 2},
             gap=4,
         )
 

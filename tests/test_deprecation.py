@@ -15,8 +15,8 @@ from typing import Any, ClassVar
 import pytest
 
 import millwork as mw
-from millwork import deprecation
-from millwork.deprecation import Deprecation, Renamed
+from millwork import deprecation, ui
+from millwork.deprecation import Deprecation, MillworkDeprecationWarning, Renamed
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_WAY = Deprecation("old_way()", since="98.0", removed="99.0", instead="new_way()")
@@ -156,6 +156,46 @@ def test_a_subclass_written_to_the_old_name_keeps_working() -> None:
         assert PropsTag().text == "NONE"
 
 
+def test_the_names_that_changed_in_1_0_work_and_say_so() -> None:
+    import datetime as dt
+
+    from millwork import auth
+
+    for old, new in (
+        (lambda: ui.Grid(cols=3), ui.Grid(columns=3)),
+        (lambda: ui.Split(direction="vertical"), ui.Split(orientation="vertical")),
+        (lambda: ui.Input(readonly=True), ui.Input(read_only=True)),
+        (lambda: ui.Textarea(readonly=True), ui.Textarea(read_only=True)),
+    ):
+        with pytest.warns(MillworkDeprecationWarning, match="since millwork 1.0"):
+            assert old() == new
+    with pytest.warns(MillworkDeprecationWarning, match=r"Auth\(session=\).*expires_after="):
+        was = auth.Auth([auth.Dev(auth.User(id="a", name="A"))], session=dt.timedelta(hours=2))
+    assert was.expires_after == dt.timedelta(hours=2)
+    with pytest.raises(TypeError, match="which are one keyword"):
+        auth.Auth([], session=dt.timedelta(hours=2), expires_after=dt.timedelta(hours=9))
+
+
+def test_what_a_handler_is_given_still_reads_as_the_dict_it_was() -> None:
+    point = ui.ChartClick(x="May", series="sales", value=3, values={"sales": 3, "costs": 2})
+    assert (point.x, point.series, point.value, point.values["costs"]) == ("May", "sales", 3, 2)
+    with pytest.warns(MillworkDeprecationWarning, match=r"ChartClick\['x'\] is deprecated") as said:
+        assert point["x"] == "May"
+    assert said[0].filename == __file__
+    with pytest.warns(MillworkDeprecationWarning):
+        assert point.get("series") == "sales" and point.get("nope", 7) == 7
+        assert dict(point) == {**point} == point.model_dump()
+        assert "x" in point and "nope" not in point
+        assert dict(point.items()) == point.model_dump()
+    with pytest.raises(KeyError):
+        point["nope"]
+    # The two that were lists read as tuples, which is how they are meant.
+    action, key = ui.RowAction("edit", 5)
+    assert (action, key) == ("edit", 5) and ui.RowAction("edit", 5)[1] == 5
+    order = [ui.ColumnSort("name", "desc")]
+    assert ui.Table(rows=[{"id": 1, "name": "a"}], default_sort=order).default_sort == order
+
+
 def test_old_names_reach_every_subclass_and_come_from_every_base() -> None:
     with pytest.warns(mw.MillworkDeprecationWarning, match=r"Bench\(long=\)"):
         assert Bench(long=3).length == 3
@@ -268,7 +308,7 @@ LIBRARY = """
 from typing import ClassVar
 from pydantic import field_validator
 import millwork as mw
-from millwork.deprecation import Deprecation, Renamed
+from millwork.deprecation import Deprecation, MillworkDeprecationWarning, Renamed
 
 WIDE = Deprecation('size="wide"', since="98.0", removed="99.0")
 

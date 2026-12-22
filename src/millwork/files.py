@@ -538,9 +538,11 @@ class SessionFiles:
         self._unsent.clear()
 
     def get(self, file_id: str) -> FileRef | None:
+        """The file with this id, or ``None``."""
         return self._refs.get(file_id)
 
     def all(self) -> list[FileRef]:
+        """Every file the session holds."""
         return list(self._refs.values())
 
     def passing(self, file_id: str) -> None:

@@ -1,12 +1,33 @@
 # Changelog
 
-Notable changes to millwork. Before 1.0 the API may move between minor
-versions; a release says so here when it does.
+Notable changes to millwork. From 1.0 on, a change that breaks an app comes
+in a minor release, under "Breaking changes", and the old spelling works and
+warns for at least one minor release first. Before 1.0 the API moved between
+minor versions, and a release says so here when it did.
 
 ## 1.0.0
 
 ### Breaking changes
 
+- **Four keywords have new names.** The old ones work until 1.2 and warn.
+  `ui.Input` and `ui.Textarea` take `read_only=` for `readonly=`, as
+  `ui.Form` does. `ui.Grid` takes `columns=` for `cols=`, `ui.Split` takes
+  `orientation=` for `direction=`, and `auth.Auth` takes `expires_after=`
+  for `session=`. A test that reads the prop of a component reads it by
+  the new name.
+- **Handlers that got a dict get an object.** `on_click` of a chart gets a
+  `ui.ChartClick`, or a `ui.SliceClick` from a pie, `on_filter` of a table
+  a `ui.TableFilter`, and `on_reject` of a file upload a
+  `ui.RejectedFile`. `point.x` is the way to read one, and `point["x"]`
+  works until 1.2 and warns, as do `in`, `get`, `items` and `dict(point)`.
+  It is no dict to `isinstance`, `match`, `json.dumps` or `==`, for which
+  `model_dump()` gives one. In a test, `page.event` with a payload of
+  another shape raises.
+- **`on_action` of a table gets a `ui.RowAction`, and `on_sort` a list of
+  `ui.ColumnSort`.** They were lists. They have names now, `action.key` and
+  `sort.column`, and are still taken apart as before, as in
+  `action, key = payload`. They are tuples, and equal to a tuple and not
+  to a list.
 - **A yes-or-no question has the role `alertdialog`.** That is the window
   of `s.confirm` and of `confirm=` on a button, a menu item or a row
   action, and a screen reader reads out its text as it opens. A browser
@@ -20,8 +41,29 @@ versions; a release says so here when it does.
 
 ### Features
 
+- `ui.Checkbox`, `ui.Switch`, `ui.Spinner` and `ui.Separator` take their
+  label first, as in `ui.Checkbox("Agree")`. They showed nothing of it. A
+  label given twice, first and as `label=`, is an error, and so is a
+  component in its place.
+- Something put in a component that draws no children, such as
+  `ui.Input("Name")`, is a warning. It was left out without a word. A type
+  checker refuses it as well.
+- A field that is misspelled in a form's `labels`, `overrides` or
+  `fields`, or a key in the first two that no field has, is a warning, with
+  the name that was likely meant. It changed nothing on the page and said
+  nothing.
+- `mw.Reject` and `mw.Thread` can be imported from the package itself.
 - Packages updated: lucide-react 1.86, recharts 3.11.3 and Vite 8.4.1 in
   the bundle.
+
+### The manual
+
+- A new page, What stays the same, says what an app can build on from one
+  release to the next, how a change to it is announced, and what may change
+  at any time.
+- `millwork reference` lists what handlers get, the calls of a chat's turn,
+  reply and thread, the session's `id`, `app` and files, and the rest of
+  what the package exports. What it lists is what stays the same.
 
 ## 0.8.5
 

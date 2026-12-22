@@ -816,7 +816,7 @@ class Acts(BaseModel):
     box: bool = False
     held: list[bool] = []
     switch: bool = False
-    refused: list[dict[str, str]] = []
+    refused: list[ui.RejectedFile] = []
     uploaded: list[str] = []
     clicks: int = 0
     hidden: bool = False
@@ -1014,15 +1014,14 @@ async def test_a_refused_upload_is_told_to_on_reject_and_to_the_test(tmp_path: P
         with pytest.raises(mw.files.Reject, match="not accepted"):
             await page.upload("told", tmp_path / "b.bin")
         assert page.state.refused == [
-            {"name": "b.bin", "reason": "this type of file is not accepted; expected .txt"}
+            ui.RejectedFile(name="b.bin", reason="this type of file is not accepted; expected .txt")
         ]
         # The size the component allows counts, as it does for a tab.
         with pytest.raises(mw.files.Reject, match="larger than 1 MB"):
             await page.upload("told", tmp_path / "big.txt")
-        assert page.state.refused[-1] == {
-            "name": "big.txt",
-            "reason": "the file is larger than 1 MB",
-        }
+        assert page.state.refused[-1] == ui.RejectedFile(
+            name="big.txt", reason="the file is larger than 1 MB"
+        )
         ref = await page.upload("told", tmp_path / "a.txt")
         assert ref.name == "a.txt" and page.state.uploaded == ["a.txt"]
         with pytest.raises(mw.files.Reject, match="not accepted"):

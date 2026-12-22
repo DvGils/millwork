@@ -635,7 +635,7 @@ class Says:
 
 
 _OFF = (("disabled", "disabled"),)
-_FIELD = (("disabled", "disabled"), ("readonly", "read only"))
+_FIELD = (("disabled", "disabled"), ("read_only", "read only"))
 _CHART = Says(more=_chart)
 
 SAYS: dict[str, Says] = {

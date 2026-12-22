@@ -10,9 +10,9 @@ the reporter once the fix is out.
 
 ## Supported versions
 
-Only the latest release receives security fixes. Before 1.0 a release may
-move the API, so a fix can arrive with other changes; the changelog says
-what moved. Upgrade with `uv add millwork` or `pip install -U millwork`.
+Only the latest release receives security fixes. A fix may take effect
+without the warning that another breaking change gets first, and the
+changelog says so. Upgrade with `uv add millwork` or `pip install -U millwork`.
 
 ## What counts
 

@@ -4,7 +4,7 @@ Pydantic gives a model an ``__init__`` of keyword fields in the type checker's
 eyes, which refuses the positional children every component takes. Each
 component class gets a signature under ``TYPE_CHECKING`` that a checker sees
 and the runtime never runs: the explicit init's positional parameters, then
-``*children``, then every field as a typed keyword argument. The annotations
+``*children`` where it draws them, then every field as a typed keyword argument. The annotations
 and defaults are copied from the field declarations as written, so the block
 reads like the class.
 
@@ -36,6 +36,7 @@ BASE = "Component"
 ACCEPTS = {
     "options": "Sequence[Option | str | tuple[str, str] | Mapping[str, Any]]",
     "Table.columns": "Sequence[Column | str | Mapping[str, Any]] | None",
+    "Table.default_sort": "Sequence[tuple[str, Literal['asc', 'desc']]]",
     "Stat.trend": "Iterable[float] | None",
     "ColorPicker.swatches": "Iterable[str]",
     "DatePicker.value": "str | dt.date | list[str | dt.date | None] | None",
@@ -58,12 +59,16 @@ class Klass:
         # Old names of keywords, each with the name that took its place.
         self.old_names: dict[str, str] = {}
         self.positional: list[str] = []
+        # Whether it takes children, or None where its base says so.
+        self.takes_children: bool | None = None
         self.explicit_init: ast.FunctionDef | None = None
         for stmt in node.body:
             if _assigns_old_names(stmt):
                 self.old_names = dict(_renames(stmt.value, node.name))
             if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 name = stmt.target.id
+                if name == "takes_children" and isinstance(stmt.value, ast.Constant):
+                    self.takes_children = bool(stmt.value.value)
                 annotation = ast.unparse(stmt.annotation)
                 if name.startswith("_") or annotation.startswith("ClassVar"):
                     continue
@@ -182,6 +187,12 @@ def positional(klass: Klass, classes: dict[str, Klass]) -> list[str]:
     return []
 
 
+def takes_children(klass: Klass, classes: dict[str, Klass]) -> bool:
+    if klass.takes_children is not None:
+        return klass.takes_children
+    return all(takes_children(classes[b], classes) for b in klass.bases if b in classes)
+
+
 def signature(klass: Klass, classes: dict[str, Klass]) -> list[str]:
     fields = all_fields(klass, classes)
     params = positional(klass, classes)
@@ -219,7 +230,10 @@ def signature(klass: Klass, classes: dict[str, Klass]) -> list[str]:
         if optional and " = " not in p:
             p += " = ..."
         lines.append(f"            {p}," + ("  # noqa: UP006" if "Type[" in p else ""))
-    lines.append("            *children: Any,")
+    # One that draws no children is checked for being given none.
+    lines.append(
+        "            *children: Any," if takes_children(klass, classes) else "            *,"
+    )
     for name, (annotation, default) in fields.items():
         if name in positional_names or name == "children":
             continue

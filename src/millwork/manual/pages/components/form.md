@@ -92,7 +92,9 @@ pointed at or has the keyboard, for a form that reads calmer without the
 line. The model can carry it too, as `json_schema_extra={"tooltip": ...}`.
 `overrides` maps a pointer to any spec key, such as a `widget`, `min`,
 `max`, `step` or `rows`. `counter` shows under a text field how much it
-holds, against its `max_length`. `fields` picks a subset in order.
+holds, against its `max_length`. `fields` picks a subset in order. A
+field that is misspelled in one of the three, or a key in the first two,
+is a [warning](/state/warnings) in the log.
 What `overrides` says of a file field, its `accept` and `max_size_mb`,
 is checked on the server as well as in the browser, and goes before the
 same keys in the model's `json_schema_extra`. A field that `fields`

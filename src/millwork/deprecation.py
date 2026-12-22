@@ -32,6 +32,7 @@ __all__ = [
     "DECLARED",
     "Deprecation",
     "MillworkDeprecationWarning",
+    "OnceADict",
     "Renamed",
     "adopt_old_names",
     "move_old_names",
@@ -189,6 +190,40 @@ class Renamed(Deprecation):
         super().__init__(f"the old name of {new}=", since=since, removed=removed)
         self.new = new
         self.instead = f"{new}="
+
+
+_AS_A_DICT = Deprecation(
+    'payload["name"]', since="1.0", removed="1.2", instead="the attribute of that name"
+)
+
+
+class OnceADict(pydantic.BaseModel):
+    """What a handler is given, for the ones that got a dict: reading it as
+    that dict still works and warns."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
+
+    def __getitem__(self, name: str) -> Any:
+        if name not in type(self).model_fields:
+            raise KeyError(name)
+        _AS_A_DICT.warn(f"{type(self).__name__}[{name!r}]")
+        return getattr(self, name)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return self[name] if name in type(self).model_fields else default
+
+    def __contains__(self, name: object) -> bool:
+        if name in type(self).model_fields:
+            _AS_A_DICT.warn(f"{name!r} in a {type(self).__name__}")
+            return True
+        return False
+
+    def items(self) -> list[tuple[str, Any]]:
+        return [(name, self[name]) for name in self.keys()]
+
+    def keys(self) -> list[str]:
+        # With this, ``dict(payload)`` and ``**payload`` give the dict it was.
+        return list(type(self).model_fields)
 
 
 Renames = dict[str, tuple[str, Renamed]]

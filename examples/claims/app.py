@@ -260,7 +260,7 @@ def mine(s: mw.Session[State]) -> ui.Component:
             ui.Stat(label="With your manager", value=total(claims, "waiting", "sent back")),
             ui.Stat(label="Approved, to be paid", value=total(claims, "approved")),
             ui.Stat(label="Paid", value=total(claims, "paid")),
-            cols={"sm": 1, "md": 3},
+            columns={"sm": 1, "md": 3},
         ),
         ui.Card(table(claims, key="claims"), title="Claims"),
         ui.Sheet(
@@ -371,7 +371,7 @@ def claim(s: mw.Session[State]) -> ui.Component:
                 ui.Card(*(happened(s, e, n) for n, e in enumerate(c.history)), title="History"),
                 gap=6,
             ),
-            cols={"sm": 1, "md": 2},
+            columns={"sm": 1, "md": 2},
         ),
         # The form is on the page of the one person who may send it. A sheet
         # that is closed is still on the page, and so is the form in it.

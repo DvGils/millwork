@@ -1844,7 +1844,7 @@ def camp() -> mw.App:
     def home(s: mw.Session[Camp]) -> ui.Component:
         st = s.state
         return ui.Page(
-            ui.Grid(*[rows(n, k) for n, k in st.lists.items()], rows("done", st.done), cols=3),
+            ui.Grid(*[rows(n, k) for n, k in st.lists.items()], rows("done", st.done), columns=3),
             ui.Button("Full", key="full", on_click=lambda s, _: setattr(s.state, "full", True)),
             ui.Button("Slow", key="slow", on_click=lambda s, _: setattr(s.state, "slow", True)),
             ui.Button("Rename", key="rename", on_click=rename),
@@ -2057,7 +2057,7 @@ async def test_lists_in_rows_a_row_dragged_by_all_of_it_and_a_long_list() -> Non
                     key="scroll",
                     height="20rem",
                 ),
-                cols=2,
+                columns=2,
             ),
             ui.Text(f"pressed {len(st.pressed)}", key="pressed"),
         )
@@ -2133,7 +2133,7 @@ async def test_a_list_that_keeps_its_order_or_takes_no_rows_and_a_finger_on_a_ro
                 ui.Sortable(
                     ui.Card(title="still", key="still"), ui.Card(title="too", key="too"), key="deaf"
                 ),
-                cols=4,
+                columns=4,
             )
         )
 
@@ -2408,7 +2408,7 @@ async def test_a_row_that_can_be_pressed_is_pressed_from_the_keyboard() -> None:
 async def test_a_chart_that_can_be_pressed_is_pressed_from_the_keyboard() -> None:
     app = mw.App("charts", public=None)
     rows = [{"m": "Jan", "v": 3}, {"m": "Feb", "v": 5}]
-    clicks: list[dict[str, Any]] = []
+    clicks: list[Any] = []
 
     def note(s: mw.Session, point: dict[str, Any]) -> None:
         clicks.append(point)
@@ -2433,10 +2433,10 @@ async def test_a_chart_that_can_be_pressed_is_pressed_from_the_keyboard() -> Non
             await page.key(" ", 32)
         # The bar of a chart with one series is the one pressed, as a pointer
         # would press it. A line is pressed at its x.
-        assert [c["x"] for c in clicks] == ["Jan", "Feb"] * 3
-        assert clicks[0] == {"x": "Jan", "series": "v", "value": 3, "values": {"v": 3}}
-        assert clicks[2] == {"x": "Jan", "series": None, "value": None, "values": {"v": 3}}
-        assert clicks[5] == {"x": "Feb", "value": 5, "share": 0.625}
+        assert [c.x for c in clicks] == ["Jan", "Feb"] * 3
+        assert clicks[0] == ui.ChartClick(x="Jan", series="v", value=3, values={"v": 3})
+        assert clicks[2] == ui.ChartClick(x="Jan", values={"v": 3})
+        assert clicks[5] == ui.SliceClick(x="Feb", value=5, share=0.625)
         # A chart the keyboard comes back to shows no tooltip. Enter shows it
         # again, as on a chart nobody can press, and the next one presses.
         await page.read(
@@ -2447,7 +2447,7 @@ async def test_a_chart_that_can_be_pressed_is_pressed_from_the_keyboard() -> Non
         await page.key("Enter", 13)
         assert clicks == []
         await page.key("Enter", 13)
-        assert [c["x"] for c in clicks] == ["Feb"]
+        assert [c.x for c in clicks] == ["Feb"]
         # The keyboard stops at a pie once.
         stops = "document.querySelectorAll(\"[data-node='root/pie'] [tabindex='0']\").length"
         assert await page.read(stops) == 1
@@ -3635,8 +3635,8 @@ async def test_files_past_the_most_a_place_takes_are_named() -> None:
     def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
         s.state.uploaded += [r.name for r in refs]
 
-    def refused(s: mw.Session[Taken], said: dict[str, str]) -> None:
-        s.state.refused.append(f"{said['name']}: {said['reason']}")
+    def refused(s: mw.Session[Taken], said: ui.RejectedFile) -> None:
+        s.state.refused.append(f"{said.name}: {said.reason}")
 
     async def answer(s: mw.Session[Taken], turn: mw.ChatTurn) -> None:
         async with turn.reply() as reply:
@@ -3773,7 +3773,7 @@ async def test_a_button_is_as_wide_as_its_label_and_never_wider_than_its_place()
             ui.Grid(
                 ui.Stack(ui.Text("One"), ui.Text("Two"), ui.Text("Three"), key="tall"),
                 ui.Button("Go", key="beside"),
-                cols=2,
+                columns=2,
                 key="grid",
             ),
         )
@@ -3923,6 +3923,78 @@ async def test_a_custom_component_is_compiled_once_for_all_of_it_on_a_page(tmp_p
     async with Page(app) as page:
         assert await shows(page, "Row 29")
         assert await page.read(kinds) == [30, 1, False]
+
+
+async def test_a_component_shows_what_is_put_in_it_or_says_that_it_takes_nothing(caplog) -> None:
+    class Note(BaseModel):
+        text: str = ""
+
+    rows = [{"id": 1, "m": "a", "v": 2}]
+    chart = {"rows": rows, "x": "m", "y": "v"}
+    some = {"options": ["a"]}
+    # What a component cannot do without, or has to be to show what it holds.
+    given: dict[str, dict[str, Any]] = {
+        **dict.fromkeys(("AreaChart", "BarChart", "LineChart", "PieChart"), chart),
+        **dict.fromkeys(("CheckboxGroup", "Combobox", "MultiSelect"), some),
+        **dict.fromkeys(("RadioGroup", "Select", "ToggleGroup"), some),
+        **dict.fromkeys(("Assistant", "Dialog", "Sheet"), {"open": True}),
+        "AccordionItem": {"id": "a", "title": "t"},
+        "Collapsible": {"title": "t", "open": True},
+        "Download": {"filename": "a.txt", "content": "a"},
+        "DropdownMenu": {"trigger": ui.Button("Menu"), "items": []},
+        "Empty": {"title": "t"},
+        "Field": {"label": "f"},
+        "FileCard": {"name": "n"},
+        "Form": {"model": Note},
+        "Icon": {"name": "star"},
+        "Image": {"src": "/public/x.png"},
+        "Kbd": {"keys": ["A"]},
+        "Link": {"label": "l", "href": "/"},
+        "Pdf": {"src": "/public/x.pdf"},
+        "SidebarGroup": {"label": "g", "open": True},
+        "Stat": {"label": "l", "value": "v"},
+        "Tab": {"id": "a", "label": "a"},
+        "Table": {"rows": rows},
+        "Tooltip": {"content": "c"},
+    }
+    # These hold others of the catalog, a custom component is the app's, and
+    # a way to sign in needs an app with one.
+    skipped = {"Component", "Custom", "Page", "Sidebar", "Tabs", "Accordion", "SignIn"}
+    kinds = {
+        name: kind
+        for name in ui.__all__
+        if isinstance(kind := getattr(ui, name), type)
+        and issubclass(kind, ui.Component)
+        and name not in skipped
+    }
+    wraps = {
+        "Tab": lambda tab: ui.Tabs(tab, value="a"),
+        "AccordionItem": lambda item: ui.Accordion(item, value=["a"]),
+    }
+    app = mw.App("holds", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        held = {
+            name: kind(**given.get(name, {}), children=[ui.Text(f"in {name}.", key="in")], key=name)
+            for name, kind in kinds.items()
+        }
+        group = held.pop("SidebarGroup")
+        return ui.Page(
+            ui.Sidebar("in Sidebar.", group),
+            *(wraps.get(name, lambda c: c)(c) for name, c in held.items()),
+        )
+
+    async with Page(app) as page:
+        for name, kind in kinds.items():
+            if kind.takes_children:
+                assert await shows(page, f"in {name}."), name
+        drawn = await page.read("document.body.textContent")
+        without = {name for name, kind in kinds.items() if not kind.takes_children}
+        assert [name for name in without if f"in {name}." in drawn] == []
+    said = [r.getMessage() for r in caplog.records if "draws nothing inside it" in r.getMessage()]
+    assert len(said) == len(without) > 40
+    assert any("the ui.Input at root/Input was given ui.Text(...) to hold" in s for s in said)
 
 
 async def test_a_yes_or_no_question_is_an_alert_to_a_screen_reader() -> None:

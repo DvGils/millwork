@@ -35,7 +35,14 @@ from millwork import context, marks, offers, outline, work
 from millwork.chat import ChatTurn, Thread, UIMessage
 from millwork.connection import REPLACED, Connection, End, Pipe
 from millwork.files import FileRef, Reject, SessionFiles, content_to_file
-from millwork.forms import START, Issue, offered, resolve_files, validate
+from millwork.forms import (
+    START,
+    Issue,
+    Stray,
+    offered,
+    resolve_files,
+    validate,
+)
 from millwork.nodes import Component, Lazy, Tree, build, diff
 from millwork.outbox import Outbox
 from millwork.protocol import (
@@ -58,7 +65,7 @@ from millwork.turn import Turn
 from millwork.ui import Button, Custom, Dialog, DropdownMenu, Input, Sheet, Tabs, Text, Textarea
 from millwork.ui.chat import Chat
 from millwork.ui.files import Download, FileUpload
-from millwork.ui.form import Form
+from millwork.ui.form import Form, _about
 from millwork.visitors import Visitor, new_id
 
 if TYPE_CHECKING:
@@ -332,6 +339,7 @@ class Session[S]:
         self._warned: set[str] = set()
         # Icon files already looked for in the public folder.
         self._icon_files: set[str] = set()
+        self._strays_seen: set[tuple[str, Stray]] = set()
         self._slow_builds = 0
         # How often code of the app began for this session, or went on after
         # a wait the session knows of. While it stands still, nothing on the
@@ -2019,6 +2027,24 @@ class Session[S]:
                     "a change moves rows instead of redrawing them",
                 )
 
+    def _check_forms(self, tree: Tree) -> None:
+        """A field or a key that is misspelled in what a form is told of its
+        fields changes nothing on the page. Each is looked into once, for the
+        model and not for the form, which may be drawn for every record."""
+        for node_id in tree.session_bound:
+            form = tree.components.get(node_id)
+            if not isinstance(form, Form):
+                continue
+            for stray in form._strays:
+                # By its name: a model may be made anew at every drawing.
+                name = form.model.__name__
+                if (name, stray) in self._strays_seen:
+                    continue
+                self._strays_seen.add((name, stray))
+                said = _about(form, stray)
+                if said is not None:
+                    self.warn(f"form:{name}:{stray}", f"in the form of {name} at {node_id}, {said}")
+
     def _check_shares(self, tree: Tree) -> None:
         """A progress bar's value is a share from 0 to 1. One given as a
         percentage is drawn full, which looks like a bar that works."""
@@ -2118,6 +2144,14 @@ class Session[S]:
             if tree.icon_files:
                 self._check_icons(tree)
             self._check_shares(tree)
+            self._check_forms(tree)
+            for node_id, (kind, said) in tree.undrawn.items():
+                # Once for a component, since a list may have one in every row.
+                self.warn(
+                    f"undrawn:{kind}",
+                    f"the {kind} at {node_id} was given {said} to hold, and it draws nothing "
+                    "inside it. A text goes in one of its props, a component beside it",
+                )
             # The lazy functions are the page function in parts, so their
             # time is its time.
             ms = (took + tree.spent) * 1000

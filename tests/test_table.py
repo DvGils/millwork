@@ -317,13 +317,13 @@ async def test_table_events_reach_handlers_as_sent(tmp_path) -> None:
         assert seen == [
             ("select", ["b"]),
             ("row", "a"),
-            ("action", ["open", "a"]),
-            ("sort", [["id", "asc"]]),
-            ("filter", {"columns": {"id": "a"}, "search": ""}),
+            ("action", ui.RowAction(action="open", key="a")),
+            ("sort", [ui.ColumnSort(column="id", direction="asc")]),
+            ("filter", ui.TableFilter(columns={"id": "a"}, search="")),
         ]
         await page.action(t, "rm", "b")
         await page.answer(True)
-        assert seen[-1] == ("action", ["rm", "b"])
+        assert seen[-1] == ("action", ui.RowAction("rm", "b"))
 
 
 def test_a_column_is_cut_to_whole_lines_and_a_table_fills_or_has_a_height() -> None:

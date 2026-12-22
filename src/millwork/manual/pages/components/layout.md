@@ -178,7 +178,7 @@ ui.Stack(ui.Text("First"), ui.Text("Second"), ui.Text("Third"), divided=True, ga
 ## Grid
 <!-- keywords: columns, two columns, side by side, responsive, breakpoints -->
 
-`ui.Grid` places children in columns. `cols` is a count from 1 to 12, or a
+`ui.Grid` places children in columns. `columns` is a count from 1 to 12, or a
 mapping of counts by width. `sm` is the count on the narrowest screens, a
 phone included, and `md`, `lg` and `xl` take over from 768, 1024 and 1280
 pixels up. A width left out keeps the count of the one below it.
@@ -188,7 +188,7 @@ ui.Grid(
     ui.Stat(label="Sessions", value="1,204", hint="today"),
     ui.Stat(label="Replies", value="3.8 s", hint="median", tone="success"),
     ui.Stat(label="Errors", value="2", tone="destructive"),
-    cols={"sm": 1, "md": 3},
+    columns={"sm": 1, "md": 3},
 )
 ```
 
@@ -225,7 +225,7 @@ ui.Grid(
         tone="primary",
         on_click=lambda s, _: s.toast("The card was clicked."),
     ),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```
 

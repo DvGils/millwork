@@ -450,7 +450,7 @@ export const Spinner: Renderer = ({ props }) => (
 export const Split: Renderer = ({ node, props }) => {
   const sizes = Array.isArray(props.sizes) ? (props.sizes as number[]) : [];
   const mins = Array.isArray(props.min_sizes) ? (props.min_sizes as number[]) : [];
-  const vertical = props.direction === "vertical";
+  const vertical = props.orientation === "vertical";
   const collapsible = (i: number) => (Array.isArray(props.collapsible) ? Boolean(props.collapsible[i]) : Boolean(props.collapsible));
   // The panel group sizes itself to 100% of its parent inline, so the height
   // (from `cls`, or from filling the page body) lives on a wrapper.
@@ -501,7 +501,7 @@ export function gridColumns(cols: unknown): Record<string, number | string> {
 export const Grid: Renderer = ({ props, children }) => {
   const gap = typeof props.gap === "number" ? props.gap : 4;
   return (
-    <div data-box="" className={cn("mw-grid grid", `gap-${gap}`, props.cls as string)} style={gridColumns(props.cols) as CSSProperties}>
+    <div data-box="" className={cn("mw-grid grid", `gap-${gap}`, props.cls as string)} style={gridColumns(props.columns) as CSSProperties}>
       {children}
     </div>
   );

@@ -145,7 +145,7 @@ def make_app() -> mw.App:
                 ui.Input(key="held", value=s.state.note, on_change=nothing, suffix="kg"),
                 ui.Input(key="loose", default="in the browser", placeholder="Anything"),
                 ui.Input(key="secret", kind="password", value="hunter2"),
-                ui.Input(key="mail", kind="email", value="", readonly=True),
+                ui.Input(key="mail", kind="email", value="", read_only=True),
                 ui.Textarea(key="long", value="one\ntwo  three", disabled=True),
                 ui.NumberInput(key="count", value=3, min=0, max=10, suffix="pcs"),
                 ui.Slider(key="level", value=40, min=0, max=100),

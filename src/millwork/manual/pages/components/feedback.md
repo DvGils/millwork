@@ -129,7 +129,7 @@ def example(s):
                 ui.Stat(label="Solid", value="128", hint="members", key="hl-solid"),
                 ui.Stat(label="Pulse", value="12", hint="invited", key="hl-pulse"),
                 ui.Stat(label="Trace", value="3", hint="teams", key="hl-trace"),
-                cols={"sm": 1, "md": 3},
+                columns={"sm": 1, "md": 3},
             ),
             title="Members",
             footer=ui.Button(
@@ -217,7 +217,7 @@ def example(s):
         ui.Grid(
             ui.Card(ui.BarChart(HL_SALES, x="month", y="sales", height=180, key="hl-sales")),
             ui.Card(ui.Table(rows=HL_ORDERS, summary=False, key="hl-orders")),
-            cols={"sm": 1, "md": 2},
+            columns={"sm": 1, "md": 2},
         ),
         gap=4,
     )
@@ -400,7 +400,7 @@ ui.Stack(
         ui.Skeleton(rows=3),
         ui.Skeleton(shape="card"),
         ui.Skeleton(shape="table", rows=4),
-        cols={"sm": 1, "md": 3},
+        columns={"sm": 1, "md": 3},
     ),
     gap=6,
 )
