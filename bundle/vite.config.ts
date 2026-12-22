@@ -6,16 +6,16 @@ import { defineConfig } from "vite";
 // The build lands inside the Python package so the wheel carries it.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
+  resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
   // Relative: the font files and lazy chunks resolve next to the stylesheet and
   // the entry, wherever the server mounts the assets (under a path prefix too).
   base: "./",
   build: {
-    outDir: path.resolve(__dirname, "../src/millwork/_bundle/dist"),
+    outDir: path.resolve(import.meta.dirname, "../src/millwork/_bundle/dist"),
     emptyOutDir: true,
     assetsDir: ".",
     manifest: true,
     sourcemap: false,
-    rollupOptions: { input: path.resolve(__dirname, "src/main.tsx") },
+    rollupOptions: { input: path.resolve(import.meta.dirname, "src/main.tsx") },
   },
 });
