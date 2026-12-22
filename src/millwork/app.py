@@ -1205,13 +1205,9 @@ class App:
     def _html(self, page: str, nonce: str, status: int = 200) -> HTMLResponse:
         headers = {}
         if self.csp:
-            scripts = f"'self' 'nonce-{nonce}'"
-            if self.components_dir is not None and self.components_dir.is_dir():
-                # Custom components are compiled in the tab (react-runner uses Function).
-                scripts += " 'unsafe-eval'"
             styles, fonts = self.theme.font_sources()
             headers["Content-Security-Policy"] = self.csp.format(
-                scripts=scripts,
+                scripts=f"'self' 'nonce-{nonce}'",
                 styles="".join(f" {origin}" for origin in styles),
                 fonts="".join(f" {origin}" for origin in fonts),
             )

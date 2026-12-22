@@ -1,10 +1,13 @@
 // An app's custom component: JSX fetched as text, compiled once per source
 // however many of it a page holds, rendered as a real component with `props`,
 // `emit` and `children` as React props, so its own state survives a server
-// push. The compiler (react-runner with sucrase) is a lazy chunk: pages
-// without custom components never load it.
+// push. The compiler, sucrase, is a lazy chunk: pages without custom
+// components never load it. What it makes runs as a script of the page, by
+// the nonce that the page's policy lets scripts in by, so no page has to
+// allow `eval`.
 
 import { mw } from "./lib";
+import * as React from "react";
 import { useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import type { Node } from "./store";
 import { imports } from "./imports";
@@ -109,18 +112,74 @@ function compile(name: string, code: string, asked: Promise<string>): Promise<Co
   return made;
 }
 
-async function build(name: string, code: string): Promise<Compiled> {
-  const missing = missingIcons(code);
-  if (missing.length) {
-    throw new Error(
-      `custom component ${name} imports ${missing.join(", ")} from lucide-react, which the bundle does not carry. ` +
-        "The icons it has are the ones in millwork.ICONS. Any other icon can be an SVG of your own.",
-    );
+type Body = (react: typeof React, require: (from: string) => unknown, exports: Record<string, unknown>) => void;
+
+// The inline scripts of the page carry the nonce, in a property that only a
+// script of the page can read.
+const nonce = () => document.querySelector<HTMLScriptElement>("script[nonce]")?.nonce ?? "";
+
+// Run compiled code and give what it exports. A script that is put in the
+// page runs there and then, and hands its code over as a function.
+function run(name: string, js: string): Record<string, unknown> {
+  const page = window as unknown as { __mwDefine?: (body: Body) => void };
+  let body: Body | undefined;
+  let mistake = "";
+  // A mistake in the syntax is no exception here. The page is told of it.
+  const told = (e: ErrorEvent) => {
+    const said = e.message.replace(/^.*?(?=SyntaxError)/, "").replace(/Failed to execute '\w+' on '\w+': /, "");
+    mistake = e.lineno ? `${said} (line ${e.lineno})` : said;
+  };
+  const script = document.createElement("script");
+  script.nonce = nonce();
+  // On one line with the code's first, so that the lines of a mistake are
+  // those of the file. What fails as it runs is shown under the file's name.
+  script.textContent = `__mwDefine(function (React, require, exports) {${js}\n});\n//# sourceURL=components/${encodeURIComponent(name)}.jsx`;
+  page.__mwDefine = (made) => (body = made);
+  window.addEventListener("error", told);
+  try {
+    document.head.append(script);
+  } finally {
+    script.remove();
+    window.removeEventListener("error", told);
+    delete page.__mwDefine;
   }
-  const { importCode } = await import("react-runner");
-  const mod = importCode(code, { import: imports }) as { default?: Compiled };
-  if (typeof mod.default !== "function") throw new Error(`custom component ${name} has no default export`);
-  return mod.default;
+  if (!body) throw new Error(mistake || "the browser did not run it, and its console says why");
+  const made: Record<string, unknown> = {};
+  const require = (from: string) => {
+    if (!Object.hasOwn(imports, from)) throw new Error(`it imports ${from}, which is none of the modules it can import`);
+    return imports[from];
+  };
+  body(React, require, made);
+  return made;
+}
+
+// What React can draw: a function or a class, or what `memo` and
+// `forwardRef` make of one. An element is something drawn already.
+function isComponent(made: unknown): made is Compiled {
+  if (typeof made === "function") return true;
+  return typeof made === "object" && made !== null && "$$typeof" in made && !React.isValidElement(made);
+}
+
+// Whatever is wrong with it is said with the component's name.
+async function build(name: string, code: string): Promise<Compiled> {
+  try {
+    const missing = missingIcons(code);
+    if (missing.length) {
+      throw new Error(
+        `it imports ${missing.join(", ")} from lucide-react, which the bundle does not carry. ` +
+          "The icons it has are the ones in millwork.ICONS. Any other icon can be an SVG of your own.",
+      );
+    }
+    const { transform } = await import("sucrase");
+    const { code: js } = transform(code, { transforms: ["jsx", "typescript", "imports"], production: true });
+    // The compiler asks for strict mode, in which a name that was never
+    // declared stops a component that otherwise runs.
+    const made = run(name, js.replace(/^"use strict";/, ""));
+    if (!isComponent(made.default)) throw new Error("it has no component as its default export");
+    return made.default;
+  } catch (e) {
+    throw new Error(`custom component ${name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
 }
 
 export function CustomComponent({

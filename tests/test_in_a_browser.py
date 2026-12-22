@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -4384,6 +4385,90 @@ async def test_a_theme_that_changes_reaches_all_of_an_open_tab(tmp_path) -> None
             await page.read("document.querySelector('[data-node=\"root/typed\"] input').value")
             == "kept"
         )
+
+
+async def test_a_custom_component_runs_on_a_page_that_allows_no_eval(tmp_path: Path) -> None:
+    folder, public = tmp_path / "components", tmp_path / "public"
+    folder.mkdir()
+    public.mkdir()
+    (public / "greeting.js").write_text("window.greeting = (who) => `Hello from a file, ${who}`;")
+    parts = {
+        "Typed": """import { useState } from "react";
+            import type { ReactNode } from "react";
+            import { Button } from "@/components/ui/button";
+            type Given = { props: { start: number }; children?: ReactNode };
+            const text = "</script><b>not a tag</b>";
+            export default function Typed({ props, children }: Given) {
+              const [n, setN] = useState<number>(props.start);
+              return <div>
+                <Button onClick={() => setN(n + 1)}>{`Count ${n}`}</Button>{text}{children}
+              </div>;
+            }""",
+        "Evals": """export default function Evals() {
+              let said = "";
+              try { said = String(new Function("return 7")()); } catch (e) { said = e.name; }
+              loose = said;
+              return <p>eval: {loose}</p>;
+            }""",
+        "Loads": """import { useEffect, useState } from "react";
+            export default function Loads({ props }) {
+              const [ready, setReady] = useState(false);
+              useEffect(() => {
+                const script = document.createElement("script");
+                script.src = "/public/greeting.js";
+                script.onload = () => setReady(true);
+                document.head.append(script);
+                return () => script.remove();
+              }, []);
+              return <p>{ready ? window.greeting(props.who) : "Loading"}</p>;
+            }""",
+        "Twice": "export default function Twice() {\n  const a = 1;\n  const a = 2;\n}",
+        "Half": "export default function Half() {\n  return <p>half;\n}",
+        "Throws": 'export default function Throws() { throw new Error("it broke in here"); }',
+        "Asks": 'import x from "left-pad";\nexport default function Asks() { return x; }',
+        "Nothing": "export const Nothing = 1;",
+        "Early": 'throw new Error("too early"); export default function Early() { return 1; }',
+        "Kept": 'import { memo } from "react"; export default memo(() => <p>kept</p>);',
+    }
+    for name, code in parts.items():
+        (folder / f"{name}.jsx").write_text(code, encoding="utf-8")
+    app = mw.App("strict", public=str(public), components=folder, debug=True)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        given = {"Typed": {"start": 41}, "Loads": {"who": "Ada"}}
+        return ui.Page(*(ui.Custom(n, props=given.get(n, {}), key=n) for n in parts))
+
+    async def shown(name: str) -> str:
+        return await page.read(f"document.querySelector('[data-node=\"root/{name}\"]').innerText")
+
+    async with Page(app) as page:
+        policy = await page.read("fetch('/').then((r) => r.headers.get('content-security-policy'))")
+        assert "'nonce-" in policy and "eval" not in policy
+        assert await shows(page, "Count 41") and await shows(page, "Hello from a file, Ada")
+        assert "</script><b>not a tag</b>" in await shown("Typed")
+        assert await shown("Evals") == "eval: EvalError"
+        # A mistake says which component it is in, and where.
+        twice = await shown("Twice")
+        assert "component Twice: SyntaxError" in twice and "(line 3)" in twice, twice
+        half = await shown("Half")
+        assert half.startswith("custom component Half: ") and "(2:" in half, half
+        assert "it broke in here" in await shown("Throws")
+        assert "component Asks: it imports left-pad" in await shown("Asks")
+        assert "component Nothing: it has no component" in await shown("Nothing")
+        assert await shown("Early") == "custom component Early: too early"
+        assert await shown("Kept") == "kept"
+        # Nothing of how it was run stays behind.
+        assert await page.read("'__mwDefine' in window") is False
+        # One that is put right while the page is open is drawn anew, and the
+        # others keep what they hold.
+        await page.press("Count 41")
+        assert await shows(page, "Count 42")
+        fixed = "export default function Twice() { return <p>once</p>; }"
+        (folder / "Twice.jsx").write_text(fixed)
+        os.utime(folder / "Twice.jsx", (1, 1))
+        await app.check_components()
+        assert await shows(page, "once") and "Count 42" in await shown("Typed")
 
 
 async def test_a_row_of_controls_fits_a_phone_and_is_one_line_where_there_is_room() -> None:

@@ -39,6 +39,12 @@ minor versions, and a release says so here when it did.
   an optional field needs a choice for `None` to be emptied.
   `overrides={"/field": {"widget": "number"}}` keeps the input.
 
+- **No page allows `eval` any more.** An app with a `components/` folder had
+  it in its security policy, for custom components to run. They run without
+  it now, and are written as they were. A component that uses `eval`,
+  `new Function` or WebAssembly itself, or loads a library that does, needs
+  it allowed by the app, as in
+  `App(csp=mw.DEFAULT_CSP.replace("{scripts}", "{scripts} 'unsafe-eval'"))`.
 - **A row wraps on a phone.** Below 768 pixels a `ui.Row` of texts,
   buttons, fields, badges and the like goes on to a next line when it is
   full, where it ran off the page before. One that has room is as it
@@ -66,6 +72,10 @@ minor versions, and a release says so here when it did.
 
 ### Bug fixes
 
+- What is wrong with a custom component is said with the component's name,
+  and a mistake in its syntax with the line.
+- A custom component can be a `memo` or a `forwardRef`. It was said to have
+  no default export.
 - The description of a success and of a warning `ui.Alert` has the full
   color of its tone. It was paler than its title, and hard to read.
 - A `ui.Slider` in a tab that was closed at first shows its thumb when the

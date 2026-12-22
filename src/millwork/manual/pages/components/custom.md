@@ -297,6 +297,43 @@ in React's `memo`, and a change to one row draws that row. `emit` and
 `request` are the same functions at every drawing, so a row can be
 handed them.
 
+## A library from `public/`
+<!-- keywords: third party, script, cdn, npm, chart library, eval, webassembly -->
+
+A component that needs a library of its own loads the file from `public/`.
+The page's policy lets in scripts of the app and of no other site.
+`window.__mw.base` is the prefix of an app that is served
+[under a path](/running/deployment#under-a-path-prefix), and empty
+otherwise.
+
+```jsx
+import { useEffect, useRef } from "react";
+
+export default function Celebrate({ props }) {
+  const canvas = useRef(null);
+  useEffect(() => {
+    const script = document.createElement("script");
+    script.src = `${window.__mw.base}/public/confetti.js`;
+    script.onload = () => window.confetti(canvas.current, props.pieces);
+    document.head.append(script);
+    return () => {
+      script.onload = null;
+      script.remove();
+    };
+  }, []);
+  return <canvas ref={canvas} className="h-40 w-full" />;
+}
+```
+
+The policy allows no `eval`, nothing that does the same, such as
+`new Function`, and no WebAssembly. An app with a library that cannot do
+without adds it to the policy millwork has. `'unsafe-eval'` allows all of
+it, and `'wasm-unsafe-eval'` WebAssembly alone.
+
+```python
+app = mw.App("Lab", csp=mw.DEFAULT_CSP.replace("{scripts}", "{scripts} 'wasm-unsafe-eval'"))
+```
+
 ## In a chat's composer
 
 `ui.Chat(tools=[...])` puts components in the composer, left of Send.

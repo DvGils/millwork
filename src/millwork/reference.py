@@ -506,7 +506,9 @@ def reference() -> str:
         "`mw.Files" + _signature(Files.__init__, skip_self=True) + "`,",
         "with the folder uploads are kept in and how much of them. `@app.page` gives a",
         "`mw.PageDef`, which holds the page's hooks. `app.asgi` is the app for an ASGI",
-        "server, and `app.debug` whether it runs in debug mode.",
+        "server, and `app.debug` whether it runs in debug mode. `csp=` replaces the",
+        "pages' Content Security Policy, and `mw.DEFAULT_CSP` is the one there is, for",
+        "an app that adds to it.",
         "",
     ]
     for name in APP_API:
