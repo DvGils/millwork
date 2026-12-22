@@ -500,11 +500,39 @@ def test_a_choice_keeps_what_an_option_carries() -> None:
     ]
     assert fields["tone"]["options"] == [{"value": "a", "label": "a"}, {"value": "b", "label": "b"}]
     assert fields["tone"]["widget"] == "select"
+    # A number is picked from its choices like a text is.
+    assert fields["size"]["widget"] == "select"
     with pytest.raises(ValueError, match="names its value"):
         build(ui.Form(Model, labels={"tone": {"choices": [{"label": "A"}]}}))
     # An icon the bundle does not draw fails here, as it does on an Option.
     with pytest.raises(ValueError, match="no icon named"):
         build(ui.Form(Model, labels={"tone": {"choices": [{"value": "a", "icon": "nope"}]}}))
+
+
+def test_a_number_with_choices_is_a_select_unless_a_widget_is_named() -> None:
+    from millwork.nodes import build
+
+    class Model(BaseModel):
+        size: int = 1
+        ratio: float | None = None
+        typed: int = Field(1, json_schema_extra={"widget": "number", "choices": [1, 2]})
+        level: int = Field(1, json_schema_extra={"widget": "slider"})
+
+    def widgets(**how: dict[str, dict[str, object]]) -> dict[str, str]:
+        spec = build(ui.Form(Model, **how)).nodes["root"].props["schema"]
+        return {f["name"]: f["widget"] for f in spec["fields"]}
+
+    two = {"choices": [(1, "One"), (2, "Two")]}
+    assert widgets() == {"size": "number", "ratio": "number", "typed": "number", "level": "slider"}
+    given = {"size": two, "ratio": two, "level": two}
+    chosen = {"size": "select", "ratio": "select", "typed": "number", "level": "slider"}
+    assert widgets(labels=given) == widgets(overrides=given) == chosen
+    # A widget that is named wins, on either side of the choices.
+    for name in ("number", "input", "radio"):
+        for how in ({"widget": name, **two}, {**two, "widget": name}):
+            assert widgets(overrides={"size": how})["size"] == name
+    # ``labels`` takes no widget, so one given there names none.
+    assert widgets(labels={"size": {"widget": "number", **two}})["size"] == "select"
 
 
 class Folder(BaseModel):

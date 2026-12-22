@@ -70,6 +70,12 @@ WIDGETS: tuple[str, ...] = (
 """The widgets a form field may take, by ``overrides={"/field": {"widget": ...}}``."""
 
 
+def with_choices(widget: str, named: bool) -> str:
+    """The widget of a field that is given ``choices``: a select in place of
+    a text or a number that is typed, unless the widget was ``named``."""
+    return "select" if widget in ("input", "number") and not named else widget
+
+
 def pointer_of(loc: tuple[Any, ...], tags: frozenset[str] = frozenset()) -> str:
     """A pydantic error ``loc`` as a JSON pointer: ``("a", 0, "b")`` is ``/a/0/b``.
 
@@ -827,8 +833,7 @@ class _Walker:
             spec["swatches"] = as_colors(prop["swatches"])
         if prop.get("choices"):
             spec["options"] = [self.option(c) for c in prop["choices"]]
-            if spec["widget"] == "input":
-                spec["widget"] = "select"
+            spec["widget"] = with_choices(spec["widget"], named="widget" in prop)
         return spec
 
     def option(self, c: Any) -> dict[str, Any]:

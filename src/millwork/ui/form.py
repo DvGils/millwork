@@ -8,7 +8,16 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Type  # noqa: UP035
 from pydantic import BaseModel, field_validator
 
 from millwork.colors import as_colors
-from millwork.forms import START, Issue, choice, field_spec, mark_defaults, marked, started
+from millwork.forms import (
+    START,
+    Issue,
+    choice,
+    field_spec,
+    mark_defaults,
+    marked,
+    started,
+    with_choices,
+)
 from millwork.nodes import Component, wire_value
 
 
@@ -146,8 +155,8 @@ def _apply(
             for k, v in override.items():
                 if k == "choices":
                     f["options"] = [choice(c) for c in v]
-                    if f["widget"] == "input":
-                        f["widget"] = "select"
+                    named = keys is None and "widget" in override
+                    f["widget"] = with_choices(f["widget"], named)
                 elif k == "swatches" and keys is None:
                     f["swatches"] = as_colors(v)
                 elif keys is None or k in keys:

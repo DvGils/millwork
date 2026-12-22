@@ -121,9 +121,11 @@ pairs. A choice's `icon` is drawn wherever the choice is listed, and
 `disabled=True` keeps it from being picked. Its `description` shows
 under a choice of a `radio` or `checkboxes` widget, and its `group`
 heads a section of a `select`. A field that already holds a disabled
-choice keeps it until the field is changed. A text field given `choices`
-becomes a `select`. A field of another type names the widget that shows
-them in `overrides`.
+choice keeps it until the field is changed. A text or a number field
+given `choices` becomes a `select`, unless `overrides` names another
+widget for it. A field of another type names the widget that shows them.
+A select has no way back to empty, so an optional field that may be
+emptied gets a choice for it, such as `(None, "None")`.
 
 The widgets are `input`, `textarea`, `password`, `number`, `slider`,
 `switch`, `checkbox`, `select`, `radio`, `toggle`, `multiselect`,
