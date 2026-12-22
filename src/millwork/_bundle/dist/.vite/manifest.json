@@ -1,6 +1,6 @@
 {
-  "_lib-3DI92Zxk.js": {
-    "file": "lib-3DI92Zxk.js",
+  "_lib-Db4-A_Ie.js": {
+    "file": "lib-Db4-A_Ie.js",
     "name": "lib"
   },
   "node_modules/.pnpm/@fontsource-variable+geist@5.3.0/node_modules/@fontsource-variable/geist/files/geist-cyrillic-ext-wght-normal.woff2": {
@@ -24,23 +24,23 @@
     "src": "node_modules/.pnpm/@fontsource-variable+geist@5.3.0/node_modules/@fontsource-variable/geist/files/geist-vietnamese-wght-normal.woff2"
   },
   "node_modules/.pnpm/@tailwindcss+browser@4.3.5/node_modules/@tailwindcss/browser/dist/index.global.js": {
-    "file": "index.global-Bep8FpVq.js",
+    "file": "index.global-tohtxbXQ.js",
     "name": "index.global",
     "src": "node_modules/.pnpm/@tailwindcss+browser@4.3.5/node_modules/@tailwindcss/browser/dist/index.global.js",
     "isDynamicEntry": true
   },
-  "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.0_react@19.3.1/node_modules/react-markdown/index.js": {
-    "file": "react-markdown-2eleypHv.js",
+  "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js": {
+    "file": "react-markdown-Q4HF9ux8.js",
     "name": "react-markdown",
-    "src": "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.0_react@19.3.1/node_modules/react-markdown/index.js",
+    "src": "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js",
     "isDynamicEntry": true,
     "imports": [
-      "_lib-3DI92Zxk.js",
+      "_lib-Db4-A_Ie.js",
       "src/main.tsx"
     ]
   },
   "node_modules/.pnpm/react-runner@1.0.5_react-dom@19.3.1_react@19.3.1__react@19.3.1/node_modules/react-runner/dist/index.modern.js": {
-    "file": "index.modern-Clw20CSy.js",
+    "file": "index.modern-Bw5EkvRK.js",
     "name": "index.modern",
     "src": "node_modules/.pnpm/react-runner@1.0.5_react-dom@19.3.1_react@19.3.1__react@19.3.1/node_modules/react-runner/dist/index.modern.js",
     "isDynamicEntry": true,
@@ -49,16 +49,16 @@
     ]
   },
   "node_modules/.pnpm/remark-gfm@4.0.1/node_modules/remark-gfm/index.js": {
-    "file": "remark-gfm-C5PZJ5Aw.js",
+    "file": "remark-gfm-DKvfYML7.js",
     "name": "remark-gfm",
     "src": "node_modules/.pnpm/remark-gfm@4.0.1/node_modules/remark-gfm/index.js",
     "isDynamicEntry": true,
     "imports": [
-      "_lib-3DI92Zxk.js"
+      "_lib-Db4-A_Ie.js"
     ]
   },
   "src/components/charts-inner.tsx": {
-    "file": "charts-inner-BftXXUtk.js",
+    "file": "charts-inner-DIcIso3F.js",
     "name": "charts-inner",
     "src": "src/components/charts-inner.tsx",
     "isDynamicEntry": true,
@@ -67,14 +67,14 @@
     ]
   },
   "src/main.tsx": {
-    "file": "main-BYcXyOzD.js",
+    "file": "main-RUHXqMlG.js",
     "name": "main",
     "src": "src/main.tsx",
     "isEntry": true,
     "dynamicImports": [
       "node_modules/.pnpm/@tailwindcss+browser@4.3.5/node_modules/@tailwindcss/browser/dist/index.global.js",
       "node_modules/.pnpm/react-runner@1.0.5_react-dom@19.3.1_react@19.3.1__react@19.3.1/node_modules/react-runner/dist/index.modern.js",
-      "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.0_react@19.3.1/node_modules/react-markdown/index.js",
+      "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js",
       "node_modules/.pnpm/remark-gfm@4.0.1/node_modules/remark-gfm/index.js",
       "src/components/charts-inner.tsx"
     ],
