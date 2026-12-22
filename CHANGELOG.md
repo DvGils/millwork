@@ -39,6 +39,17 @@ minor versions, and a release says so here when it did.
   an optional field needs a choice for `None` to be emptied.
   `overrides={"/field": {"widget": "number"}}` keeps the input.
 
+- **A row of controls wraps on a phone.** Below 768 pixels a `ui.Row` of
+  nothing but buttons, fields, badges and the like goes on to a next line
+  when it is full, where it ran off the page before. One that has room is
+  as it was, and nothing changes on a wider screen. `wrap=False` keeps a
+  row on one line. In a test, a row that says nothing about `wrap` no
+  longer has `False` for it in its `props`.
+- **The light theme's `warning` is a darker amber**, `oklch(0.54 0.118 68)`,
+  with a contrast of 5.2 to 1 on white where it was 2.8, and
+  `warning-foreground` is white to go with it. A theme with a `warning` of
+  its own keeps that. One that sets a pale `warning` alone now has white
+  text on it, and sets a dark `warning-foreground` as well.
 - **A text that a handler turned down goes back.** An `Input`, a
   `Textarea` and a `NumberInput` with `value=` and `on_change` show
   Python's value again once the keyboard leaves them. They kept what was
@@ -54,6 +65,8 @@ minor versions, and a release says so here when it did.
 
 ### Bug fixes
 
+- The description of a success and of a warning `ui.Alert` has the full
+  color of its tone. It was paler than its title, and hard to read.
 - A `ui.Slider` in a tab that was closed at first shows its thumb when the
   tab opens. It stayed hidden, from the mouse, the keyboard and a screen
   reader.

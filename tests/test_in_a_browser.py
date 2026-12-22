@@ -4386,6 +4386,177 @@ async def test_a_theme_that_changes_reaches_all_of_an_open_tab(tmp_path) -> None
         )
 
 
+async def test_a_row_of_controls_fits_a_phone_and_is_one_line_where_there_is_room() -> None:
+    app = mw.App("rows", public=None)
+    long = "Placed on Friday, four boxes, to be delivered before noon and signed for."
+    chosen = ("Open", "Everyone", "This week")
+
+    def buttons(key: str) -> ui.Row:
+        names = ("Approve", "Request changes", "Assign", "Archive")
+        return ui.Row(*(ui.Button(n) for n in names), gap=2, key=key)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            buttons("buttons"),
+            ui.Row(
+                *(ui.Select(options=[n], default=n) for n in chosen),
+                ui.Button("Go"),
+                gap=2,
+                key="fields",
+            ),
+            ui.Row(ui.Input(), ui.Button("Search"), gap=2, key="search"),
+            ui.Row(ui.Input(cls="w-20"), ui.Input(), ui.Button("Go"), gap=2, key="sized"),
+            ui.Row(ui.Text(long), ui.Button("Open"), justify="between", key="text"),
+            ui.Row(ui.Text(long), buttons("actions"), key="title"),
+        )
+
+    # The lines of a row, each with the widths of what stands in it.
+    lines = """((key) => {
+      const row = document.querySelector(`[data-node$="/${key}"]`).firstElementChild;
+      const out = new Map();
+      for (const at of row.children) {
+        const box = at.firstElementChild.getBoundingClientRect();
+        const line = Math.round(box.top + box.height / 2);
+        out.set(line, [...(out.get(line) ?? []), Math.round(box.width)]);
+      }
+      return [...out.values(), row.scrollWidth <= row.clientWidth + 1];
+    })"""
+
+    async def at(width: int) -> dict[str, Any]:
+        size = {"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": False}
+        await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
+        await page.rest()
+        keys = ("buttons", "fields", "search", "sized", "text", "actions")
+        return {k: await page.read(f"{lines}({json.dumps(k)})") for k in keys}
+
+    async with Page(app) as page:
+        wide, phone = await at(1280), await at(360)
+    # One line of everything, where the fields share what the button leaves.
+    assert all(len(row) == 2 and row[1] for row in wide.values()), wide
+    fields = wide["fields"][0]
+    assert max(fields[:3]) - min(fields[:3]) <= 1 and sum(fields) > 1200
+    assert 60 < wide["sized"][0][0] <= 80 and wide["sized"][0][1] > 1000
+    # On a phone they go on below, and nothing runs out of the page.
+    assert [len(phone[k]) - 1 for k in ("buttons", "fields")] == [2, 2], phone
+    assert all(phone[k][-1] for k in ("buttons", "fields", "search", "sized", "text")), phone
+    # A field and its button stay together, and a text gives way to its own.
+    assert [len(phone[k]) - 1 for k in ("search", "sized", "text")] == [1, 1, 1], phone
+
+
+async def test_a_row_on_a_phone_wraps_when_it_is_full_and_only_then() -> None:
+    class Names(BaseModel):
+        last: str = "C"
+        asks: bool = False
+
+    app = mw.App("full", state=Names, public=None)
+
+    def longer(s: mw.Session[Names], _: Any) -> None:
+        s.state.last = "C" if len(s.state.last) > 1 else "A label that takes a line"
+
+    @app.page("/")
+    def home(s: mw.Session[Names]) -> ui.Component:
+        def pair(key: str, **more: Any) -> ui.Row:
+            return ui.Row(ui.Button("Approve all"), ui.Button("Request changes"), key=key, **more)
+
+        narrow = "w-72"
+        return ui.Page(
+            # A field gives way before the row wraps, wherever it stands.
+            ui.Stack(
+                ui.Row(ui.Input(clearable=True, prefix_icon="search"), ui.Button("Go"), key="card"),
+                ui.Row(ui.Select(options=["a"], clearable=True), ui.Button("Go"), key="select"),
+                ui.Row(ui.NumberInput(value=1), ui.NumberInput(value=2), key="numbers"),
+                ui.Row(ui.Checkbox(label="A label of a good many words"), ui.Badge("x"), key="box"),
+                # A thing that is pulled out over the edge is not one too many.
+                ui.Row(ui.Button("Back", cls="-ml-3"), ui.Input(cls="w-60"), key="pulled"),
+                cls=narrow,
+            ),
+            # As wide as the page with its margins, and still on one line.
+            ui.Row(ui.Button("Back"), ui.Button("Save"), cls="-mx-6 px-6", key="bleed"),
+            ui.Stack(ui.ScrollArea(pair("scrolls")), cls="w-56"),
+            # What sticks out on the left is out as well.
+            ui.Stack(pair("start"), pair("end", justify="end"), cls="w-56"),
+            # Said by the page, or laid out by a class of the app's.
+            ui.Stack(
+                pair("off", wrap=False),
+                pair("strip", cls="overflow-x-auto"),
+                pair("column", cls="flex-col"),
+                ui.Row(ui.Input(), ui.Input(), wrap=True, key="on"),
+                cls="w-56",
+            ),
+            ui.Tabs(
+                ui.Tab(ui.Text("One"), id="a", label="First"),
+                ui.Tab(ui.Stack(pair("later"), cls="w-56"), id="b", label="Second"),
+            ),
+            ui.Dialog(ui.Stack(pair("asked"), cls="w-56"), open=s.state.asks, key="dialog"),
+            ui.Button("Ask", on_click=lambda s, _: setattr(s.state, "asks", True)),
+            ui.Text("Filler", cls="block h-[900px]"),
+            ui.Stack(
+                ui.Row(
+                    ui.Button("Longer", on_click=longer), ui.Button(s.state.last), key="changes"
+                ),
+                pair("full"),
+                cls="w-56",
+            ),
+        )
+
+    count = """((key) => new Set([...document.querySelector(`[data-node$="/${key}"]`)
+      .firstElementChild.children].map((e) => {
+        const box = e.firstElementChild.getBoundingClientRect();
+        return Math.round(box.top + box.height / 2);
+      })).size)"""
+
+    async def lines(key: str, become: int) -> int:
+        for _ in range(100):
+            if (now := await page.read(f"{count}({json.dumps(key)})")) == become:
+                break
+            await asyncio.sleep(0.03)
+        return now
+
+    async def widen(pixels: int) -> None:
+        size = {"width": pixels, "height": 900, "deviceScaleFactor": 1, "mobile": False}
+        await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
+        await page.rest()
+
+    async with Page(app) as page:
+        assert await shows(page, "Filler")
+        # On a wide screen nothing is measured, whatever is full.
+        full = "document.querySelectorAll('[data-full]').length"
+        assert await page.read(full) == 0 and await lines("start", 1) == 1
+        await widen(360)
+        for key in ("card", "select", "box", "pulled", "bleed", "scrolls", "off", "strip"):
+            assert await lines(key, 1) == 1, key
+        for key in ("start", "end", "column", "on", "full"):
+            assert await lines(key, 2) == 2, key
+        # One that was in a closed tab when it was drawn.
+        second = "[...document.querySelectorAll('[role=tab]')][1]"
+        await page.read(f"{second}.scrollIntoView({{ block: 'center' }})")
+        await page.click("[role=tab]", "Second")
+        assert await lines("later", 2) == 2
+        # A label that changes fills the row and empties it, and a page that
+        # is scrolled to its end stays there while the rows are measured.
+        await page.read("document.querySelector('main').scrollTo(0, 1e6)")
+        await page.press("Longer")
+        assert await lines("changes", 2) == 2
+        await page.read("document.querySelector('main').scrollTo(0, 1e6)")
+        at = await page.read("document.querySelector('main').scrollTop")
+        width = "document.querySelector('[data-node$=\"/full\"]').firstElementChild.style.width"
+        for size in ("220px", "221px", ""):
+            await page.read(f"{width} = {json.dumps(size)}")
+            await page.rest()
+        assert await page.read("document.querySelector('main').scrollTop") == at > 0
+        await page.press("Longer")
+        assert await lines("changes", 1) == 1
+        assert await page.read(
+            "document.querySelector('[data-node$=\"/bleed\"]').firstElementChild.offsetWidth"
+        ) == await page.read("document.querySelector('main').clientWidth")
+        # In a dialog, which is drawn smaller while it opens.
+        await page.press("Ask")
+        assert await lines("asked", 2) == 2
+        await widen(1280)
+        assert await page.read(full) == 0 and await lines("start", 1) == 1
+
+
 async def test_a_slider_has_one_thumb_and_goes_back_when_the_page_keeps_its_value() -> None:
     class Dose(BaseModel):
         amount: float = Field(3, ge=0, le=10, json_schema_extra={"widget": "slider"})

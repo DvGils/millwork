@@ -6,7 +6,7 @@ from hypothesis import strategies as st
 
 from millwork import ui
 from millwork.nodes import Component, Text, apply, build, diff
-from millwork.protocol import AddOp, RemoveOp, SetOp, SpliceOp
+from millwork.protocol import AddOp, RemoveOp, SetOp, SpliceOp, UnsetOp
 
 
 class Box(Component):
@@ -549,3 +549,43 @@ def test_props_go_out_in_the_order_the_class_declares_them() -> None:
         "mid",
         "beta",
     ]
+
+
+def test_a_row_of_nothing_but_controls_wraps_when_it_is_full() -> None:
+    def pair(key: str, **more: Any) -> ui.Row:
+        return ui.Row(ui.Button("A"), ui.Button("B"), key=key, **more)
+
+    @ui.lazy
+    def part() -> ui.Component:
+        return ui.Badge("late")
+
+    page = ui.Page(
+        pair("buttons"),
+        ui.Row(ui.Field(ui.Input(), label="From"), ui.Tooltip(ui.Badge("b"), content="t"), key="f"),
+        ui.Row(pair("inner"), ui.Select(options=["a"]), part(), key="nested"),
+        ui.Row(ui.Button("Open"), ui.Dialog(ui.Text("long"), open=False), key="dialog"),
+        ui.Card(ui.Text("t"), footer=pair("footer")),
+        # What a row says itself goes before what is in it.
+        pair("off", wrap=False),
+        ui.Row(ui.Text("t"), key="on", wrap=True),
+        # One line, for the text or the box in it.
+        ui.Row(ui.Text("t"), pair("beside"), key="text"),
+        ui.Row("words", ui.Button("A"), key="words"),
+        ui.Row(ui.Field(ui.Table(rows=[]), label="t"), key="box"),
+        ui.Row(key="empty"),
+    )
+    nodes = build(page).nodes.values()
+    says = {n.id.rsplit("/", 1)[-1]: n.props.get("wrap") for n in nodes if n.type == "Row"}
+    assert says == {
+        **dict.fromkeys(("buttons", "f", "nested", "inner", "dialog", "@footer", "beside"), "auto"),
+        **{"off": False, "on": True},
+        **dict.fromkeys(("text", "words", "box", "empty")),
+    }
+
+
+def test_a_row_that_gets_a_text_says_so_in_a_patch() -> None:
+    def page(*more: Any) -> ui.Component:
+        return ui.Page(ui.Row(ui.Button("A", key="a"), *more, key="row"))
+
+    ops = diff(build(page()), build(page(ui.Text("t", key="t"))))
+    assert [(op.id, op.keys) for op in ops if isinstance(op, UnsetOp)] == [("root/row", ["wrap"])]

@@ -168,8 +168,8 @@ a password field in a form and on the sign-in page. `on_change` fires after a pa
 `debounce_ms` and 250 ms by default, and `on_submit` fires on Enter.
 
 An input is as wide as where it sits, and `cls="w-40"` gives it a width
-of its own, as [Stack and Row](/components/layout#stack-and-row) says of
-a row that wraps.
+of its own. [Stack and Row](/components/layout#stack-and-row) says how
+fields share a row.
 
 What is typed reaches the server before anything else the tab sends, so
 a button pressed right after typing finds the text in state. The page

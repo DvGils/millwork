@@ -341,3 +341,34 @@ def test_a_tab_that_connects_in_an_older_theme_is_sent_the_one_there_is(tmp_path
         assert "theme" not in commands(client, app.theme.stamp())
         # What draws nothing names no theme and is sent none.
         assert "theme" not in commands(client, None)
+
+
+def test_the_tones_can_be_read_on_the_page_in_both_schemes() -> None:
+    import math
+    import re
+
+    def light(color: str) -> float:
+        """The relative luminance of an oklch color."""
+        lightness, chroma, hue = map(float, color.split())
+        a, b = chroma * math.cos(math.radians(hue)), chroma * math.sin(math.radians(hue))
+        long = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+        middle = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+        short = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3
+        red = 4.0767416621 * long - 3.3077115913 * middle + 0.2309699292 * short
+        green = -1.2684380046 * long + 2.6097574011 * middle - 0.3413193965 * short
+        blue = -0.0041960863 * long - 0.7034186147 * middle + 1.707614701 * short
+        shown = [min(1.0, max(0.0, part)) for part in (red, green, blue)]
+        return 0.2126 * shown[0] + 0.7152 * shown[1] + 0.0722 * shown[2]
+
+    css = (Path(__file__).parents[1] / "bundle/src/index.css").read_text()
+    for scheme in (0, 1):
+
+        def of(token: str, scheme: int = scheme) -> float:
+            return light(re.findall(rf"--{token}: oklch\(([\d. ]+)\)", css)[scheme])
+
+        for one, other in (
+            *((tone, "card") for tone in ("success", "warning", "destructive")),
+            ("warning-foreground", "warning"),
+        ):
+            dark, bright = sorted((of(one), of(other)))
+            assert (bright + 0.05) / (dark + 0.05) >= 4.5, (one, other, scheme)

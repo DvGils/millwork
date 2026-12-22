@@ -820,6 +820,7 @@ def _has(node: Node, component: Component | None, name: str, value: Any) -> bool
 # apart, the id a button elsewhere submits a form by.
 _NOT_READ = frozenset(
     {
+        "wrap",
         "icon",
         "prefix_icon",
         "cls",

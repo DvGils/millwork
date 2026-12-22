@@ -31,6 +31,7 @@ ui.Stack(
         ui.Text("destructive", tone="destructive"),
         ui.Text("primary", tone="primary"),
         gap=4,
+        wrap=True,
     ),
     ui.Text(
         "A long line that is cut with an ellipsis when it does not fit the width it is given, however long it goes on.",

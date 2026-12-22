@@ -292,6 +292,7 @@ def example(s):
             footer=ui.Button("Done", on_click=close),
             on_close=close,
         ),
+        wrap=True,
     )
 ```
 

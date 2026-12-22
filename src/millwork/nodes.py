@@ -479,6 +479,27 @@ def _build(root: Component, root_id: str, how: _Build) -> Tree:
     return tree
 
 
+# What a row can break its line between: a control, and what takes no place
+# in a row, a dialog that is declared in it.
+_CONTROLS = frozenset(
+    """Badge Button ButtonGroup Checkbox CheckboxGroup ColorPicker Combobox DatePicker Dialog
+    Download DropdownMenu Floating Icon Input Kbd Link MultiSelect NumberInput RadioGroup Select
+    Separator Sheet Slider Spinner Switch Textarea ToggleGroup""".split()
+)
+# What is a control when everything in it is.
+_AROUND_CONTROLS = frozenset({"Field", "Row", "Tooltip"})
+
+
+def _controls(ids: list[str], nodes: dict[str, Node]) -> bool:
+    """Whether these are controls and nothing else."""
+    return bool(ids) and all(
+        _controls(nodes[i].children, nodes)
+        if nodes[i].type in _AROUND_CONTROLS
+        else nodes[i].type in _CONTROLS
+        for i in ids
+    )
+
+
 def _part(
     lazy: Lazy, node_id: str, index: int, tree: Tree, how: _Build, shows: bool
 ) -> tuple[str | None, tuple[type, str] | None]:
@@ -730,6 +751,9 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
         tree.undrawn[node_id] = (f"ui.{cls.__name__}", said)
     for below in children_ids:
         tree.above[below] = node_id
+    if cls.type == "Row" and props.get("wrap") is None and _controls(children_ids, tree.nodes):
+        # The tab knows when it is full, and wraps it then.
+        props["wrap"] = "auto"
     tree.nodes[node_id] = Node(
         id=node_id, type=component.wire_type(), props=props, children=children_ids
     )

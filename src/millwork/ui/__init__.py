@@ -220,11 +220,17 @@ class Stack(Component):
 
 
 class Row(Component):
+    """Children beside each other. ``wrap`` says whether they go on to a next
+    line where one has no room for them. Left alone, a row of nothing but
+    controls does so on a phone, once it is full: buttons, fields, badges
+    and the like, and rows of those. A row that holds a text or a box stays
+    on one line, and so does any row on a wider screen."""
+
     type: ClassVar[str] = "Row"
     gap: int = 4
     align: Align = "center"
     justify: Justify = "start"
-    wrap: bool = False
+    wrap: bool | None = None
 
     if TYPE_CHECKING:  # the signature a type checker sees; written by scripts/typed_inits.py
 
@@ -237,7 +243,7 @@ class Row(Component):
             gap: int = 4,
             align: Align = "center",
             justify: Justify = "start",
-            wrap: bool = False,
+            wrap: bool | None = None,
         ) -> None: ...
 
 

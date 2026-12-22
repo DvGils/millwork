@@ -149,19 +149,26 @@ def example(s):
 <!-- keywords: flex, horizontal, vertical, side by side, align, spacing, gap -->
 
 `ui.Stack` lays children out vertically and `ui.Row` horizontally. Both
-take `gap`, `align` and `justify`, and a `Row` can `wrap`.
+take `gap`, `align` and `justify`.
+
+On a phone, a row of nothing but controls wraps when it is full. Controls
+are buttons, fields, badges and the like, and rows of those. A row that
+has room stays on one line, and so does one that holds a text or a box,
+one in a header and one in a place that scrolls sideways. From 768 pixels
+up a row wraps only when it is told to. `wrap=True` or `wrap=False`
+decides it for one row at every width.
 
 An `Input`, a `Textarea`, a `Select` and a `Combobox` are as wide as
-where they sit. In a row they share the width with what is beside them.
-In a row that wraps each takes a line of its own, and so does the button
-after it. `cls="w-40"` gives a field a width, and then it sits beside
-the others.
+where they sit. In a row they share the width with what is beside them,
+and `cls="w-40"` gives one a width of its own. With `wrap=True` each
+without a width takes a line of its own.
 
 ```python live
 ui.Stack(
     ui.Row(ui.Badge("one"), ui.Badge("two"), ui.Badge("three"), gap=2),
     ui.Row(ui.Button("Left", variant="outline"), ui.Button("Right"), justify="between"),
     ui.Row(ui.Text("Centered", variant="muted"), justify="center"),
+    ui.Row(ui.Select(options=["Open", "Closed"], default="Open"), ui.Input(placeholder="Search"), ui.Button("Go"), gap=2),
     gap=4,
 )
 ```

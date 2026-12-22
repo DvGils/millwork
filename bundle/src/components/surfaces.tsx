@@ -359,8 +359,8 @@ const alertIcon: Record<string, string> = {
 };
 
 const alertTone: Record<string, string> = {
-  success: "text-success *:data-[slot=alert-description]:text-success/90",
-  warning: "text-warning *:data-[slot=alert-description]:text-warning/90",
+  success: "text-success *:data-[slot=alert-description]:text-success",
+  warning: "text-warning *:data-[slot=alert-description]:text-warning",
 };
 
 export const Alert: Renderer = ({ node, props, emit, children }) => {

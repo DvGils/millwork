@@ -78,8 +78,8 @@
     --destructive-foreground: oklch(0.985 0 0);
     --success: oklch(0.55 0.15 150);
     --success-foreground: oklch(0.985 0 0);
-    --warning: oklch(0.7 0.17 70);
-    --warning-foreground: oklch(0.2 0 0);
+    --warning: oklch(0.54 0.118 68);
+    --warning-foreground: oklch(0.985 0 0);
     --info: oklch(0.58 0.15 250);
     --info-foreground: oklch(0.985 0 0);
     --border: oklch(0.922 0 0);
@@ -751,4 +751,18 @@ body.mw-dragging * {
     .mw-editable-wrong {
         box-shadow: 0 0 0 2px var(--destructive);
     }
+}
+
+/* A row on a phone that wraps when it is full, once it is. A field is as wide as where
+   it sits, which on a line of its own is all of it. Here it starts from a
+   width that two of go beside each other on a phone, and shares what its
+   line has left. A width that the app gave it goes before that, and so does
+   any other class of the app's, as this comes before the utilities. */
+@layer components {
+  .mw-row-auto[data-full] {
+    flex-wrap: wrap;
+  }
+  .mw-row-auto[data-full] > [data-node] > .w-full:not([data-slot="button"], [class*=":w-"]) {
+    flex: 1 1 8rem;
+  }
 }
