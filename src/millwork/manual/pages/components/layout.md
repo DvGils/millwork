@@ -151,12 +151,14 @@ def example(s):
 `ui.Stack` lays children out vertically and `ui.Row` horizontally. Both
 take `gap`, `align` and `justify`.
 
-On a phone, a row of nothing but controls wraps when it is full. Controls
-are buttons, fields, badges and the like, and rows of those. A row that
-has room stays on one line, and so does one that holds a text or a box,
-one in a header and one in a place that scrolls sideways. From 768 pixels
-up a row wraps only when it is told to. `wrap=True` or `wrap=False`
-decides it for one row at every width.
+On a phone, a row of texts and controls wraps when it is full, which is
+when its texts and fields have given way and it still has no room.
+Controls are buttons, fields, badges and the like, and a `Row` or a
+`Stack` counts as what is in it. So a row that has room stays on one
+line. So does a row that holds a box, such as a card or a table, and one
+in a header, in a `ui.ScrollArea` or in a place that scrolls sideways.
+From 768 pixels up a row wraps only when it is told to. `wrap=True` or
+`wrap=False` decides it for one row at every width.
 
 An `Input`, a `Textarea`, a `Select` and a `Combobox` are as wide as
 where they sit. In a row they share the width with what is beside them,

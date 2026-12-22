@@ -4409,6 +4409,12 @@ async def test_a_row_of_controls_fits_a_phone_and_is_one_line_where_there_is_roo
             ui.Row(ui.Input(cls="w-20"), ui.Input(), ui.Button("Go"), gap=2, key="sized"),
             ui.Row(ui.Text(long), ui.Button("Open"), justify="between", key="text"),
             ui.Row(ui.Text(long), buttons("actions"), key="title"),
+            ui.Row(
+                ui.Text(long),
+                *(ui.Button(n) for n in ("Approve", "Request changes", "Assign")),
+                key="loose",
+            ),
+            ui.Row(ui.Text(long), ui.Card(buttons("boxed")), key="box"),
         )
 
     # The lines of a row, each with the widths of what stands in it.
@@ -4427,7 +4433,7 @@ async def test_a_row_of_controls_fits_a_phone_and_is_one_line_where_there_is_roo
         size = {"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": False}
         await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
         await page.rest()
-        keys = ("buttons", "fields", "search", "sized", "text", "actions")
+        keys = ("buttons", "fields", "search", "sized", "text", "title", "actions", "loose", "box")
         return {k: await page.read(f"{lines}({json.dumps(k)})") for k in keys}
 
     async with Page(app) as page:
@@ -4437,6 +4443,11 @@ async def test_a_row_of_controls_fits_a_phone_and_is_one_line_where_there_is_roo
     fields = wide["fields"][0]
     assert max(fields[:3]) - min(fields[:3]) <= 1 and sum(fields) > 1200
     assert 60 < wide["sized"][0][0] <= 80 and wide["sized"][0][1] > 1000
+    # A text that would be left a sliver goes above the buttons beside it, each
+    # as wide as it needs. One in a row with a box stays beside the box.
+    assert [len(phone[k]) - 1 for k in ("title", "loose", "box")] == [2, 2, 1], phone
+    assert phone["title"][0][0] > 250 and phone["loose"][0][0] > 250, phone
+    assert phone["actions"][:-1] == phone["buttons"][:-1], phone
     # On a phone they go on below, and nothing runs out of the page.
     assert [len(phone[k]) - 1 for k in ("buttons", "fields")] == [2, 2], phone
     assert all(phone[k][-1] for k in ("buttons", "fields", "search", "sized", "text")), phone

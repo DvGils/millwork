@@ -479,23 +479,25 @@ def _build(root: Component, root_id: str, how: _Build) -> Tree:
     return tree
 
 
-# What a row can break its line between: a control, and what takes no place
-# in a row, a dialog that is declared in it.
-_CONTROLS = frozenset(
+# What a row can break its line between: a text, a control, and what takes
+# no place in a row, a dialog that is declared in it. Not a box, a card or a
+# table, which an app may have put beside another on purpose.
+_LOOSE = frozenset(
     """Badge Button ButtonGroup Checkbox CheckboxGroup ColorPicker Combobox DatePicker Dialog
     Download DropdownMenu Floating Icon Input Kbd Link MultiSelect NumberInput RadioGroup Select
-    Separator Sheet Slider Spinner Switch Textarea ToggleGroup""".split()
+    Separator Sheet Slider Spinner Switch Text Textarea ToggleGroup""".split()
 )
-# What is a control when everything in it is.
-_AROUND_CONTROLS = frozenset({"Field", "Row", "Tooltip"})
+# What is as loose as what is in it.
+_AROUND_LOOSE = frozenset({"Field", "Row", "Stack", "Tooltip"})
 
 
-def _controls(ids: list[str], nodes: dict[str, Node]) -> bool:
-    """Whether these are controls and nothing else."""
-    return bool(ids) and all(
-        _controls(nodes[i].children, nodes)
-        if nodes[i].type in _AROUND_CONTROLS
-        else nodes[i].type in _CONTROLS
+def _loose(ids: list[str], nodes: dict[str, Node]) -> bool:
+    """Whether these are texts and controls and nothing else. An empty
+    ``Stack`` that pushes the rest aside is no box."""
+    return all(
+        _loose(nodes[i].children, nodes)
+        if nodes[i].type in _AROUND_LOOSE
+        else nodes[i].type in _LOOSE
         for i in ids
     )
 
@@ -751,7 +753,12 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
         tree.undrawn[node_id] = (f"ui.{cls.__name__}", said)
     for below in children_ids:
         tree.above[below] = node_id
-    if cls.type == "Row" and props.get("wrap") is None and _controls(children_ids, tree.nodes):
+    if (
+        cls.type == "Row"
+        and children_ids
+        and props.get("wrap") is None
+        and _loose(children_ids, tree.nodes)
+    ):
         # The tab knows when it is full, and wraps it then.
         props["wrap"] = "auto"
     tree.nodes[node_id] = Node(

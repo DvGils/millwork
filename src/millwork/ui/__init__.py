@@ -221,10 +221,10 @@ class Stack(Component):
 
 class Row(Component):
     """Children beside each other. ``wrap`` says whether they go on to a next
-    line where one has no room for them. Left alone, a row of nothing but
-    controls does so on a phone, once it is full: buttons, fields, badges
-    and the like, and rows of those. A row that holds a text or a box stays
-    on one line, and so does any row on a wider screen."""
+    line where one has no room for them. Left alone, a row of texts and
+    controls does so on a phone, once it is full. Controls are buttons,
+    fields, badges and the like. A row that holds a box, such as a card or a
+    table, stays on one line, and so does any row on a wider screen."""
 
     type: ClassVar[str] = "Row"
     gap: int = 4

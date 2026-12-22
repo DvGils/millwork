@@ -551,7 +551,7 @@ def test_props_go_out_in_the_order_the_class_declares_them() -> None:
     ]
 
 
-def test_a_row_of_nothing_but_controls_wraps_when_it_is_full() -> None:
+def test_a_row_of_texts_and_controls_wraps_when_it_is_full() -> None:
     def pair(key: str, **more: Any) -> ui.Row:
         return ui.Row(ui.Button("A"), ui.Button("B"), key=key, **more)
 
@@ -563,29 +563,44 @@ def test_a_row_of_nothing_but_controls_wraps_when_it_is_full() -> None:
         pair("buttons"),
         ui.Row(ui.Field(ui.Input(), label="From"), ui.Tooltip(ui.Badge("b"), content="t"), key="f"),
         ui.Row(pair("inner"), ui.Select(options=["a"]), part(), key="nested"),
-        ui.Row(ui.Button("Open"), ui.Dialog(ui.Text("long"), open=False), key="dialog"),
+        ui.Row(ui.Button("Open"), ui.Dialog(ui.Table(rows=[]), open=False), key="dialog"),
+        ui.Row("words", ui.Button("A"), key="words"),
+        ui.Row(ui.Text("t"), ui.Stack(cls="grow"), ui.Button("A"), key="spacer"),
+        ui.Row(ui.Stack(ui.Text("t"), ui.Text("u")), pair("beside"), key="title"),
         ui.Card(ui.Text("t"), footer=pair("footer")),
         # What a row says itself goes before what is in it.
         pair("off", wrap=False),
         ui.Row(ui.Text("t"), key="on", wrap=True),
-        # One line, for the text or the box in it.
-        ui.Row(ui.Text("t"), pair("beside"), key="text"),
-        ui.Row("words", ui.Button("A"), key="words"),
-        ui.Row(ui.Field(ui.Table(rows=[]), label="t"), key="box"),
+        # One line, for the box in it. The row in that box is one of its own.
+        ui.Row(ui.Text("t"), ui.Card(pair("in a box")), key="box"),
+        ui.Row(ui.Stack(ui.Text("t"), ui.Table(rows=[])), ui.Button("A"), key="deeper"),
+        ui.Row(ui.Field(ui.Table(rows=[]), label="t"), key="field"),
         ui.Row(key="empty"),
     )
     nodes = build(page).nodes.values()
     says = {n.id.rsplit("/", 1)[-1]: n.props.get("wrap") for n in nodes if n.type == "Row"}
+    loose = (
+        "buttons",
+        "f",
+        "nested",
+        "inner",
+        "dialog",
+        "words",
+        "spacer",
+        "title",
+        "beside",
+        "@footer",
+    )
     assert says == {
-        **dict.fromkeys(("buttons", "f", "nested", "inner", "dialog", "@footer", "beside"), "auto"),
+        **dict.fromkeys((*loose, "in a box"), "auto"),
         **{"off": False, "on": True},
-        **dict.fromkeys(("text", "words", "box", "empty")),
+        **dict.fromkeys(("box", "deeper", "field", "empty")),
     }
 
 
-def test_a_row_that_gets_a_text_says_so_in_a_patch() -> None:
+def test_a_row_that_gets_a_box_says_so_in_a_patch() -> None:
     def page(*more: Any) -> ui.Component:
         return ui.Page(ui.Row(ui.Button("A", key="a"), *more, key="row"))
 
-    ops = diff(build(page()), build(page(ui.Text("t", key="t"))))
+    ops = diff(build(page()), build(page(ui.Card(key="t"))))
     assert [(op.id, op.keys) for op in ops if isinstance(op, UnsetOp)] == [("root/row", ["wrap"])]

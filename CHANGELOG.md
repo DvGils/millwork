@@ -39,12 +39,13 @@ minor versions, and a release says so here when it did.
   an optional field needs a choice for `None` to be emptied.
   `overrides={"/field": {"widget": "number"}}` keeps the input.
 
-- **A row of controls wraps on a phone.** Below 768 pixels a `ui.Row` of
-  nothing but buttons, fields, badges and the like goes on to a next line
-  when it is full, where it ran off the page before. One that has room is
-  as it was, and nothing changes on a wider screen. `wrap=False` keeps a
-  row on one line. In a test, a row that says nothing about `wrap` no
-  longer has `False` for it in its `props`.
+- **A row wraps on a phone.** Below 768 pixels a `ui.Row` of texts,
+  buttons, fields, badges and the like goes on to a next line when it is
+  full, where it ran off the page before. One that has room is as it
+  was, as is one that holds a card or another box, and nothing changes
+  on a wider screen. `wrap=False` keeps a row on one line. In a test, a
+  row that says nothing about `wrap` no longer has `False` for it in its
+  `props`.
 - **The light theme's `warning` is a darker amber**, `oklch(0.54 0.118 68)`,
   with a contrast of 5.2 to 1 on white where it was 2.8, and
   `warning-foreground` is white to go with it. A theme with a `warning` of

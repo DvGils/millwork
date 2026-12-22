@@ -75,7 +75,7 @@ export const Stack: Renderer = ({ props, children }) => (
 );
 
 // A row wraps when the page says so. Where it says nothing and the row holds
-// nothing but controls, the server says "auto", and on a phone it wraps when
+// nothing but texts and controls, the server says "auto", and on a phone it wraps when
 // it is full.
 export const Row: Renderer = ({ node, props, children }) => {
   const ref = useRef<HTMLDivElement>(null);
