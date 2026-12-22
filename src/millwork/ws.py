@@ -198,6 +198,10 @@ async def websocket_endpoint(ws: WebSocket) -> None:
         # used. A sign-in that ended meanwhile takes this session with it
         # here, and its tab is told on this connection.
         await session.stay_current()
+        if first.theme is not None and first.theme != app.theme.stamp():
+            # The theme changed after the tab's page was served, or while the
+            # tab was away.
+            app.show_theme(session)
         await conn.run()
     finally:
         session.detached(conn)

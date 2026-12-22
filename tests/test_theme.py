@@ -290,3 +290,54 @@ def test_only_a_plain_host_name_goes_into_the_policy() -> None:
         ]
     )
     assert odd.font_sources() == (["https://fonts.example:8443"], ["https://fonts.example:8443"])
+
+
+def test_a_token_that_is_left_open_is_refused() -> None:
+    def light(value: str) -> Theme:
+        return Theme.model_validate({"tokens": {"light": {"primary": value}}})
+
+    for left_open in ("rgb(255 0 0", "'#ff0000", '"x', "/*", "red */", "#fff)", "a) (b", "'a\""):
+        with pytest.raises(ValueError, match="a value CSS cannot take"):
+            light(left_open)
+    for whole in (
+        "rgb(1 2 3)",
+        "oklch(0.7 0.1 20 / 50%)",
+        "calc((1px + 2px) * 2)",
+        "'a (b'",
+        "red /* ( */",
+    ):
+        assert light(whole).tokens["light"]["primary"] == whole
+
+
+def test_a_tab_that_connects_in_an_older_theme_is_sent_the_one_there_is(tmp_path: Path) -> None:
+    from starlette.testclient import TestClient
+
+    look = tmp_path / "theme.json"
+    look.write_text("{}")
+    app = mw.App("late", public=str(tmp_path))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("home"))
+
+    def commands(client: TestClient, stamp: str | None) -> list[str]:
+        """The commands a tab is sent before its page, when it says it is
+        drawn in this theme."""
+        with client.websocket_connect("/_mw/ws") as ws:
+            hello = {"type": "hello", "path": "/", "theme": stamp}
+            ws.send_text(json.dumps({"seq": 1, "msg": hello}))
+            said = []
+            while (msg := json.loads(ws.receive_text())["msg"])["type"] != "mount":
+                said += [msg["name"]] if msg["type"] == "command" else []
+            return said
+
+    old = app.theme.stamp()
+    assert app.theme.boot()["stamp"] == old == Theme().stamp()
+    with TestClient(app.asgi) as client:
+        assert "theme" not in commands(client, old)
+        app.theme = Theme(currency="USD")
+        assert app.theme.stamp() != old
+        assert "theme" in commands(client, old)
+        assert "theme" not in commands(client, app.theme.stamp())
+        # What draws nothing names no theme and is sent none.
+        assert "theme" not in commands(client, None)

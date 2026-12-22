@@ -39,6 +39,48 @@ minor versions, and a release says so here when it did.
   an optional field needs a choice for `None` to be emptied.
   `overrides={"/field": {"widget": "number"}}` keeps the input.
 
+- **A text that a handler turned down goes back.** An `Input`, a
+  `Textarea` and a `NumberInput` with `value=` and `on_change` show
+  Python's value again once the keyboard leaves them. They kept what was
+  typed. A handler that keeps the text somewhere other than where `value=`
+  reads it now sees the field go back. It stores the text there as well,
+  or the field takes `default=`. A text is not taken away when the handler
+  raised, or while a task it started is still running.
+- **The reasons a sign-in is refused are the theme's.** They were fixed
+  English, and are strings that start with `sign_in_` now. Some are worded
+  anew, for a test that reads the `reason` of `/_mw/auth/login`.
+- **`page.select` in a test raises for a key that no row has.** The handler
+  ran with an empty list.
+
+### Bug fixes
+
+- A `ui.Slider` in a tab that was closed at first shows its thumb when the
+  tab opens. It stayed hidden, from the mouse, the keyboard and a screen
+  reader.
+- Two forms on a page that have a field of the same name have an id each
+  for it. The label of the second form put the keyboard in the first.
+- `ui.Field` ties its label, help and error to the control in it. A screen
+  reader says them with the control, a press on the label goes to it, and
+  one with an `error` has the look of a wrong field in a form.
+- `app.reload_theme()` shows all of the new theme in an open tab, its
+  locale, currency, strings, logo and favicon too, which waited for the
+  page to be loaded again. A tab that connects after the change, or comes
+  back to a server that was started again, gets the new theme as well. A
+  font from a font service still waits for the page to be loaded again.
+- A theme token with a bracket, a quote or a comment that is left open is
+  refused. It took every token after it along.
+- The menu and the checkbox of a table's row are named after the row, by
+  what its first column says, as in "Actions for Ada".
+- The footer of a `ui.Card` in a `ui.Sortable` reaches the card's edge
+  under the grip.
+- The initials of a person without a picture are letters. Someone called
+  "Kai (kitchen)" was "K(".
+- A form that breaks a limit of its own and a rule of its model says both.
+- `TestClient(app.asgi)` in a test with a page of `TestApp` open leaves
+  that page open. It ended the page's session, and waited 40 seconds.
+- `page.settle` takes a page that is slow to draw as settled once it is
+  drawn. It said that something it cannot see was still running.
+
 ### Features
 
 - `ui.Checkbox`, `ui.Switch`, `ui.Spinner` and `ui.Separator` take their
@@ -61,6 +103,11 @@ minor versions, and a release says so here when it did.
 - A new page, What stays the same, says what an app can build on from one
   release to the next, how a change to it is announced, and what may change
   at any time.
+- Text says that `ui.Code` shows code without colors. It promised
+  highlighting, which there is none of.
+- Feedback says which tokens of the theme the colors of a highlight are,
+  and Testing how a route is tested next to an open page and how to find
+  the question among a page's own dialogs.
 - `millwork reference` lists what handlers get, the calls of a chat's turn,
   reply and thread, the session's `id`, `app` and files, and the rest of
   what the package exports. What it lists is what stays the same.

@@ -25,6 +25,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -293,7 +294,7 @@ class Session[S]:
         self._typed: str | None = None
         self._print_asked = False
         self._moves_heard: list[str] = []
-        self._events_heard: list[tuple[str, str]] = []
+        self._events_heard: list[tuple[str, str, bool]] = []
         # The component that is to get the keyboard once the next drawing
         # has gone out, by the name it was asked for with, and whether that
         # was said after another page was asked for, and so is for that one.
@@ -913,7 +914,7 @@ class Session[S]:
         # A component of the app's own waits to hear of an event it sent,
         # and is told at once of one that reached no handler.
         if event.tag is not None:
-            self.command("heard", node=event.node, tag=event.tag)
+            self.command("heard", node=event.node, tag=event.tag, through=True)
 
     def command(self, name: str, **args: Any) -> None:
         """An instruction to the tab: toast, navigate, clipboard."""
@@ -1499,7 +1500,10 @@ class Session[S]:
         On a session that is over it does not run at all, and there is no
         task to return."""
         self._tasks_started += 1
-        return self.scope.start(coro, what)
+        child = self.scope.start(coro, what)
+        if child is not None:
+            context.begins(child.done)
+        return child
 
     # ------------------------------------------------------------- tasks
 
@@ -1522,6 +1526,7 @@ class Session[S]:
             for existing in self.tasks:
                 if existing.key == key and not existing.done:
                     if not replace:
+                        context.begins(partial(getattr, existing, "done"))
                         return existing
                     existing.cancel()
         name = label or getattr(work, "__name__", None) or "task"
@@ -1534,6 +1539,7 @@ class Session[S]:
         # On a session that is over the scope starts nothing, and the task
         # ends as cancelled there and then.
         task._begin(work, args, kwargs, timeout, delay)
+        context.begins(lambda: task.done)
         if delay and not self.over:
             self.refresh()
         return task
@@ -1608,15 +1614,17 @@ class Session[S]:
             "result = await s.task(work), which runs a plain function in a thread",
         )
 
-    def _move_heard(self, event: Event) -> None:
+    def _move_heard(self, event: Event, through: bool) -> None:
         """A handler is done with a row that was dropped in a ``Sortable``,
         or with an event the tab waits to hear of, however it ended. The
-        tab is told so after the next drawing."""
+        tab is told so after the next drawing, and with ``through`` that the
+        page as drawn is the last word on it. A handler that raised, or left
+        work behind that may still store something, has not said that."""
         node = self.tree.nodes.get(event.node) if self.tree is not None else None
         if event.name == "move" and node is not None and node.type == "Sortable":
             self._moves_heard.append(event.node)
         if event.tag is not None:
-            self._events_heard.append((event.node, event.tag))
+            self._events_heard.append((event.node, event.tag, through))
 
     def _handler_ended(self, plan: Plan, before: int, event: Event) -> None:
         if plan.pressed:
@@ -1954,8 +1962,8 @@ class Session[S]:
             # drawing, so what a component then has from the page is the
             # page's answer to it.
             told, self._events_heard = self._events_heard, []
-            for node, tag in told:
-                self.command("heard", node=node, tag=tag)
+            for node, tag, through in told:
+                self.command("heard", node=node, tag=tag, through=through)
         self._send_marks()
 
     def _send_resets(self) -> None:
@@ -2476,7 +2484,16 @@ class Session[S]:
         issues: list[Issue] = []
         if isinstance(spec, Mapping):
             draft, issues = offered(spec, draft, initial, self.text)
-        if not issues:
+        if issues:
+            # What the form as it was drawn refuses, and next to it what the
+            # model does, so that a person hears of all of it at once. A
+            # validator may count on the limits that were broken here, so one
+            # that fails on them says nothing.
+            at = {issue.pointer for issue in issues}
+            with contextlib.suppress(Exception):
+                _, wrong = validate(form.model, draft, self.text)
+                issues += [issue for issue in wrong if issue.pointer not in at]
+        else:
             instance, issues = validate(form.model, draft, self.text)
         # How long a draft takes to check is for whoever wrote it to say, so
         # it counts as what reading its client costs.

@@ -8,7 +8,8 @@ import { cn } from "cn";
 import { has, placed } from "../lib";
 import { icon } from "../icons";
 import { t } from "../theme";
-import { Count, limitOf, PasswordInput, useDebounced, useOwned } from "./inputs";
+import { useInField } from "./in-field";
+import { Count, limitOf, PasswordInput, useDebounced, useOwned, useTurnedDown } from "./inputs";
 import { Button as UiButton, buttonVariants } from "@/components/ui/button";
 import { anchorProps } from "./anchor";
 import { Input as UiInput } from "@/components/ui/input";
@@ -100,9 +101,10 @@ export const Button: Renderer = ({ props, emit }) => {
 };
 
 // Input: on the wire `value` means server-owned (shown as is); `default` keeps a draft here.
-export const Input: Renderer = ({ props, emit }) => {
+export const Input: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "value");
-  const [current, setDraft, tell] = useOwned<string>(controlled, String(props.value ?? ""), String(props.default ?? ""));
+  const [current, setDraft, tell, giveUp] = useOwned<string>(controlled, String(props.value ?? ""), String(props.default ?? ""));
+  const { typing, say, onFocus, onBlur } = useTurnedDown(node.id, controlled, giveUp);
   const later = useDebounced(typeof props.debounce_ms === "number" ? props.debounce_ms : 250);
   const Prefix = icon(props.prefix_icon);
   const Clear = icon("x");
@@ -114,6 +116,7 @@ export const Input: Renderer = ({ props, emit }) => {
   const max = limitOf(props.max_length);
   const countId = useId();
   const counted = Boolean(props.counter);
+  const said = useInField({ about: counted ? countId : undefined });
   // The app's classes go on the field, or on the box around the field and
   // what decorates it. A count under it puts one more box around that,
   // which takes over the classes that place the field among its
@@ -125,9 +128,10 @@ export const Input: Renderer = ({ props, emit }) => {
   const fieldRef = useRef<HTMLInputElement>(null);
   const clear = () => {
     setDraft("");
+    typing();
     if (props.on_change) {
       tell("");
-      emit("change", "");
+      say("");
     }
     // The button goes away with the text, and the focus would go with it.
     fieldRef.current?.focus();
@@ -145,14 +149,17 @@ export const Input: Renderer = ({ props, emit }) => {
       // The keyboard is in it whenever it is put on the page: at the first
       // drawing, after a reload, in a dialog as it opens.
       autoFocus={Boolean(props.autofocus)}
-      aria-describedby={counted ? countId : undefined}
+      {...said}
+      onFocus={onFocus}
+      onBlur={onBlur}
       onChange={(e) => {
         const next = e.target.value;
         setDraft(next);
+        typing();
         if (props.on_change)
           later(() => {
             tell(next);
-            emit("change", next);
+            say(next);
           });
       }}
       onKeyDown={(e) => {

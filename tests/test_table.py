@@ -305,7 +305,7 @@ async def test_table_events_reach_handlers_as_sent(tmp_path) -> None:
         t = page.find("t")
         # A key is the tab's claim. One that names no row is left out, as a
         # tab still holds a row that the table has no more.
-        await page.select(t, ["b", "zzz"])
+        await page.event(t, "select", ["b", "zzz"])
         await page.event(t, "row_click", "a")
         await page.action(t, "open", "a")
         await page.event(t, "sort", [["id", "asc"]])

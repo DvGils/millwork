@@ -72,9 +72,9 @@ Text with **bold**, *italic*, `code` and a [link](https://example.com).
 ```
 
 ## Code
-<!-- keywords: syntax highlighting, snippet -->
+<!-- keywords: snippet, preformatted -->
 
-`ui.Code` shows a block of code with a `language` for highlighting, an
+`ui.Code` shows a block of code as it is, without colors, with an
 optional `title`, a copy button that `copyable` controls and is on by
 default, `wrap` for long lines and `max_height` to scroll past.
 

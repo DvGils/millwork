@@ -4040,6 +4040,352 @@ async def test_a_yes_or_no_question_is_an_alert_to_a_screen_reader() -> None:
             assert await comes_to(None) is None
 
 
+async def test_a_text_that_is_turned_down_goes_back_as_the_keyboard_leaves() -> None:
+    class Held(BaseModel):
+        word: str = "abc"
+        count: float | None = 4
+        slow: str = ""
+        asked: str = ""
+        broken: str = "start"
+        later: str = "abc"
+
+    told: list[Any] = []
+    app = mw.App("turned", state=Held, public=None)
+
+    def word(s: mw.Session[Held], value: str) -> None:
+        told.append(value)
+        if value.isalpha():
+            s.state.word = value
+
+    def count(s: mw.Session[Held], value: float | None) -> None:
+        told.append(value)
+        if value is not None and value < 100:
+            s.state.count = value
+
+    async def slow(s: mw.Session[Held], value: str) -> None:
+        await asyncio.sleep(0.4)
+        s.state.slow = value
+
+    def broken(s: mw.Session[Held], value: str) -> None:
+        told.append(value)
+        raise ConnectionError("the database is away")
+
+    def later(s: mw.Session[Held], value: str) -> None:
+        async def store() -> None:
+            await asyncio.sleep(0.5)
+            s.state.later = value
+            s.refresh()
+
+        s.spawn(store())
+
+    @app.page("/")
+    def home(s: mw.Session[Held]) -> ui.Component:
+        st = s.state
+        return ui.Page(
+            ui.Input(value=st.word, on_change=word, debounce_ms=30, key="word"),
+            ui.Textarea(value=st.word, on_change=word, debounce_ms=30, key="area"),
+            ui.NumberInput(value=st.count, on_change=count, key="count"),
+            ui.Input(value=st.slow, on_change=slow, debounce_ms=30, key="slow"),
+            ui.Input(value=st.broken, on_change=broken, debounce_ms=30, key="broken"),
+            ui.Input(value=st.later, on_change=later, debounce_ms=30, key="later"),
+            # It tells nothing as it is typed in, so nothing is turned down.
+            ui.Input(value=st.asked, on_submit=lambda s, v: told.append(v), key="asked"),
+            ui.Text(st.word, key="holds"),
+        )
+
+    def of(key: str) -> str:
+        return f"document.querySelector('[data-node=\"root/{key}\"] :is(input, textarea)')"
+
+    async def write(key: str, text: str, over: bool = False) -> None:
+        # A number field has no caret to place, and is typed over whole.
+        put = "e.select()" if over else "e.setSelectionRange(e.value.length, e.value.length)"
+        await page.read(f"(() => {{ const e = {of(key)}; e.focus(); {put}; }})()")
+        await page.tab.call("Input.insertText", text=text)
+
+    async def comes_to(key: str, value: str) -> str:
+        for _ in range(100):
+            if (now := await page.read(f"{of(key)}.value")) == value:
+                break
+            await asyncio.sleep(0.03)
+        return now
+
+    async def told_of(value: Any) -> None:
+        for _ in range(100):
+            if value in told:
+                return
+            await asyncio.sleep(0.03)
+        raise AssertionError(f"the page was not told of {value!r}: {told}")
+
+    leave = "document.activeElement.blur()"
+    async with Page(app) as page:
+        assert await shows(page, "abc")
+        for key in ("word", "area"):
+            told.clear()
+            await write(key, "1")
+            await told_of("abc1")
+            await page.rest()
+            # The next letter may make it right, so it stays while one is typing.
+            assert await page.read(f"{of(key)}.value") == "abc1"
+            await page.read(leave)
+            assert await comes_to(key, "abc") == "abc"
+        # What is taken stays, and the field that is left at once waits for it.
+        await write("word", "d")
+        await page.read(leave)
+        assert await shows(page, "abcd", '[data-node="root/holds"]')
+        assert await page.read(f"{of('word')}.value") == "abcd"
+        await write("slow", "later")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('slow')}.value") == "later"
+        await asyncio.sleep(0.6)
+        assert await page.read(f"{of('slow')}.value") == "later"
+        # A number, twice: the same one is turned down again.
+        for _ in range(2):
+            told.clear()
+            await write("count", "500", over=True)
+            await page.read(leave)
+            await told_of(500)
+            assert await comes_to("count", "4") == "4"
+        # Turned down with Enter, changed and changed back, then left.
+        told.clear()
+        await write("count", "500", over=True)
+        await page.key("Enter", 13)
+        await told_of(500)
+        await write("count", "5000", over=True)
+        await write("count", "500", over=True)
+        await page.read(leave)
+        assert await comes_to("count", "4") == "4"
+        # Without the page's word on it a text stays: the handler raised, or
+        # what stores the text is still at work.
+        await write("broken", " and a long paragraph")
+        await told_of("start and a long paragraph")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('broken')}.value") == "start and a long paragraph"
+        await write("later", "def")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('later')}.value") == "abcdef"
+        await write("later", "g")
+        await asyncio.sleep(1.2)
+        assert await page.read(f"{of('later')}.value") == "abcdefg"
+        await write("asked", "a question")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('asked')}.value") == "a question"
+
+
+async def test_labels_and_names_reach_the_control_they_are_for() -> None:
+    class Named(BaseModel):
+        name: str = Field("", title="Your name")
+
+    app = mw.App("labels", public=None)
+    controls: dict[str, ui.Component] = {
+        "text": ui.Input(value="a", key="text"),
+        "count": ui.Input(counter=True, key="count"),
+        "area": ui.Textarea(key="area"),
+        "number": ui.NumberInput(key="number"),
+        "select": ui.Select(options=["a"], key="select"),
+        "combo": ui.Combobox(options=["a"], key="combo"),
+        "several": ui.MultiSelect(options=["a"], default=["a"], key="several"),
+        "day": ui.DatePicker(value="2026-12-22", key="day"),
+        "color": ui.ColorPicker(value="#3b82f6", key="color"),
+        "slider": ui.Slider(value=3, key="slider"),
+        "radio": ui.RadioGroup(options=["a"], key="radio"),
+        "boxes": ui.CheckboxGroup(options=["a"], key="boxes"),
+        "toggles": ui.ToggleGroup(options=["a"], key="toggles"),
+        "switch": ui.Switch(key="switch"),
+    }
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            *(
+                ui.Field(c, label=f"The {n}", help="Help.", error="Wrong.", required=True, key=n)
+                for n, c in controls.items()
+            ),
+            ui.Field(ui.Checkbox("Of its own", key="own"), label="Around", key="around"),
+            ui.Field(
+                ui.Row(ui.Input(placeholder="First"), ui.Input(placeholder="Last")),
+                label="Both",
+                key="both",
+            ),
+            ui.Field(
+                ui.Dialog(ui.Input(placeholder="Inner", key="inner"), open=False, key="window"),
+                label="Outer",
+                error="Wrong.",
+                key="outer",
+            ),
+            ui.Field(
+                ui.Table(rows=[{"id": 1}], selection="rows", key="picks"), label="T", key="picked"
+            ),
+            ui.Form(Named, key="one"),
+            ui.Form(Named, key="two"),
+            ui.Table(
+                rows=[{"who": "Ada", "id": 1}, {"who": "Grace", "id": 2}],
+                columns=[ui.Column(key="who")],
+                row_actions=[ui.MenuItem(id="x", label="X")],
+                selection="rows",
+                on_action=lambda s, a: None,
+                key="table",
+            ),
+        )
+
+    # What a screen reader has of the control in a field: its name, what
+    # describes it, and whether it is wrong.
+    said = """((key) => {
+      const at = document.querySelector(`[data-node="root/${key}/${key}"]`);
+      const el = [...at.querySelectorAll('*')].find((e) => e.hasAttribute('aria-labelledby'));
+      const words = (name) => (el?.getAttribute(name) ?? '').split(' ').filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent ?? '?').join(' | ');
+      const wrong = el?.getAttribute('aria-invalid');
+      return el && [words('aria-labelledby'), words('aria-describedby'), wrong];
+    })"""
+    async with Page(app) as page:
+        assert await shows(page, "Grace")
+        for name in controls:
+            told = await page.read(f"{said}({json.dumps(name)})")
+            label = {"day": " | Dec 22, 2026", "color": " | #3B82F6"}.get(name, "")
+            about = "Wrong. | Help." + (" | 0" if name == "count" else "")
+            assert told == [f"The {name} *{label}", about, "true"], name
+        # A control that has words of its own is called by those.
+        assert await page.read(
+            "document.querySelector('[data-node=\"root/around/own\"] [role=checkbox]')"
+            ".getAttribute('aria-labelledby') !== null"
+            " && ![...document.querySelectorAll('[data-node=\"root/around/own\"] *')]"
+            ".some((e) => (e.getAttribute('aria-labelledby') ?? '').includes("
+            "document.querySelector('[data-node=\"root/around\"] label').id))"
+        )
+        # A press on the label goes to the control.
+        at = "document.activeElement.closest('[data-node]').dataset.node"
+        for name in ("area", "day"):
+            await page.read(f"document.querySelector('[data-node=\"root/{name}\"] label').click()")
+            assert await page.read(at) == f"root/{name}/{name}"
+        # Past the chips, to where one types.
+        await page.read("document.querySelector('[data-node=\"root/several\"] label').click()")
+        assert await page.read("document.activeElement.tagName") == "INPUT"
+        # The label of a switch presses it. One of several controls, of a
+        # table or of a checkbox with its own words changes nothing.
+        checked = "[...document.querySelectorAll('[role=switch], [role=checkbox]')]"
+        checked += ".filter((e) => e.getAttribute('aria-checked') === 'true').length"
+        for name, on in (("boxes", 0), ("picked", 0), ("around", 0), ("switch", 1)):
+            await page.read(f"document.querySelector('[data-node=\"root/{name}\"] label').click()")
+            await page.rest()
+            assert await page.read(checked) == on, name
+        # Two controls keep their own names, and the field is a group by its label.
+        both = "[...document.querySelectorAll('[data-node=\"root/both\"] input')]"
+        assert await page.read(f"{both}.some((e) => e.hasAttribute('aria-labelledby'))") is False
+        group = "document.querySelector('[data-node=\"root/both\"] [role=group]')"
+        named = f"document.getElementById({group}.getAttribute('aria-labelledby')).textContent"
+        assert await page.read(named) == "Both"
+        # Each form's label is for its own field.
+        ids = await page.read("[...document.querySelectorAll('form input')].map((e) => e.id)")
+        assert len(set(ids)) == 2
+        for form in ("one", "two"):
+            await page.read(f"document.querySelector('[data-node=\"root/{form}\"] label').click()")
+            assert await page.read(at) == f"root/{form}"
+        named = (
+            "[...document.querySelectorAll('[data-node=\"root/table\"] tbody [aria-label]')]"
+            ".map((e) => e.ariaLabel)"
+        )
+        assert await page.read(named) == [
+            *("Select row Ada", "Actions for Ada", "Select row Grace", "Actions for Grace")
+        ]
+
+
+async def test_a_slider_in_a_tab_that_was_closed_shows_its_thumb_when_it_opens() -> None:
+    app = mw.App("late", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            ui.Tabs(
+                ui.Tab(ui.Text("One"), id="a", label="First"),
+                ui.Tab(ui.Slider(value=30, key="slider"), id="b", label="Second"),
+            ),
+            ui.Sortable(
+                ui.Card(ui.Text("Body"), footer=ui.Text("Foot"), key="card"),
+                on_move=lambda s, move: None,
+                key="list",
+            ),
+        )
+
+    async with Page(app) as page:
+        assert await shows(page, "Foot")
+        await page.click("[role=tab]", "Second")
+        thumb = "getComputedStyle(document.querySelector('[data-slot=slider-thumb]')).visibility"
+        for _ in range(100):
+            if await page.read(thumb) == "visible":
+                break
+            await asyncio.sleep(0.05)
+        assert await page.read(thumb) == "visible"
+        # The band of a card's footer reaches the card's edge under the grip.
+        left = "document.querySelector('[data-slot=%s]').getBoundingClientRect().left"
+        assert await page.read(f"{left % 'card-footer'} - {left % 'card'}") <= 1
+
+
+async def test_a_theme_that_changes_reaches_all_of_an_open_tab(tmp_path) -> None:
+    look = tmp_path / "theme.json"
+    for name in "ab":
+        (tmp_path / f"{name}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    look.write_text(json.dumps({"logo": "/public/a.svg", "favicon": "/public/a.svg"}))
+    app = mw.App("live", public=str(tmp_path))
+
+    async def change(s: mw.Session[Any], _: Any) -> None:
+        look.write_text(
+            json.dumps(
+                {
+                    "logo": "/public/b.svg",
+                    "favicon": "/public/b.svg",
+                    "locale": "nl",
+                    "currency": "USD",
+                    "strings": {"search": "Find it", "cancel": "Leave it"},
+                    "tokens": {"light": {"background": "#00ff00"}},
+                }
+            )
+        )
+        assert await app.reload_theme()
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            ui.Logo(),
+            ui.Button("Change", key="change", on_click=change),
+            ui.Input(key="typed"),
+            ui.Text(s.text("cancel"), key="said"),
+            ui.Table(
+                rows=[{"id": 1, "amount": 1234.5}],
+                columns=[ui.Column(key="amount", format="currency")],
+                search=True,
+            ),
+        )
+
+    seen = """(() => [
+      getComputedStyle(document.body).backgroundColor,
+      document.querySelector('tbody td').innerText.replace(/\\s/g, ' '),
+      document.querySelector('[data-node$=Table] input').placeholder,
+      document.querySelector('img').getAttribute('src'),
+      document.querySelector('link[rel=icon]').getAttribute('href'),
+      document.querySelector('[data-node="root/said"]').textContent,
+    ])()"""
+    async with Page(app) as page:
+        assert await shows(page, "€1,234.50")
+        await page.read("document.querySelector('[data-node=\"root/typed\"] input').focus()")
+        await page.tab.call("Input.insertText", text="kept")
+        await page.press("Change")
+        after = ["rgb(0, 255, 0)", "US$ 1.234,50", "Find it", "/public/b.svg", "/public/b.svg"]
+        for _ in range(100):
+            if (now := await page.read(seen)) == [*after, "Leave it"]:
+                break
+            await asyncio.sleep(0.05)
+        assert now == [*after, "Leave it"]
+        # Drawn again, and nothing that was typed is lost.
+        assert (
+            await page.read("document.querySelector('[data-node=\"root/typed\"] input').value")
+            == "kept"
+        )
+
+
 async def test_a_slider_has_one_thumb_and_goes_back_when_the_page_keeps_its_value() -> None:
     class Dose(BaseModel):
         amount: float = Field(3, ge=0, le=10, json_schema_extra={"widget": "slider"})

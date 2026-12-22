@@ -8,6 +8,7 @@ import { useHiddenAbove } from "../veil";
 import { t } from "../theme";
 import { store, useMounts, useNode } from "../store";
 import { has, linkLook } from "../lib";
+import { FieldAround } from "./in-field";
 import { anchorProps, InSidebar } from "./anchor";
 import { useStickToEnd } from "../stick";
 import { ScrollArea as UiScrollArea } from "@/components/ui/scroll-area";
@@ -308,7 +309,10 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
           column that scrolled itself would first squeeze every child that
           clips its own overflow, a card for one, down to nothing. */}
       <div id={body} data-slot="dialog-body" className="-mx-4 -my-1 min-h-0 min-w-0 overflow-auto px-4 py-1 wrap-break-word">
-        <div className="flex flex-col gap-4">{children}</div>
+        {/* A dialog that is declared in a field is none of the field's. */}
+        <FieldAround.Provider value={null}>
+          <div className="flex flex-col gap-4">{children}</div>
+        </FieldAround.Provider>
       </div>
       {/* On a narrow screen the footer is a column, and a button of the
           page's own fills it. */}

@@ -53,10 +53,15 @@ def example(s):
 A choice that Python owns shows what Python holds. A switch or a select
 does not move when it is pressed, and changes when the handler changes
 the value. A slider follows the drag, and goes back when the handler
-kept the old value. Text is different. An `Input` or a `NumberInput`
-keeps what was typed until Python gives it another value, so that typing
-is never undone by an answer on its way. A handler that turns a text
-down calls `s.reset(key)`, which puts the field back to Python's value.
+kept the old value.
+
+A text field keeps what is typed for as long as the keyboard is in it, so
+that typing is never undone halfway. When the keyboard leaves an `Input`,
+a `Textarea` or a `NumberInput` whose `on_change` turned the text down,
+the field shows Python's value again. `s.reset(key)` puts it back at once.
+The text stays where nobody turned it down, which is when the handler
+raised, when a task it started is still running, and in a field with
+`on_submit` alone, which tells Python nothing as it is typed in.
 
 ## What a handler gets
 <!-- keywords: payload, validation, untrusted, tampering, crafted -->

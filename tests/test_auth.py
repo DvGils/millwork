@@ -847,7 +847,7 @@ def test_wrong_passwords_are_counted_and_a_failing_check_is_no_error_page(
         # and the name in another case is the same name.
         for tried in (right, {"username": "DEMIAN", "password": "pw"}):
             r = client.post("/_mw/auth/login", json=tried)
-            assert r.status_code == 429 and "too many wrong passwords" in r.json()["reason"]
+            assert r.status_code == 429 and "Too many wrong passwords" in r.json()["reason"]
         # Another name from the same place is not held back by it.
         other = {"username": "someone", "password": "x"}
         assert client.post("/_mw/auth/login", json=other).status_code == 401
@@ -870,7 +870,7 @@ def test_wrong_passwords_are_counted_and_a_failing_check_is_no_error_page(
         for _ in range(auth.Tries.PAIR + 2):
             r = client.post("/_mw/auth/login", json={"username": "new", "password": "pw"})
             assert r.status_code == 503
-        assert r.json() == {"reason": "sign-in is not working right now"}
+        assert r.json() == {"reason": "Signing in is not working right now."}
 
 
 def test_tries_sent_at_once_are_counted_as_they_start() -> None:

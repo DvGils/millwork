@@ -378,6 +378,12 @@ body.mw-dragging * {
 .mw-sortable-gripped > .mw-sortable-held > * > * {
     padding-left: 2.5rem !important;
 }
+/* The band of a card's footer goes on under the grip, to the card's edge,
+   and what stands in it lines up with the rest of the card. */
+.mw-sortable-gripped > .mw-sortable-held > * > * > [data-slot="card-footer"] {
+    margin-left: -2.5rem;
+    padding-left: calc(2.5rem + var(--card-spacing));
+}
 .mw-sortable-grip {
     position: absolute;
     z-index: 1;

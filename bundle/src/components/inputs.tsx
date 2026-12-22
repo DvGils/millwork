@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
+import { useInField } from "./in-field";
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { has, inRange, placed } from "../lib";
@@ -36,7 +37,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { holdBack, request, type Ongoing } from "../ws";
+import { emit as wsEmit, emitAsked, holdBack, request, type Ongoing } from "../ws";
 import { Label } from "@/components/ui/label";
 
 interface Opt {
@@ -102,7 +103,8 @@ export function PasswordInput({ className, type: _type, ...props }: React.Compon
 // starts at `initial` and is the component's own. A field that shows what is
 // typed before the server has it calls `tell` with each value it sends, so
 // that the server's answer to it does not wipe out what was typed since.
-export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: T) => void, (v: T) => void] {
+// `giveUp` shows the server's value again and waits for no answer any more.
+export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: T) => void, (v: T) => void, () => void] {
   const [draft, setDraft] = useState<T>(controlled ? value : initial);
   const key = JSON.stringify(value);
   const seen = useRef(key);
@@ -124,7 +126,68 @@ export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: 
     },
     [controlled],
   );
-  return [draft, setDraft, tell];
+  const held = useRef(value);
+  held.current = value;
+  const giveUp = useCallback(() => {
+    told.current = [];
+    setDraft(held.current);
+  }, []);
+  return [draft, setDraft, tell, giveUp];
+}
+
+// A text that the server owns and did not take. The field keeps what is
+// typed for as long as the keyboard is in it, since the next letter may make
+// it right. Once the keyboard has left and the page has had the last word on
+// what was typed, the field shows what the server holds. Without that word
+// the text stays: when the handler raised or left the storing to work that
+// still runs, when the connection went away, and in a field that tells the
+// server nothing as it is typed in. It is never lost to a mishap.
+export function useTurnedDown(node: string, owned: boolean, giveUp: () => void) {
+  const inside = useRef(false);
+  // The changes made by hand, counted: how many there were, up to which one
+  // the page has had its say, and up to which one the field went by that.
+  const typed = useRef(0);
+  const judged = useRef(0);
+  const settled = useRef(0);
+  const last = useRef<{ mine: number; through: boolean } | null>(null);
+  const settle = () => {
+    if (inside.current || judged.current !== typed.current || settled.current === typed.current) return;
+    settled.current = typed.current;
+    giveUp();
+  };
+  return {
+    typing: () => {
+      typed.current += 1;
+    },
+    say: (payload: unknown) => {
+      if (!owned) return wsEmit(node, "change", payload);
+      const told = { mine: typed.current, through: false };
+      last.current = told;
+      void emitAsked(node, "change", payload).then((through) => {
+        if (!through) return;
+        told.through = true;
+        judged.current = Math.max(judged.current, told.mine);
+        settle();
+      });
+    },
+    // The field holds again what it last said, so there is nothing to say:
+    // the word on that goes for this change too.
+    again: () => {
+      const told = last.current;
+      if (!told) return;
+      told.mine = typed.current;
+      if (told.through) judged.current = Math.max(judged.current, told.mine);
+    },
+    onFocus: () => {
+      inside.current = true;
+    },
+    // A window that loses the keyboard leaves it in the field, for when the
+    // person comes back.
+    onBlur: (e: React.FocusEvent) => {
+      inside.current = document.activeElement === e.currentTarget;
+      settle();
+    },
+  };
 }
 
 export interface Debounced {
@@ -165,6 +228,7 @@ export function useDebounced(ms: number): Debounced {
 export const Select: Renderer = ({ props, emit }) => {
   const items = opts(props.options);
   const controlled = has(props, "value");
+  const said = useInField();
   const [current, setDraft] = useOwned<string | null>(controlled, (props.value as string | null) ?? null, (props.default as string | null) ?? null);
   // What the closed field shows for the chosen option, icon included.
   // The chosen option as the trigger shows it, cut with three dots where
@@ -202,6 +266,7 @@ export const Select: Renderer = ({ props, emit }) => {
       disabled={Boolean(props.disabled)}
     >
       <SelectTrigger
+        {...said}
         className={cn("w-full", clearable && "pr-8", props.cls as string)}
         onKeyDownCapture={() => {
           // Until the key has been dealt with, which is within this task.
@@ -245,11 +310,13 @@ export const Select: Renderer = ({ props, emit }) => {
 
 export const Checkbox: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "checked");
+  const said = useInField({ named: Boolean(props.label) });
   const [current, setDraft] = useOwned<boolean>(controlled, Boolean(props.checked), Boolean(props.default_checked));
   const id = `cb-${node.id}`;
   return (
     <div className={cn("flex items-start gap-2", props.cls as string)}>
       <UiCheckbox
+        {...said}
         id={id}
         checked={current}
         disabled={Boolean(props.disabled)}
@@ -271,11 +338,13 @@ export const Checkbox: Renderer = ({ node, props, emit }) => {
 
 export const Switch: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "checked");
+  const said = useInField({ named: Boolean(props.label) });
   const [current, setDraft] = useOwned<boolean>(controlled, Boolean(props.checked), Boolean(props.default_checked));
   const id = `sw-${node.id}`;
   return (
     <div className={cn("flex items-center gap-2", props.cls as string)}>
       <UiSwitch
+        {...said}
         id={id}
         checked={current}
         disabled={Boolean(props.disabled)}
@@ -314,13 +383,15 @@ export function Count({ id, length, max }: { id?: string; length: number; max?: 
 
 // Text controls: a controlled one shows the server's value and emits each change
 // (debounced); an uncontrolled one keeps its draft and emits the same way.
-export const Textarea: Renderer = ({ props, emit }) => {
+export const Textarea: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "value");
-  const [current, setDraft, tell] = useOwned<string>(controlled, String(props.value ?? ""), String(props.default ?? ""));
+  const [current, setDraft, tell, giveUp] = useOwned<string>(controlled, String(props.value ?? ""), String(props.default ?? ""));
+  const { typing, say, onFocus, onBlur } = useTurnedDown(node.id, controlled, giveUp);
   const later = useDebounced(typeof props.debounce_ms === "number" ? props.debounce_ms : 250);
   const max = limitOf(props.max_length);
   const countId = useId();
   const counted = Boolean(props.counter);
+  const said = useInField({ about: counted ? countId : undefined });
   // With a count under it the field is in a box. The box takes over the
   // classes that place the field among its neighbours, and the field keeps
   // the rest, so a class does with a count what it does without one.
@@ -335,17 +406,20 @@ export const Textarea: Renderer = ({ props, emit }) => {
       disabled={Boolean(props.disabled)}
       readOnly={Boolean(props.read_only)}
       autoFocus={Boolean(props.autofocus)}
-      aria-describedby={counted ? countId : undefined}
+      {...said}
+      onFocus={onFocus}
+      onBlur={onBlur}
       // In the box the field takes the height there is, for a box that was
       // given more than the field asks for.
       className={cn(props.autosize ? "field-sizing-content" : "resize-y", counted ? cn("grow", rest) : (props.cls as string))}
       onChange={(e) => {
         const next = e.target.value;
         setDraft(next);
+        typing();
         if (props.on_change)
           later(() => {
             tell(next);
-            emit("change", next);
+            say(next);
           });
       }}
       onKeyDown={(e) => {
@@ -357,9 +431,10 @@ export const Textarea: Renderer = ({ props, emit }) => {
             // cleared the value would do it a round trip later, on top of
             // what was typed meanwhile.
             setDraft("");
+            typing();
             if (props.on_change) {
               tell("");
-              emit("change", "");
+              say("");
             }
           }
         }
@@ -375,9 +450,10 @@ export const Textarea: Renderer = ({ props, emit }) => {
   );
 };
 
-export const NumberInput: Renderer = ({ props, emit }) => {
+export const NumberInput: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
-  const [current, setDraft, tell] = useOwned<string>(
+  const said = useInField();
+  const [current, setDraft, tell, giveUp] = useOwned<string>(
     controlled,
     props.value === null || props.value === undefined ? "" : String(props.value),
     typeof props.default === "number" ? String(props.default) : "",
@@ -393,21 +469,27 @@ export const NumberInput: Renderer = ({ props, emit }) => {
   useEffect(() => {
     sent.current = undefined;
   }, [props.value]);
+  const { typing, say, again, onFocus, onBlur } = useTurnedDown(node.id, controlled, () => {
+    // The same number may be tried again.
+    sent.current = undefined;
+    giveUp();
+  });
   const start = controlled ? props.value : props.default;
   const report = () => {
     if (!props.on_change) return;
     const typed = parse(current);
     const value = inRange(typed, props.min, props.max, typeof start === "number" ? start : null);
     if (value !== typed) setDraft(String(value));
-    if (sent.current !== undefined && sent.current === value) return;
+    if (sent.current !== undefined && sent.current === value) return again();
     sent.current = value;
     // As the server's value reads here: a number as text, none as no text.
     tell(value === null ? "" : String(value));
-    emit("change", value);
+    say(value);
   };
   return (
     <div className={cn("flex items-center gap-2", props.cls as string)} data-press="">
       <UiInput
+        {...said}
         type="number"
         value={current}
         min={typeof props.min === "number" ? props.min : undefined}
@@ -416,8 +498,15 @@ export const NumberInput: Renderer = ({ props, emit }) => {
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
         disabled={Boolean(props.disabled)}
         autoFocus={Boolean(props.autofocus)}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={report}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          typing();
+        }}
+        onFocus={onFocus}
+        onBlur={(e) => {
+          report();
+          onBlur(e);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter") report();
         }}
@@ -436,6 +525,7 @@ export const NumberInput: Renderer = ({ props, emit }) => {
 // until one is moved to, and Enter with none lit takes the text as typed.
 export const Combobox: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "value");
+  const said = useInField();
   const [current, setDraft] = useOwned<string | null>(controlled, (props.value as string | null) ?? null, (props.default as string | null) ?? null);
   const remote = Boolean(props.on_search);
   const staticItems = opts(props.options);
@@ -523,6 +613,7 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
       disabled={Boolean(props.disabled)}
     >
       <ComboboxInput
+        {...said}
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
         showClear={Boolean(props.clearable) && current !== null}
         className={cn("w-full", props.cls as string)}

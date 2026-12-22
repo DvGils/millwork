@@ -6,6 +6,7 @@
 
 import { Component as ReactComponent, memo, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useNode, usePageOf, useResetEpoch, type Node } from "./store";
+import { usePushedTheme } from "./theme";
 import { emit as wsEmit, emitHeard } from "./ws";
 import { registry } from "./components";
 import { CustomComponent } from "./custom";
@@ -24,6 +25,7 @@ export type Renderer = (p: RenderProps) => ReactNode;
 export const Render = memo(function Render({ id }: { id: string }) {
   const node = useNode(id);
   const epoch = useResetEpoch(id);
+  usePushedTheme();
   // A part of the page body is drawn anew on another page, though it has
   // the id of one that was here: a form does not carry what was typed into
   // it from one page to the next.

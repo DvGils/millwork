@@ -430,7 +430,8 @@ function OneField({ f, base, schemaBase, ctx }: { f: FieldSpec; base: string; sc
   const errors = ctx.issueFor(pointer);
   const invalid = errors.length > 0;
   const set = (v: unknown) => ctx.update(pointer, v);
-  const id = `f${pointer.replace(/[^a-zA-Z0-9]/g, "_")}`;
+  // The form is part of it: another on the page may have a field of the name.
+  const id = `f-${ctx.node}${pointer}`.replace(/[^a-zA-Z0-9-]/g, "_");
 
   if (f.widget === "hidden") return null;
 

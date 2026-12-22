@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../theme", () => ({ applyTheme: vi.fn(), t: (k: string) => k }));
+vi.mock("../theme", () => ({ applyTheme: vi.fn(), theme: () => ({ stamp: "blue" }), t: (k: string) => k }));
 vi.mock("../store", () => ({ store: { mount: vi.fn(), patch: vi.fn(), reset: vi.fn() } }));
 vi.mock("../custom", () => ({ invalidate: vi.fn() }));
 vi.mock("../tailwind-runtime", () => ({ ensureTailwindRuntime: vi.fn(() => Promise.resolve()), needsRuntime: () => false, runtimeLoaded: () => true }));
@@ -86,6 +86,7 @@ describe("ws request layer", () => {
     const s = last();
     s.open();
     expect(s.json()[0].msg.timezone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(s.json()[0].msg.theme).toBe("blue");
   });
 
   it("a duplicate numbered message after a reply is still dropped", async () => {

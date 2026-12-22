@@ -150,6 +150,8 @@ def example(s):
 
 The color is `red`, `orange`, `yellow`, `green`, `blue`, `pink` or
 `primary`, each a color of the theme, or a hex code for a brand's own.
+They come from the theme's tokens, red from `destructive` and orange from
+`chart-2`, so a theme with a palette of its own draws them in that.
 Without one it is blue.
 `style=` is `solid`, `pulse` or `trace`, and someone who asked their
 system for less motion gets `solid`. `label=` puts a short word on the

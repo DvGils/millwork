@@ -5,6 +5,7 @@ import type { Renderer } from "../render";
 import { Render, Slot } from "../render";
 import { useHiddenAbove } from "../veil";
 import { emitHeard, useStatus } from "../ws";
+import { FieldAround, useInField } from "./in-field";
 import { useMounts, useNode } from "../store";
 import { cn } from "cn";
 import { has } from "../lib";
@@ -323,11 +324,13 @@ export const Collapsible: Renderer = ({ props, children, emit }) => {
 export const RadioGroup: Renderer = ({ node, props, emit }) => {
   const items = opts(props.options);
   const controlled = has(props, "value");
+  const said = useInField();
   const [draft, setDraft] = useDraft<string | null>(controlled, (props.value as string) ?? null, (props.default as string | null) ?? null);
   return (
     <div className={cn("flex flex-col gap-2", props.cls as string)}>
       {props.label ? <Label>{String(props.label)}</Label> : null}
       <UiRadioGroup
+        {...said}
         value={draft}
         disabled={Boolean(props.disabled)}
         onValueChange={(v) => {
@@ -357,6 +360,7 @@ export const RadioGroup: Renderer = ({ node, props, emit }) => {
 export const CheckboxGroup: Renderer = ({ node, props, emit }) => {
   const items = opts(props.options);
   const controlled = has(props, "value");
+  const said = useInField();
   const [draft, setDraft] = useDraft<string[]>(controlled, (props.value as string[]) ?? [], (props.default as string[]) ?? []);
   const toggle = (value: string, on: boolean) => {
     const next = on ? [...draft.filter((v) => v !== value), value] : draft.filter((v) => v !== value);
@@ -364,7 +368,7 @@ export const CheckboxGroup: Renderer = ({ node, props, emit }) => {
     if (props.on_change) emit("change", next);
   };
   return (
-    <div className={cn("flex flex-col gap-2", props.cls as string)}>
+    <div role="group" {...said} className={cn("flex flex-col gap-2", props.cls as string)}>
       {props.label ? <Label>{String(props.label)}</Label> : null}
       {items.map((o) => {
         const id = `cg-${node.id}-${o.value}`;
@@ -392,9 +396,11 @@ export const ToggleGroup: Renderer = ({ props, emit }) => {
   const multiple = Boolean(props.multiple);
   const toArray = (v: unknown): string[] => (Array.isArray(v) ? (v as string[]) : typeof v === "string" ? [v] : []);
   const controlled = has(props, "value");
+  const said = useInField();
   const [draft, setDraft] = useDraft<string[]>(controlled, toArray(props.value), toArray(props.default));
   return (
     <UiToggleGroup
+      {...said}
       multiple={multiple}
       value={draft}
       size={props.size === "sm" ? "sm" : props.size === "lg" ? "lg" : "default"}
@@ -457,7 +463,9 @@ export const Sheet: Renderer = ({ node, props, children, emit }) => {
         <div className="h-7 shrink-0" />
       ) : null}
       <div data-slot="sheet-body" className="min-h-0 min-w-0 overflow-auto px-4 pb-4 wrap-break-word">
-        <div className="flex flex-col gap-4">{children}</div>
+        <FieldAround.Provider value={null}>
+          <div className="flex flex-col gap-4">{children}</div>
+        </FieldAround.Provider>
       </div>
     </SheetContent>
   </UiSheet>
@@ -466,6 +474,7 @@ export const Sheet: Renderer = ({ node, props, children, emit }) => {
 
 export const Slider: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "value");
+  const said = useInField();
   const min = typeof props.min === "number" ? props.min : 0;
   const max = typeof props.max === "number" ? props.max : 100;
   const [draft, setDraft] = useDraft<number>(controlled, Number(props.value ?? min), typeof props.default === "number" ? props.default : min);
@@ -480,6 +489,7 @@ export const Slider: Renderer = ({ node, props, emit }) => {
   const moved = useRef(0);
   const slider = (
     <UiSlider
+      {...said}
       value={draft}
       min={min}
       max={max}

@@ -500,6 +500,8 @@ class App:
         # What runs for as long as the app does and is simply stopped with it.
         self.background = Scope("background")
         self.stopping = False
+        # How many pages a test's harness has open on the app right now.
+        self.pages_in_a_test = 0
         # Where the tabs of a sign-in that is ending are to go, as ``on_logout``
         # says or is still being asked, and when it was asked: one answer for
         # all of a sign-in's tabs, and for a straggler a moment later.
@@ -788,6 +790,15 @@ class App:
 
     @contextlib.asynccontextmanager
     async def _lifespan(self, app: Starlette) -> AsyncIterator[None]:
+        if self.pages_in_a_test:
+            # A test has pages of this app open and calls it over HTTP as
+            # well. The app runs already, and stopping it is the test's.
+            was, self.ready = self.ready, True
+            try:
+                yield
+            finally:
+                self.ready = was
+            return
         if self.threads is not None:
             asyncio.get_running_loop().set_default_executor(
                 ThreadPoolExecutor(max_workers=self.threads, thread_name_prefix="millwork")
@@ -1138,8 +1149,17 @@ class App:
 
     def _push_theme(self) -> None:
         """Send the theme to every open tab, which also fetches its stylesheet anew."""
+        boot = self.theme.boot()
         for session in list(self.sessions.values()):
-            session.command("theme", css=self.theme.css(session.base), boot=self.theme.boot())
+            self.show_theme(session, boot)
+            # For the framework's words that are said here and not in the
+            # tab. The session may be another loop's: a route's in a test.
+            session._nudge()
+
+    def show_theme(self, session: Session[Any], boot: dict[str, Any] | None = None) -> None:
+        """Send a session's tab the theme there is."""
+        css = self.theme.css(session.base)
+        session.command("theme", css=css, boot=boot or self.theme.boot())
 
     async def _favicon(self, request: Request) -> Any:
         if self.theme.favicon:
@@ -1243,7 +1263,7 @@ class App:
         if error is None and revoked:
             # Signed in until the app's recheck said otherwise: the page says
             # so, where a first visit gets no reason at all.
-            error = "Access denied."
+            error = self.theme.text("sign_in_denied")
         if error is None and self.auth.proxy_identity(request):
             error = self.theme.text("proxy_denied")
         boot = {
@@ -1306,7 +1326,8 @@ class App:
             if request.scope.get("millwork.revoked"):
                 # Signed in, and no longer welcome: the cookie goes, and the
                 # login page says why instead of looking like a first visit.
-                response = self.auth._login_redirect(request, address, "Access denied.")
+                refused = self.theme.text("sign_in_denied")
+                response = self.auth._login_redirect(request, address, refused)
                 self.auth.clear_cookie(request, response)
                 return response
             login = f"{base}{PREFIX}/login?{urlencode({'next': address})}"
