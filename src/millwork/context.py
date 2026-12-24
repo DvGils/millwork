@@ -81,9 +81,28 @@ def off_visit(token: object) -> None:
     _visit.reset(token)  # type: ignore[arg-type]
 
 
+# The component whose event the running handler is for, by its node, also in
+# what that handler started. None for work that no event began.
+_node: ContextVar[str | None] = ContextVar("millwork_node", default=None)
+
+
+def node() -> str | None:
+    return _node.get()
+
+
+def on_node(node_id: str | None) -> object:
+    """Say whose event the work that runs from here on is for; returns the
+    token for ``off_node``."""
+    return _node.set(node_id)
+
+
+def off_node(token: object) -> None:
+    _node.reset(token)  # type: ignore[arg-type]
+
+
 # The variables that say whose the running work is: a session's, a visit's,
 # a handler's, a task's.
-_whose: list[ContextVar[Any]] = [_session, _auth, _visit, begun]
+_whose: list[ContextVar[Any]] = [_session, _auth, _visit, _node, begun]
 
 
 def says_whose[V: ContextVar[Any]](var: V) -> V:

@@ -292,8 +292,11 @@ async def turn(s: Session[Any], plan: Plan) -> None:
     if plan.visit is not None and plan.visit != s.visit:
         # The page it was meant for has been left.
         return
+    if not s.still_offers(plan):
+        return
     token = context.bind(s)
     began = context.on_visit(s.visit)
+    pressed = context.on_node(plan.event.node if plan.event is not None else None)
     rejected = False
     # Whether the handler did all it was going to do: it raised nothing, and
     # nothing it started is still at work.
@@ -329,6 +332,7 @@ async def turn(s: Session[Any], plan: Plan) -> None:
     except Exception as exc:
         _report(s, plan, exc)
     finally:
+        context.off_node(pressed)
         context.off_visit(began)
         context.unbind(token)
     if plan.event is not None:

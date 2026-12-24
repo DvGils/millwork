@@ -5,11 +5,13 @@ import asyncio
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
+from starlette.responses import PlainTextResponse
 
 import millwork as mw
 from millwork import ui
@@ -334,14 +336,12 @@ async def test_a_press_is_drawn_at_once_and_the_next_waits(
     await turns()
     assert wire.types().count("patch") == 1 and count_shown() == "1"
 
-    # Two more right behind it wait for the rest of that time, and are one
-    # patch.
-    session.event(Event(node="root/inc", name="click"))
+    # One more right behind it waits for the rest of that time.
     session.event(Event(node="root/inc", name="click"))
     await turns()
     assert wire.types().count("patch") == 1 and session._render_due
     await asyncio.sleep(quiet * 1.25)
-    assert wire.types().count("patch") == 2 and count_shown() == "3"
+    assert wire.types().count("patch") == 2 and count_shown() == "2"
     await over(session)
 
 
@@ -466,19 +466,318 @@ async def test_a_press_right_behind_typing_is_answered_at_once(
     await over(session)
 
 
-async def test_of_presses_in_line_the_first_is_drawn_at_once_and_the_rest_together(
+async def test_of_presses_in_line_each_goes_by_what_the_one_before_it_did(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sys.modules[Session.__module__], "RENDER_COALESCE_SECONDS", 0.2)
     drawn: list[Any] = []
     wire = Wire()
     session = await open_session(draft_app(tmp_path, drawn), wire)
+    # What a press did may have taken away what the next one asks for, so the
+    # page is drawn in between. The last drawing waits its time.
     for _ in range(3):
         session.event(Event(node="root/more", name="click"))
     await turns()
-    assert [d[:2] for d in drawn] == [(0, 0), (1, 1)]
+    assert [d[:2] for d in drawn] == [(0, 0), (1, 1), (2, 2)]
     await asyncio.sleep(0.3)
-    assert [d[:2] for d in drawn] == [(0, 0), (1, 1), (3, 3)]
+    assert [d[:2] for d in drawn] == [(0, 0), (1, 1), (2, 2), (3, 3)]
+    await over(session)
+
+
+class Desk(BaseModel):
+    rows: list[str] = ["a", "b", "c"]
+    done: list[str] = []
+    busy: bool = False
+    text: str = ""
+
+
+def desk_app(tmp_path: Path) -> mw.App:
+    """Buttons whose handlers take a moment and then take away what was
+    pressed, each in its own way."""
+    app = mw.App("desk", state=Desk, public=None, bundle_dir=tmp_path)
+
+    async def work(s: mw.Session[Desk], what: str) -> None:
+        await asyncio.sleep(0.01)
+        s.state.done.append(what)
+
+    async def once(s: mw.Session[Desk], _: Any) -> None:
+        await work(s, "once")
+        s.state.busy = True
+
+    async def with_a_task(s: mw.Session[Desk], _: Any) -> None:
+        s.state.busy = True
+        await s.task(asyncio.sleep, 0.01)
+        s.state.done.append("task")
+
+    async def create(s: mw.Session[Desk], _: Any) -> None:
+        await work(s, "created")
+        s.navigate("/made")
+
+    async def sure(s: mw.Session[Desk], _: Any) -> None:
+        if await s.confirm("Sure?"):
+            await work(s, "sure")
+
+    async def act(s: mw.Session[Desk], action: ui.RowAction) -> None:
+        await work(s, action.key)
+        s.state.rows.remove(action.key)
+
+    async def save(s: mw.Session[Desk], _: Any) -> None:
+        await work(s, "saved")
+
+    async def count(s: mw.Session[Desk], _: Any) -> None:
+        await work(s, "+1")
+
+    def drop(at: int) -> Any:
+        async def dropped(s: mw.Session[Desk], _: Any) -> None:
+            await work(s, s.state.rows[at])
+            s.state.rows.pop(at)
+
+        return dropped
+
+    @app.page("/")
+    def home(s: mw.Session[Desk]) -> Any:
+        busy = s.state.busy
+        return ui.Page(
+            ui.Button("once", key="off", disabled=busy, on_click=once),
+            ui.Button("once", key="gone", on_click=once) if not busy else None,
+            ui.Button("once", key="hidden", hidden=busy, on_click=once),
+            ui.Button("task", key="loading", loading=busy, on_click=with_a_task),
+            ui.Button("create", key="create", on_click=create),
+            ui.Button("sure", key="sure", on_click=sure),
+            ui.Button("sure", key="confirm", confirm="Sure?", on_click=sure),
+            ui.Button("+1", key="count", on_click=count),
+            *(ui.Button(r, key=f"row-{r}", on_click=drop(i)) for i, r in enumerate(s.state.rows)),
+            ui.Table(
+                rows=[{"id": r, "name": r} for r in s.state.rows],
+                key="table",
+                row_actions=[ui.MenuItem(id="remove", label="Remove")],
+                on_action=act,
+            ),
+            ui.Form(Draft, key="form", disabled=busy, on_submit=save),
+            ui.Input(
+                value=s.state.text, key="text", on_change=lambda s, v: setattr(s.state, "text", v)
+            )
+            if not busy
+            else None,
+        )
+
+    @app.page("/made")
+    def made(s: mw.Session[Desk]) -> Any:
+        return ui.Page(ui.Text("made", key="made"))
+
+    return app
+
+
+def pressed(key: str, name: str = "click", payload: Any = None) -> Event:
+    return Event(node=f"root/{key}", name=name, payload=payload)
+
+
+async def until(session: Session[Any], came: Callable[[], bool]) -> None:
+    """Wait for something the session's handlers do, then draw it."""
+    async with asyncio.timeout(5):
+        while not came():  # noqa: ASYNC110
+            await asyncio.sleep(0.005)
+    await flush(session)
+
+
+async def idle(session: Session[Any]) -> None:
+    """Wait for every handler that was started to be done."""
+    await until(session, lambda: not session.inflight)
+
+
+@pytest.mark.parametrize(
+    ("first", "done"),
+    [
+        (pressed("off"), ["once"]),
+        (pressed("gone"), ["once"]),
+        (pressed("hidden"), ["once"]),
+        (pressed("loading"), ["task"]),
+        (pressed("create"), ["created"]),
+        (pressed("row-a"), ["a"]),
+        (pressed("table", "action", ["remove", "a"]), ["a"]),
+        # Nothing took this one away, so both presses count.
+        (pressed("count"), ["+1", "+1"]),
+    ],
+)
+async def test_the_second_press_of_a_double_click_finds_what_the_first_one_left(
+    tmp_path: Path, first: Event, done: list[str]
+) -> None:
+    session = await open_session(desk_app(tmp_path), Wire())
+    deaf: list[str] = []
+    session.on_unheard = lambda event, why: deaf.append(event.node)
+    # Both came in before the handler of the first was done.
+    session.event(first)
+    session.event(first)
+    await idle(session)
+    assert session.state.done == done
+    assert deaf == [first.node] * (2 - len(done))
+    await over(session)
+
+
+class Order(BaseModel):
+    name: str = ""
+    lines: list[str] = []
+    paid: int = 0
+    saved: list[str] = []
+
+
+def order_app(tmp_path: Path) -> mw.App:
+    """A page without a key on it. What stands under the lines, the notice
+    and the warning has another id each time one of them comes or goes."""
+    app = mw.App("order", state=Order, public=None, bundle_dir=tmp_path)
+
+    def name(s: mw.Session[Order], text: str) -> None:
+        s.state.name = text
+
+    async def line(s: mw.Session[Order], text: str | None) -> None:
+        await asyncio.sleep(0.01)
+        s.state.lines.append(text or "a line")
+
+    async def pay(s: mw.Session[Order], _: Any) -> None:
+        await asyncio.sleep(0.01)
+        s.state.paid += 1
+
+    async def export(s: mw.Session[Order], _: Any) -> None:
+        await asyncio.sleep(0.01)
+        s.navigate("/export.csv")
+
+    def save(s: mw.Session[Order], _: Any) -> None:
+        s.state.saved.append(s.state.name)
+
+    @app.page("/")
+    def home(s: mw.Session[Order]) -> Any:
+        return ui.Page(
+            ui.Input(value=s.state.name, on_change=name),
+            ui.Alert("Give it a name", tone="warning") if not s.state.name else None,
+            *([ui.Alert("Paid")] if s.state.paid else []),
+            *(ui.Text(text) for text in s.state.lines),
+            ui.Button("Add a line", on_click=line),
+            ui.Button("Pay", on_click=pay, disabled=s.state.paid > 0),
+            ui.Button("Save", on_click=save),
+            ui.Button("Export", on_click=export),
+            ui.Input(placeholder="A line", clear_on_submit=True, on_submit=line),
+        )
+
+    @app.page("/next")
+    def following(s: mw.Session[Order]) -> Any:
+        return ui.Page(ui.Text("next"))
+
+    async def exported(request: Any) -> PlainTextResponse:
+        return PlainTextResponse("a,b")
+
+    app.route("/export.csv", exported)
+    return app
+
+
+def at(session: Session[Any], **props: Any) -> str:
+    """The id of the one component that has these props now."""
+    [found] = [n.id for n in session.tree.nodes.values() if props.items() <= n.props.items()]
+    return found
+
+
+async def test_a_press_finds_its_button_where_it_has_moved_to(tmp_path: Path) -> None:
+    session = await open_session(order_app(tmp_path), Wire())
+
+    async def send(*events: Event) -> None:
+        for event in events:
+            session.event(event)
+        await idle(session)
+
+    # The button is a place further down for the second press.
+    add = Event(node=at(session, label="Add a line"), name="click")
+    await send(add, add)
+    assert session.state.lines == ["a line", "a line"]
+    # So is a field that takes one text after another.
+    field = at(session, placeholder="A line")
+    await send(
+        Event(node=field, name="submit", payload="one"),
+        Event(node=field, name="submit", payload="two"),
+    )
+    assert session.state.lines[2:] == ["one", "two"]
+    # One that has moved and is disabled is no more to be pressed than one
+    # that stayed where it was.
+    pay = Event(node=at(session, label="Pay"), name="click")
+    save = Event(node=at(session, label="Save"), name="click")
+    await send(pay, pay, save)
+    assert session.state.paid == 1 and len(session.state.saved) == 1
+    await over(session)
+
+
+async def test_a_press_is_heard_before_the_person_goes_on_by_a_link(tmp_path: Path) -> None:
+    session = await open_session(order_app(tmp_path), Wire())
+    # The page is left by the person, who had pressed Save before that.
+    session.event(Event(node=at(session, label="Add a line"), name="click"))
+    session.event(Event(node=at(session, label="Save"), name="click"))
+    session.navigate("/next")
+    await until(session, lambda: session.path == "/next")
+    assert session.state.saved == [""]
+    await over(session)
+
+
+async def test_a_press_is_heard_behind_one_that_fetches_a_file(tmp_path: Path) -> None:
+    session = await open_session(order_app(tmp_path), Wire())
+    # A route of the app's is no page, so the session stays where it is.
+    session.event(Event(node=at(session, label="Export"), name="click"))
+    session.event(Event(node=at(session, label="Save"), name="click"))
+    await idle(session)
+    assert session.path == "/" and session.state.saved == [""]
+    await over(session)
+
+
+@pytest.mark.parametrize("key", ["sure", "confirm"])
+async def test_a_double_click_asks_its_question_once(tmp_path: Path, key: str) -> None:
+    session = await open_session(desk_app(tmp_path), Wire())
+    session.event(pressed(key))
+    session.event(pressed(key))
+    await flush(session)
+    assert len(session._asks) == 1
+    # Another button is heard while the question is open, and this one is
+    # heard again once it is answered.
+    session.event(pressed("count"))
+    await until(session, lambda: session.state.done == ["+1"])
+    for ask in list(session._asks.values()):
+        ask.future.set_result(None)
+    await idle(session)
+    session.event(pressed(key))
+    await flush(session)
+    assert len(session._asks) == 1
+    await over(session)
+
+
+async def test_a_submit_that_came_too_late_can_be_sent_again(tmp_path: Path) -> None:
+    wire = Wire()
+    session = await open_session(desk_app(tmp_path), wire)
+    session.event(pressed("off"))
+    session.event(pressed("form", "submit", {"text": "a"}))
+    await idle(session)
+    # The form was disabled in front of it. It waits for no answer any more.
+    assert session.state.done == ["once"]
+    told = [m["args"] for m in wire.messages if m.get("name") == "unheard"]
+    assert told == [{"node": "root/form"}]
+    await over(session)
+
+
+async def test_a_value_that_waited_is_kept_whatever_the_page_has_become(tmp_path: Path) -> None:
+    session = await open_session(desk_app(tmp_path), Wire())
+    session.event(pressed("off"))
+    session.event(pressed("text", "change", "typed"))
+    await idle(session)
+    # The field is gone by now. What was typed in it was typed.
+    assert "root/text" not in session.tree.nodes and session.state.text == "typed"
+    await over(session)
+
+
+async def test_what_changed_beside_the_session_is_for_the_handler_to_find(
+    tmp_path: Path,
+) -> None:
+    session = await open_session(desk_app(tmp_path), Wire())
+    # Someone else did it a moment ago, and this page is not drawn yet. The
+    # handler can say so, where a press that is dropped says nothing.
+    session.state.busy = True
+    session.refresh()
+    session.event(pressed("off"))
+    await idle(session)
+    assert session.state.done == ["once"]
     await over(session)
 
 

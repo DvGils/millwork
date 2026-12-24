@@ -12,7 +12,7 @@ import { invalidate, syncVersions } from "./custom";
 import { ensureTailwindRuntime, needsRuntime, runtimeLoaded } from "./tailwind-runtime";
 import { markdownLoaded, needsMarkdown, preloadMarkdown } from "./components/markdown";
 import { keepScrollInHistory, restoreScroll, scrollFromHistory, watchScroll } from "./scroll";
-import { focusNode } from "./pointing";
+import { dropFocus, focusOnceDrawn } from "./pointing";
 import { marks, parseMarks } from "./marks";
 import { feed, forgetReplies } from "./replies";
 import type { Chunk } from "./stream";
@@ -526,6 +526,9 @@ function apply(m: ServerMessage) {
         });
         break;
       }
+      // The keyboard may still wait for something on the page that goes.
+      // Where this page wants it is said behind the page itself.
+      dropFocus();
       store.mount(m.root, m.nodes, m.title, anotherPage);
       anotherPage = false;
       // A page brings its marks. The ones there were are the last page's.
@@ -704,6 +707,9 @@ function command(name: string, args: Record<string, unknown>) {
     case "form_issues":
       window.dispatchEvent(new CustomEvent("mw:form-issues", { detail: { node: String(args.node), issues: args.issues ?? [] } }));
       break;
+    case "unheard":
+      window.dispatchEvent(new CustomEvent("mw:unheard", { detail: { node: String(args.node) } }));
+      break;
     case "moved":
       window.dispatchEvent(new CustomEvent("mw:moved", { detail: { node: String(args.node) } }));
       break;
@@ -716,18 +722,9 @@ function command(name: string, args: Record<string, unknown>) {
     case "marks":
       marks.set(parseMarks(args.list));
       break;
-    case "focus": {
-      // After two frames: the drawing that came just before is on the page
-      // by then, a dialog it opened included.
-      const id = String(args.id);
-      const field = typeof args.field === "string" ? args.field : undefined;
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          if (!focusNode(id, field)) console.warn("millwork: nothing in", id, field ?? "", "takes the keyboard");
-        }),
-      );
+    case "focus":
+      focusOnceDrawn(String(args.id), typeof args.field === "string" ? args.field : undefined);
       break;
-    }
     default:
       console.warn("millwork: unknown command", name, args);
   }

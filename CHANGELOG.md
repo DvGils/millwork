@@ -69,9 +69,26 @@ minor versions, and a release says so here when it did.
   anew, for a test that reads the `reason` of `/_mw/auth/login`.
 - **`page.select` in a test raises for a key that no row has.** The handler
   ran with an empty list.
+- **A press is checked again when its turn comes.** One that waits behind
+  another handler is dropped when that handler has disabled or hidden its
+  button, taken it off the page or gone to another page. The second click
+  of a double click on a slow button ran the handler again, so an order was
+  paid twice and a button that creates something and opens it created two.
+  A handler that asks a question asks it once. Two quick presses on a
+  button that stays as it is still both count.
 
 ### Bug fixes
 
+- `justify="around"` and `justify="evenly"` of a `ui.Row` and a `ui.Stack`
+  are drawn, and so are `tone="accent"` of a `ui.Text` and `accent` and
+  `muted` of a `ui.Stat`. They did nothing.
+- `s.focus` waits for a custom component that is still loading. The
+  keyboard was put nowhere on the first load of a page. Someone who has
+  begun to type or to press by then is left where they are.
+- A button with `loading=True` takes no press that was already on its way
+  when it began to turn.
+- A form that was disabled while its submit was on its way can be sent
+  again once it is enabled. Its button stayed grey.
 - What is wrong with a custom component is said with the component's name,
   and a mistake in its syntax with the line.
 - A custom component can be a `memo` or a `forwardRef`. It was said to have
@@ -124,6 +141,8 @@ minor versions, and a release says so here when it did.
 
 ### The manual
 
+- State and handlers says what becomes of a second press while the first
+  is at work.
 - A new page, What stays the same, says what an app can build on from one
   release to the next, how a change to it is announced, and what may change
   at any time.

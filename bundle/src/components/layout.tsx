@@ -31,6 +31,8 @@ const justifyClass: Record<string, string> = {
   center: "justify-center",
   end: "justify-end",
   between: "justify-between",
+  around: "justify-around",
+  evenly: "justify-evenly",
 };
 
 export const Page: Renderer = ({ node, props, children }) => {
@@ -110,6 +112,7 @@ const textVariant: Record<string, string> = {
 export const toneText: Record<string, string> = {
   muted: "text-muted-foreground",
   primary: "text-primary",
+  accent: "text-accent-foreground",
   destructive: "text-destructive",
   success: "text-success",
   warning: "text-warning",

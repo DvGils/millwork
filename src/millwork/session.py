@@ -95,6 +95,9 @@ class Want:
     path: str
     first: bool = False
     done: asyncio.Future[None] | None = None
+    own: bool = False
+    """Whether the app's code for this session asked for it, where the
+    others come from the tab, a link or the back button, or from outside."""
 
 
 @dataclass
@@ -120,6 +123,11 @@ class Plan:
     Any other event tells of what the tab shows already, a value typed, a
     row chosen, a panel folded, and keeping that is all its handler has to
     do. What a custom component emits is its own to mean."""
+    offered: tuple[Tree, int] | None = None
+    """For an event that asks for something to be done, the page that
+    offered it, and how much of the app's code had run for the session when
+    that was drawn. None for one that tells of a value, which is heard
+    whatever the page has become since."""
     more: dict[str, Any] = field(default_factory=dict)
 
 
@@ -346,6 +354,8 @@ class Session[S]:
         # a wait the session knows of. While it stands still, nothing on the
         # loop has written to the state but what was running already.
         self._runs = 0
+        # What that count was when the page was last drawn.
+        self._runs_drawn = 0
         self._noop_watch: tuple[str, int] | None = None
         self._threads: dict[str, Thread] = {}
 
@@ -662,7 +672,7 @@ class Session[S]:
                 self.post(ServerError(message=self.text("too_many_actions"), fatal=False))
             done.set_result(None)
             return done
-        self._wanted.append(Want(path, done=done))
+        self._wanted.append(Want(path, done=done, own=context.current() is self))
         # Work that asks for another page goes there with it: what it
         # says from here on is not for the page it began on.
         context.on_visit(None)
@@ -911,6 +921,10 @@ class Session[S]:
         node = self.tree.nodes.get(event.node) if self.tree is not None else None
         if event.name == "move" and node is not None and node.type == "Sortable":
             self.command("moved", node=event.node)
+        # A form waits for an answer to its submit, and can be sent again
+        # once it hears that there is none coming.
+        if event.name == "submit" and node is not None and node.type == "Form":
+            self.command("unheard", node=event.node)
         # A component of the app's own waits to hear of an event it sent,
         # and is told at once of one that reached no handler.
         if event.tag is not None:
@@ -1645,7 +1659,7 @@ class Session[S]:
             # A handler is waiting on the answer, so the question goes in
             # front of the page and not at the foot of it.
             asked = Dialog(asked, open=True, on_close=_noop)
-        ask = _Ask(request=request, component=asked, future=self._loop.create_future())
+        ask = _Ask(request, asked, self._loop.create_future(), by=context.node())
         self._asks[request] = ask
         self._refresh_now()
         return ask
@@ -1891,6 +1905,7 @@ class Session[S]:
         self._form_issues = {}
         self._starts = {}
         failed_before = self.tree is not None and self.tree is self._failure
+        self._runs_drawn = self._runs
         try:
             tree = self._page_tree()
         except Exception as exc:
@@ -1989,6 +2004,7 @@ class Session[S]:
         if self.tree is None or self.tree is self._failure:
             self._mount()
             return
+        self._runs_drawn = self._runs
         tree = self._build()
         if tree is None:
             # Not at some later drawing that works, whenever that is. What
@@ -2304,17 +2320,10 @@ class Session[S]:
             return None
         if self._asks and self._answer_ask(event, component):
             return None
-        veil = offers.veiled(self.tree, event.node, isinstance(component, Custom))
-        if veil is not None:
-            log.debug("event %r on node %r dropped, which %s", event.name, event.node, veil)
-            self._unheard(event, veil)
-            return None
-        if getattr(component, "disabled", False) and not _despite_disabled(component, event):
-            log.debug("event %s on disabled node %s dropped", event.name, event.node)
-            self._unheard(event, "is disabled")
-            return None
-        if isinstance(component, Form) and component.read_only and event.name == "submit":
-            self._unheard(event, "is read-only")
+        shut = _shut(self.tree, component, event)
+        if shut is not None:
+            log.debug("event %r on node %r dropped, which %s", event.name, event.node, shut)
+            self._unheard(event, shut)
             return None
         payload = event.payload
 
@@ -2419,7 +2428,75 @@ class Session[S]:
             visit=self.visit,
             typed=event.name == "change" and isinstance(component, Input | Textarea),
             pressed=_is_press(component, event.name),
+            offered=(self.tree, self._runs_drawn)
+            if _asks_for_something(component, event.name)
+            else None,
         )
+
+    def still_offers(self, plan: Plan) -> bool:
+        """Whether the page still offers what a press asked for, now that
+        the press has its turn. For whoever holds the turn.
+
+        A press that waited was made on the page as it was before the
+        handlers in front of it ran. One of them may have disabled its
+        button, taken its row away, asked a question or gone to another
+        page, as the first press of a double click does, and then there is
+        nothing left to press.
+
+        The page is not drawn for what someone else has changed in the
+        meantime. That is for the handler to find, which can say so, where a
+        press that is dropped says nothing."""
+        event = plan.event
+        if plan.offered is None or event is None:
+            return True
+        page, runs = plan.offered
+        why: str | None
+        if any(self._leads_away(want) for want in self._wanted):
+            # The page may have no way to show what the handler that asked
+            # for the other one has left in state.
+            why = "is on a page that is being left"
+        elif any(ask.by == event.node for ask in self._asks.values()):
+            why = "has asked a question that is still open"
+        elif runs == self._runs:
+            return True
+        else:
+            if self._render_due and self._runs_drawn != self._runs:
+                self.render()
+            why = self._withdrawn(event, page)
+        if why is None:
+            return True
+        log.debug("event %r on node %r came too late, which %s", event.name, event.node, why)
+        self._unheard(event, why)
+        return False
+
+    def _leads_away(self, want: Want) -> bool:
+        """Whether a handler of this page has left it with that. A person
+        who follows a link has not taken back what they pressed before, and
+        a route of the app's leaves the session on its page."""
+        return want.own and not self.app.serves(marks.spelled(want.path.partition("#")[0]))
+
+    def _withdrawn(self, event: Event, page: Tree) -> str | None:
+        """Why the page as it is drawn now does not offer what an event asks
+        for that was taken on an earlier drawing of it, or None when it
+        does."""
+        at = self.tree.now_at(event.node, page) if self.tree is not None else None
+        if at is None:
+            return "is no longer on the page"
+        if not self.bring_up(at) or self.tree is None:
+            return "is in a part of the page that cannot be built"
+        component = self.tree.components.get(at)
+        if component is None:
+            return "is no longer on the page"
+        shut = _shut(self.tree, component, event.model_copy(update={"node": at}))
+        if shut is not None:
+            return shut
+        if self.tree.handler(at, event.name) is None:
+            return f"has no handler for {event.name}"
+        try:
+            offers.given(self.tree, self.tree.nodes[at], event.name, event.payload)
+        except offers.Refused as refused:
+            return str(refused)
+        return None
 
     def _note_starts(self, tree: Tree) -> None:
         """Keep what each form of a tree opens with, next to the last few
@@ -2659,6 +2736,8 @@ class _Ask:
     request: str
     component: Component
     future: asyncio.Future[Any]
+    by: str | None = None
+    """The component whose handler asked it, by its node."""
 
 
 class _ConfirmDialog(Dialog):
@@ -2716,6 +2795,28 @@ def _is_press(component: Component, event: str) -> bool:
         return False
     # A menu closes at a choice, and a table's ``select`` is rows ticked.
     return event in _PRESSES or (event == "select" and isinstance(component, DropdownMenu))
+
+
+def _asks_for_something(component: Component, event: str) -> bool:
+    """Whether an event asks for something to be done, where the others tell
+    of a value: a press, and what closes a window, a form or an alert."""
+    if isinstance(component, Custom):
+        return False
+    return event in ("close", "cancel", "dismiss") or _is_press(component, event)
+
+
+def _shut(tree: Tree, component: Component, event: Event) -> str | None:
+    """Why a component of a page takes no such event as the page is drawn, or
+    None when it does."""
+    veil = offers.veiled(tree, event.node, isinstance(component, Custom))
+    if veil is not None:
+        return veil
+    for off in ("disabled", "loading"):
+        if getattr(component, off, False) and not _despite_disabled(component, event):
+            return f"is {off}"
+    if isinstance(component, Form) and component.read_only and event.name == "submit":
+        return "is read-only"
+    return None
 
 
 def _noop(*args: Any, **kwargs: Any) -> None:

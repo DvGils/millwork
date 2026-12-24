@@ -271,8 +271,17 @@ export const Form: Renderer = ({ node, props, emit }) => {
       setSubmitting(false);
       if (d.issues.length === 0) setDirty(false);
     };
+    // The page did not take the submit: it is not answered, and what was
+    // filled in can be sent again.
+    const onUnheard = (e: Event) => {
+      if ((e as CustomEvent<{ node: string }>).detail.node === node.id) setSubmitting(false);
+    };
     window.addEventListener("mw:form-issues", onIssues);
-    return () => window.removeEventListener("mw:form-issues", onIssues);
+    window.addEventListener("mw:unheard", onUnheard);
+    return () => {
+      window.removeEventListener("mw:form-issues", onIssues);
+      window.removeEventListener("mw:unheard", onUnheard);
+    };
   }, [node.id]);
 
   // An issue for a place with no field of its own, one tag of a list of

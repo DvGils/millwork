@@ -61,6 +61,25 @@ def example(s):
 from its examples, as the [Welcome](/) page explains. An app declares the
 model itself, as the next section shows.
 
+A press that comes in while another handler runs waits for it, and is
+checked again when its turn comes. When the button is disabled, hidden or
+gone by then, or a handler has gone to another page, the press is dropped.
+So a handler that takes its time disables its button in state, and a double
+click runs it once.
+
+```python
+async def pay(s, _):
+    await charge(s.state.order)
+    s.state.paid = True
+
+
+ui.Button("Pay", on_click=pay, disabled=s.state.paid)
+```
+
+A handler that waits for a task lets other handlers run meanwhile, so it
+sets what disables the button before it waits. Two presses on a button
+that stays as it is both count. What goes to `on_change` is always heard.
+
 A handler that raises shows "Something went wrong." as a toast and puts
 the traceback in the log. The page stays as it was. A handler that needs
 to ask first uses `s.confirm` or `s.ask`, both on the

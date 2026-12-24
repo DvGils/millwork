@@ -8,13 +8,14 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 import pytest
 from pydantic import BaseModel, Field
 
 import millwork as mw
 from millwork import ui
+from millwork.nodes import Tone
 from millwork.shot import _SETTLE, STILL, ShotError, _served, _Tab, find_browser, find_browsers
 from millwork.theme import Theme
 
@@ -2596,6 +2597,158 @@ async def test_a_table_that_fills_scrolls_in_the_room_left_and_cuts_a_long_colum
         await page.rest()
         summary = "document.querySelector(\"[data-node$='/t']\").lastElementChild.textContent"
         assert f"{count // 2} of {count} rows" in await page.read(summary)
+
+
+async def test_a_form_that_was_not_heard_can_be_sent_again() -> None:
+    class Desk(BaseModel):
+        closed: bool = False
+        saved: int = 0
+
+    class Name(BaseModel):
+        name: str = "Ada"
+
+    app = mw.App("late", state=Desk, public=None)
+
+    async def close(s: mw.Session[Desk], _: Any) -> None:
+        await asyncio.sleep(0.3)
+        s.state.closed = True
+
+    def reopen(s: mw.Session[Desk], _: Any) -> None:
+        s.state.closed = False
+
+    def save(s: mw.Session[Desk], doc: Name) -> None:
+        s.state.saved += 1
+
+    @app.page("/")
+    def home(s: mw.Session[Desk]) -> ui.Component:
+        return ui.Page(
+            ui.Button("Close", on_click=close),
+            ui.Button("Reopen", on_click=reopen),
+            ui.Form(Name, on_submit=save, disabled=s.state.closed, submit="Save", key="form"),
+            ui.Text(f"saved {s.state.saved}"),
+        )
+
+    async with Page(app) as page:
+        # The form is sent while the handler that closes it is at work.
+        await page.read(
+            "[...document.querySelectorAll('button')]"
+            ".filter((b) => ['Close', 'Save'].includes(b.textContent)).forEach((b) => b.click())"
+        )
+        await asyncio.sleep(0.5)
+        await page.rest()
+        assert await shows(page, "saved 0")
+        await page.press("Reopen")
+        await page.press("Save")
+        assert await shows(page, "saved 1")
+
+
+async def test_the_keyboard_waits_for_a_component_that_is_on_its_way(tmp_path: Any) -> None:
+    folder = tmp_path / "components"
+    folder.mkdir()
+    for name in ("Box", "Crate"):
+        (folder / f"{name}.jsx").write_text(
+            "export default ({ props, children }) =>"
+            " <div><button>{props.says}</button>{children}</div>;",
+            encoding="utf-8",
+        )
+
+    class Shown(BaseModel):
+        box: bool = False
+        crate: bool = False
+
+    app = mw.App("late", state=Shown, public=None, components=folder)
+
+    def show(what: str, name: str) -> Any:
+        def shown(s: mw.Session[Shown], _: Any) -> None:
+            setattr(s.state, what, True)
+            s.focus(name)
+
+        return shown
+
+    @app.page("/")
+    def home(s: mw.Session[Shown]) -> ui.Component:
+        return ui.Page(
+            ui.Button("Show the box", on_click=show("box", "box")),
+            ui.Button("Show the crate", on_click=show("crate", "inside")),
+            ui.Custom("Box", props={"says": "In the box"}, key="box") if s.state.box else None,
+            ui.Custom("Crate", ui.Input(key="inside"), props={"says": "In the crate"}, key="crate")
+            if s.state.crate
+            else None,
+        )
+
+    # What the page fetches for a component is held until it is let through.
+    hold = """(() => { const fetched = window.fetch; let let_go;
+      const held = new Promise((go) => (let_go = go)); window.letThrough = let_go;
+      window.fetch = (...asked) => String(asked[0]).includes("/components/")
+        ? held.then(() => fetched(...asked)) : fetched(...asked); })()"""
+    active = (
+        "(() => { const e = document.activeElement;"
+        " return (e.tagName === 'BUTTON' && e.textContent) || e.tagName; })()"
+    )
+
+    async def there(page: Page, says: str) -> None:
+        await page.read("letThrough()")
+        assert await shows(page, says)
+        await page.rest()
+
+    async with Page(app) as page:
+        await page.read(hold)
+        await page.press("Show the box")
+        assert await page.read(active) == "BODY"
+        await there(page, "In the box")
+        assert await page.read(active) == "In the box"
+
+    # A field that is held by such a component waits with it.
+    async with Page(app) as page:
+        await page.read(hold)
+        await page.press("Show the crate")
+        await there(page, "In the crate")
+        assert await page.read(active) == "INPUT"
+
+    # Someone who went on meanwhile keeps the keyboard where it is.
+    async with Page(app) as page:
+        await page.read(hold)
+        await page.press("Show the box")
+        await page.key("Tab", 9)
+        assert await page.read(active) == "Show the box"
+        await there(page, "In the box")
+        assert await page.read(active) == "Show the box"
+
+
+async def test_every_tone_and_every_way_to_set_out_children_is_drawn() -> None:
+    app = mw.App("looks", public=None)
+    tones = get_args(Tone)
+    made: dict[str, dict[str, ui.Component]] = {
+        "Text tone": {t: ui.Text("x", tone=t) for t in tones},
+        "Stat tone": {t: ui.Stat(label="x", value="1", tone=t) for t in tones},
+        "Icon tone": {t: ui.Icon("star", tone=t) for t in tones},
+        "Card tone": {t: ui.Card(ui.Text("x"), tone=t) for t in tones},
+        "Row justify": {j: ui.Row(ui.Text("x"), justify=j) for j in get_args(ui.Justify)},
+        "Stack justify": {j: ui.Stack(ui.Text("x"), justify=j) for j in get_args(ui.Justify)},
+        "Row align": {a: ui.Row(ui.Text("x"), align=a) for a in get_args(ui.Align)},
+        "Stack align": {a: ui.Stack(ui.Text("x"), align=a) for a in get_args(ui.Align)},
+    }
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            *(
+                ui.Stack(c, cls=f"look-{n}-{m}")
+                for n, looks in enumerate(made.values())
+                for m, c in enumerate(looks.values())
+            )
+        )
+
+    async with Page(app) as page:
+        for n, (what, looks) in enumerate(made.items()):
+            drawn = await page.read(
+                f"[...document.querySelectorAll('[class*=look-{n}-]')]"
+                '.map((e) => e.innerHTML.replace(/data-node="[^"]*"/g, \'\'))'
+            )
+            same: dict[str, list[str]] = {}
+            for value, html in zip(looks, drawn, strict=True):
+                same.setdefault(html, []).append(value)
+            assert [v for v in same.values() if len(v) > 1] == [], what
 
 
 async def test_a_forms_button_turns_when_its_submit_takes_a_moment() -> None:

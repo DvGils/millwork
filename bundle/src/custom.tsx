@@ -8,10 +8,11 @@
 
 import { mw } from "./lib";
 import * as React from "react";
-import { useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import type { Node } from "./store";
 import { imports } from "./imports";
 import { missingIcons } from "./icons";
+import { coming } from "./pointing";
 import { fileUrl, request } from "./ws";
 import { ensureTailwindRuntime } from "./tailwind-runtime";
 import { ChatContext, type ChatApi } from "./chat-context";
@@ -221,6 +222,14 @@ export function CustomComponent({
       alive = false;
     };
   }, [node.type, tick]);
+
+  // Taken back in the same step that puts what it draws on the page.
+  const drawsNothing = !Comp && !error;
+  useLayoutEffect(() => {
+    if (!drawsNothing) return;
+    coming.add(node.id);
+    return () => void coming.delete(node.id);
+  }, [node.id, drawsNothing]);
 
   // `cls` and `hidden` are the wrapper's, as for any component; the
   // component gets the props the app gave it.

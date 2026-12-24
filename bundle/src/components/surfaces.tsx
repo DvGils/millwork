@@ -433,8 +433,7 @@ export const Icon: Renderer = ({ props }) => {
   const Drawn = icon(props.name);
   if (!Drawn) return null;
   const size = props.size === "lg" ? "size-6" : props.size === "sm" ? "size-3" : "size-4";
-  const tone = props.tone === "accent" ? "text-accent-foreground" : props.tone ? toneText[String(props.tone)] : undefined;
-  const drawn = <Drawn className={cn("shrink-0", size, tone, props.cls as string)} />;
+  const drawn = <Drawn className={cn("shrink-0", size, toneText[String(props.tone)], props.cls as string)} />;
   if (!props.label) return drawn;
   return (
     <span role="img" aria-label={String(props.label)} className="inline-flex">
@@ -513,7 +512,6 @@ export const Grid: Renderer = ({ props, children }) => {
 
 export const Stat: Renderer = ({ props }) => {
   const Icon = icon(props.icon);
-  const tone = String(props.tone ?? "");
   const delta = typeof props.delta === "number" ? props.delta : null;
   const trend = Array.isArray(props.trend) ? (props.trend as unknown[]).filter((v): v is number => typeof v === "number") : [];
   // The delta's colour says whether the move is welcome, not which way it went.
@@ -530,7 +528,7 @@ export const Stat: Renderer = ({ props }) => {
       </div>
       <div className="flex items-end justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-2">
-          <div className={cn("text-2xl font-semibold tabular-nums", tone === "destructive" && "text-destructive", tone === "success" && "text-success", tone === "warning" && "text-warning", tone === "primary" && "text-primary")}>
+          <div className={cn("text-2xl font-semibold tabular-nums", toneText[String(props.tone)])}>
             {String(props.value ?? "")}
           </div>
           {delta !== null ? (
