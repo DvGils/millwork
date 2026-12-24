@@ -12,6 +12,11 @@
 #   github-release  makes the GitHub release from the changelog section for
 #                   the version and starts the docs deploy.
 #
+# A pre-release, such as 1.0.0rc1, goes the same way with three differences.
+# Its notes are the changelog section of the version it leads to, its GitHub
+# release is marked as a pre-release, and the hosted manual stays at the
+# release that `pip install millwork` gives.
+#
 # The wheel and the release notes pass from job to job as artifacts, and any
 # job of a run can replace an artifact. So the wheel job gives their hashes
 # as its outputs, which no other job can set, and a job that takes them
@@ -82,6 +87,7 @@ jobs:
     outputs:
       wheel: ${{ steps.hashes.outputs.wheel }}
       notes: ${{ steps.hashes.outputs.notes }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     defaults:
       run:
         shell: bash
@@ -105,6 +111,7 @@ jobs:
           fi
 
       - name: The tag is the version in pyproject.toml
+        id: version
         run: |
           version="$(uv version --short)"
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
@@ -112,6 +119,13 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_ENV"
+          if [[ "$version" =~ ^([0-9.]+)(a|b|rc)[0-9]+$ ]]; then
+            echo "section=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "section=$version" >> "$GITHUB_ENV"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build the wheel
         run: |
@@ -139,12 +153,12 @@ jobs:
       - name: Release notes from CHANGELOG.md
         run: |
           mkdir notes
-          awk -v ver="$version" '
+          awk -v ver="$section" '
             /^## / { if (found) exit; if ($2 == ver) { found=1; next } }
             found { print }
           ' CHANGELOG.md > notes/RELEASE_NOTES.md
           if [ ! -s notes/RELEASE_NOTES.md ]; then
-            echo "CHANGELOG.md has no section for $version" >&2
+            echo "CHANGELOG.md has no section for $section" >&2
             exit 1
           fi
           cat notes/RELEASE_NOTES.md
@@ -260,15 +274,18 @@ jobs:
       # A release that is already there is left as it is, so this job can be
       # run again when only the step after this one failed.
       - name: GitHub release
+        env:
+          PRERELEASE: ${{ needs.wheel.outputs.prerelease }}
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             echo "the release $GITHUB_REF_NAME exists"
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.whl --title "millwork ${GITHUB_REF_NAME#v}" --notes-file notes/RELEASE_NOTES.md
+            gh release create "$GITHUB_REF_NAME" dist/*.whl --title "millwork ${GITHUB_REF_NAME#v}" --notes-file notes/RELEASE_NOTES.md --prerelease="$PRERELEASE"
           fi
 
       # A release this job creates starts no other workflow on its own: GitHub
       # does not chain runs made with the workflow token. The deploy is asked
       # for by name, which is the one kind of start that is allowed.
       - name: Deploy the docs
+        if: needs.wheel.outputs.prerelease == 'false'
         run: gh workflow run deploy-docs.yml --ref "$GITHUB_REF_NAME" -f "version=${GITHUB_REF_NAME#v}"
