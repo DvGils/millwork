@@ -217,6 +217,10 @@ async def test_what_is_under_a_message(app):
 ```
 
 The `value` of feedback is `"up"`, `"down"` or `None` to take it back.
+`page.find(ui.Dialog)` finds the first dialog of the page, open or not.
+In a page with a dialog of its own, `page.find(ui.Dialog, open=True)`
+finds the question.
+
 An event that names no message of the chat, or an action the chat does
 not have, fails the test like any other the page does not take.
 
@@ -248,6 +252,10 @@ def test_the_export_is_its_makers_alone(app):
     with TestClient(app.asgi) as client:
         assert client.get("/reports/1.pdf").status_code == 404
 ```
+
+The client starts and stops the app, unless a page of `TestApp` is open.
+Then the app is running already, and a test can call a route and see what
+the page makes of it.
 
 ## What the tab would have seen
 

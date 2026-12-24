@@ -2,7 +2,7 @@
 // a strip for the hue, the hex code and the page's own colors. What is dragged
 // shows at once and reaches the page when it is let go.
 
-import { type CSSProperties, type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { has } from "../lib";
@@ -10,6 +10,7 @@ import { icon } from "../icons";
 import { t } from "../theme";
 import { type Hsv, parseHex, placed, toHex } from "../color";
 import { ANSWERED_WITHIN } from "../owned";
+import { type Said, useInField } from "./in-field";
 import { useOwned } from "./inputs";
 import { Button as UiButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -86,6 +87,7 @@ export function ColorPickerControl({
   invalid,
   waits,
   id,
+  inField,
 }: {
   value: string | null;
   onChange: (next: string | null) => void;
@@ -99,6 +101,8 @@ export function ColorPickerControl({
   disabled?: boolean;
   invalid?: boolean;
   id?: string;
+  // What the ui.Field around it says of it.
+  inField?: Said;
 }) {
   const [open, setOpen] = useState(false);
   // A form holds whatever its document does, so what is no hex code is no
@@ -219,6 +223,7 @@ export function ColorPickerControl({
             disabled={disabled}
             aria-invalid={invalid || undefined}
             aria-label={name ? `${name}, ${said}` : undefined}
+            {...inField}
             className={cn(!compact && "justify-start gap-2 px-2 font-normal", !compact && !hex && "text-muted-foreground")}
           />
         }
@@ -301,9 +306,12 @@ export function ColorPickerControl({
 export const ColorPicker: Renderer = ({ props, emit }) => {
   const controlled = has(props, "value");
   const [current, setDraft] = useOwned<string | null>(controlled, (props.value as string | null) ?? null, (props.default as string | null) ?? null);
+  const id = useId();
   return (
     <div className={props.cls as string}>
       <ColorPickerControl
+        id={id}
+        inField={useInField({ itself: id })}
         value={current}
         swatches={Array.isArray(props.swatches) ? (props.swatches as string[]) : undefined}
         compact={Boolean(props.compact)}

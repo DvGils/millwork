@@ -53,12 +53,14 @@ export function Logo({ className }: { className?: string }) {
   return <img src={safeUrl(src, { image: true })} alt="" className={cn("h-8 w-auto", className)} />;
 }
 
-function initials(name: string): string {
+// The first letter of the first two words, whatever stands before it: a
+// bracket or a quote is no initial.
+export function initials(name: string): string {
   return name
     .split(/\s+/)
+    .map((word) => word.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase())
     .filter(Boolean)
     .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() ?? "")
     .join("");
 }
 

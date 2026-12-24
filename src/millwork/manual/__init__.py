@@ -505,7 +505,9 @@ def specimen(view: ui.Component, source: str) -> ui.Component:
     return ui.Stack(
         ui.Stack(
             view,
-            cls="overflow-x-auto rounded-t-lg border border-b-0 bg-muted/40 px-6 py-6",
+            # A row in a place that scrolls sideways alone, overflow-x-auto,
+            # stays on one line, and here it is to wrap as on a page.
+            cls="overflow-auto rounded-t-lg border border-b-0 bg-muted/40 px-6 py-6",
         ),
         ui.Code(
             content=source,
@@ -570,7 +572,7 @@ def make_app(theme: Any = None) -> mw.App:
                 )
                 for slug in slugs
             ),
-            cols={"sm": 1, "md": 2},
+            columns={"sm": 1, "md": 2},
             gap=4,
         )
 

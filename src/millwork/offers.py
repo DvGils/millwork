@@ -25,6 +25,8 @@ import re
 from collections.abc import Callable, Collection, Iterator
 from typing import Any
 
+from pydantic import ValidationError
+
 from millwork.nodes import Tree
 from millwork.protocol import Node
 
@@ -396,12 +398,14 @@ def _row_click(tree: Tree, node: Node, payload: Any) -> Any:
 
 
 def _row_action(tree: Tree, node: Node, payload: Any) -> Any:
+    from millwork.ui.table import RowAction
+
     if not isinstance(payload, list) or len(payload) != 2:
         raise Refused(f"was sent {_short(payload)}, which is not an action and a row")
     action, key = payload
     if _text(action) not in _on_offer(node, "row_actions", "id"):
         raise Refused(f"was sent {_short(action)}, which is not one of its actions")
-    return [action, _row(key, _rows(node))]
+    return RowAction(action, _row(key, _rows(node)))
 
 
 # As long as a text typed into a cell gets.
@@ -470,6 +474,8 @@ def _columns(node: Node, able: str) -> set[Any]:
 
 
 def _sort(tree: Tree, node: Node, payload: Any) -> Any:
+    from millwork.ui.table import ColumnSort
+
     if not isinstance(payload, list):
         raise Refused(f"was sent {_short(payload)}, which is not an order of columns")
     columns = _columns(node, "sortable") if node.props.get("sortable", True) else set()
@@ -482,11 +488,13 @@ def _sort(tree: Tree, node: Node, payload: Any) -> Any:
         if not pair or by[1] not in ("asc", "desc"):
             raise Refused(f"was sent {_short(by)}, which is not a column and a direction")
         if by[0] in columns:
-            order.append(by)
+            order.append(ColumnSort(*by))
     return order
 
 
 def _filter(tree: Tree, node: Node, payload: Any) -> Any:
+    from millwork.ui.table import TableFilter
+
     shaped = (
         isinstance(payload, dict)
         and payload.keys() <= {"columns", "search"}
@@ -505,14 +513,20 @@ def _filter(tree: Tree, node: Node, payload: Any) -> Any:
         # A filter on a column the table had before filters nothing.
         if column in columns:
             kept[column] = value
-    return {**payload, "columns": kept} if "columns" in payload else payload
+    return TableFilter(columns=kept, search=payload.get("search", ""))
 
 
-def _mapping(what: str) -> Check:
+def _object(name: str, what: str) -> Check:
+    """What a handler is given as an object of ``millwork.ui``, by its name
+    there: those modules are not loaded yet when this one is."""
+
     def check(tree: Tree, node: Node, payload: Any) -> Any:
-        if not isinstance(payload, dict):
-            raise Refused(f"was sent {_short(payload)}, which is not {what}")
-        return payload
+        from millwork import ui
+
+        try:
+            return getattr(ui, name).model_validate(payload)
+        except ValidationError:
+            raise Refused(f"was sent {_short(payload)}, which is not {what}") from None
 
     return check
 
@@ -608,10 +622,10 @@ _CHECKS: dict[tuple[str, str], Check] = {
     ("Table", "filter"): _filter,
     ("Table", "move"): _row_move,
     ("Table", "edit"): _cell_edit,
-    ("BarChart", "click"): _mapping("a place in a chart"),
-    ("LineChart", "click"): _mapping("a place in a chart"),
-    ("AreaChart", "click"): _mapping("a place in a chart"),
-    ("PieChart", "click"): _mapping("a place in a chart"),
-    ("FileUpload", "reject"): _mapping("a file and a reason"),
+    ("BarChart", "click"): _object("ChartClick", "a place in a chart"),
+    ("LineChart", "click"): _object("ChartClick", "a place in a chart"),
+    ("AreaChart", "click"): _object("ChartClick", "a place in a chart"),
+    ("PieChart", "click"): _object("SliceClick", "a slice of a chart"),
+    ("FileUpload", "reject"): _object("RejectedFile", "a file and a reason"),
     ("Sortable", "move"): _move,
 }

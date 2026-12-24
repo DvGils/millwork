@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -52,6 +53,9 @@ class Buckets(BaseModel):
     tags: list[str] = []
 
 
+# The window every page opens in. A browser's own window differs from one
+# system to the next, and below 768 pixels a page is laid out for a phone.
+WINDOW = {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False}
 # The keys held with a press, as the browser's own protocol numbers them.
 ALT, SHIFT = 1, 8
 # Whether the app has drawn its page, waited for as long as an app and a
@@ -86,6 +90,7 @@ class Page:
             raise
         try:
             await self.tab.call("Page.enable")
+            await self.tab.call("Emulation.setDeviceMetricsOverride", **WINDOW)
             await self.tab.call("Page.navigate", url=base + "/")
             assert await self.tab.value(DRAWN), "the app did not draw its page"
             await self.rest()
@@ -1844,7 +1849,7 @@ def camp() -> mw.App:
     def home(s: mw.Session[Camp]) -> ui.Component:
         st = s.state
         return ui.Page(
-            ui.Grid(*[rows(n, k) for n, k in st.lists.items()], rows("done", st.done), cols=3),
+            ui.Grid(*[rows(n, k) for n, k in st.lists.items()], rows("done", st.done), columns=3),
             ui.Button("Full", key="full", on_click=lambda s, _: setattr(s.state, "full", True)),
             ui.Button("Slow", key="slow", on_click=lambda s, _: setattr(s.state, "slow", True)),
             ui.Button("Rename", key="rename", on_click=rename),
@@ -2057,7 +2062,7 @@ async def test_lists_in_rows_a_row_dragged_by_all_of_it_and_a_long_list() -> Non
                     key="scroll",
                     height="20rem",
                 ),
-                cols=2,
+                columns=2,
             ),
             ui.Text(f"pressed {len(st.pressed)}", key="pressed"),
         )
@@ -2133,7 +2138,7 @@ async def test_a_list_that_keeps_its_order_or_takes_no_rows_and_a_finger_on_a_ro
                 ui.Sortable(
                     ui.Card(title="still", key="still"), ui.Card(title="too", key="too"), key="deaf"
                 ),
-                cols=4,
+                columns=4,
             )
         )
 
@@ -2408,7 +2413,7 @@ async def test_a_row_that_can_be_pressed_is_pressed_from_the_keyboard() -> None:
 async def test_a_chart_that_can_be_pressed_is_pressed_from_the_keyboard() -> None:
     app = mw.App("charts", public=None)
     rows = [{"m": "Jan", "v": 3}, {"m": "Feb", "v": 5}]
-    clicks: list[dict[str, Any]] = []
+    clicks: list[Any] = []
 
     def note(s: mw.Session, point: dict[str, Any]) -> None:
         clicks.append(point)
@@ -2433,10 +2438,10 @@ async def test_a_chart_that_can_be_pressed_is_pressed_from_the_keyboard() -> Non
             await page.key(" ", 32)
         # The bar of a chart with one series is the one pressed, as a pointer
         # would press it. A line is pressed at its x.
-        assert [c["x"] for c in clicks] == ["Jan", "Feb"] * 3
-        assert clicks[0] == {"x": "Jan", "series": "v", "value": 3, "values": {"v": 3}}
-        assert clicks[2] == {"x": "Jan", "series": None, "value": None, "values": {"v": 3}}
-        assert clicks[5] == {"x": "Feb", "value": 5, "share": 0.625}
+        assert [c.x for c in clicks] == ["Jan", "Feb"] * 3
+        assert clicks[0] == ui.ChartClick(x="Jan", series="v", value=3, values={"v": 3})
+        assert clicks[2] == ui.ChartClick(x="Jan", values={"v": 3})
+        assert clicks[5] == ui.SliceClick(x="Feb", value=5, share=0.625)
         # A chart the keyboard comes back to shows no tooltip. Enter shows it
         # again, as on a chart nobody can press, and the next one presses.
         await page.read(
@@ -2447,7 +2452,7 @@ async def test_a_chart_that_can_be_pressed_is_pressed_from_the_keyboard() -> Non
         await page.key("Enter", 13)
         assert clicks == []
         await page.key("Enter", 13)
-        assert [c["x"] for c in clicks] == ["Feb"]
+        assert [c.x for c in clicks] == ["Feb"]
         # The keyboard stops at a pie once.
         stops = "document.querySelectorAll(\"[data-node='root/pie'] [tabindex='0']\").length"
         assert await page.read(stops) == 1
@@ -3635,8 +3640,8 @@ async def test_files_past_the_most_a_place_takes_are_named() -> None:
     def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
         s.state.uploaded += [r.name for r in refs]
 
-    def refused(s: mw.Session[Taken], said: dict[str, str]) -> None:
-        s.state.refused.append(f"{said['name']}: {said['reason']}")
+    def refused(s: mw.Session[Taken], said: ui.RejectedFile) -> None:
+        s.state.refused.append(f"{said.name}: {said.reason}")
 
     async def answer(s: mw.Session[Taken], turn: mw.ChatTurn) -> None:
         async with turn.reply() as reply:
@@ -3773,7 +3778,7 @@ async def test_a_button_is_as_wide_as_its_label_and_never_wider_than_its_place()
             ui.Grid(
                 ui.Stack(ui.Text("One"), ui.Text("Two"), ui.Text("Three"), key="tall"),
                 ui.Button("Go", key="beside"),
-                cols=2,
+                columns=2,
                 key="grid",
             ),
         )
@@ -3923,6 +3928,733 @@ async def test_a_custom_component_is_compiled_once_for_all_of_it_on_a_page(tmp_p
     async with Page(app) as page:
         assert await shows(page, "Row 29")
         assert await page.read(kinds) == [30, 1, False]
+
+
+async def test_a_component_shows_what_is_put_in_it_or_says_that_it_takes_nothing(caplog) -> None:
+    class Note(BaseModel):
+        text: str = ""
+
+    rows = [{"id": 1, "m": "a", "v": 2}]
+    chart = {"rows": rows, "x": "m", "y": "v"}
+    some = {"options": ["a"]}
+    # What a component cannot do without, or has to be to show what it holds.
+    given: dict[str, dict[str, Any]] = {
+        **dict.fromkeys(("AreaChart", "BarChart", "LineChart", "PieChart"), chart),
+        **dict.fromkeys(("CheckboxGroup", "Combobox", "MultiSelect"), some),
+        **dict.fromkeys(("RadioGroup", "Select", "ToggleGroup"), some),
+        **dict.fromkeys(("Assistant", "Dialog", "Sheet"), {"open": True}),
+        "AccordionItem": {"id": "a", "title": "t"},
+        "Collapsible": {"title": "t", "open": True},
+        "Download": {"filename": "a.txt", "content": "a"},
+        "DropdownMenu": {"trigger": ui.Button("Menu"), "items": []},
+        "Empty": {"title": "t"},
+        "Field": {"label": "f"},
+        "FileCard": {"name": "n"},
+        "Form": {"model": Note},
+        "Icon": {"name": "star"},
+        "Image": {"src": "/public/x.png"},
+        "Kbd": {"keys": ["A"]},
+        "Link": {"label": "l", "href": "/"},
+        "Pdf": {"src": "/public/x.pdf"},
+        "SidebarGroup": {"label": "g", "open": True},
+        "Stat": {"label": "l", "value": "v"},
+        "Tab": {"id": "a", "label": "a"},
+        "Table": {"rows": rows},
+        "Tooltip": {"content": "c"},
+    }
+    # These hold others of the catalog, a custom component is the app's, and
+    # a way to sign in needs an app with one.
+    skipped = {"Component", "Custom", "Page", "Sidebar", "Tabs", "Accordion", "SignIn"}
+    kinds = {
+        name: kind
+        for name in ui.__all__
+        if isinstance(kind := getattr(ui, name), type)
+        and issubclass(kind, ui.Component)
+        and name not in skipped
+    }
+    wraps = {
+        "Tab": lambda tab: ui.Tabs(tab, value="a"),
+        "AccordionItem": lambda item: ui.Accordion(item, value=["a"]),
+    }
+    app = mw.App("holds", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        held = {
+            name: kind(**given.get(name, {}), children=[ui.Text(f"in {name}.", key="in")], key=name)
+            for name, kind in kinds.items()
+        }
+        group = held.pop("SidebarGroup")
+        return ui.Page(
+            ui.Sidebar("in Sidebar.", group),
+            *(wraps.get(name, lambda c: c)(c) for name, c in held.items()),
+        )
+
+    async with Page(app) as page:
+        for name, kind in kinds.items():
+            if kind.takes_children:
+                assert await shows(page, f"in {name}."), name
+        drawn = await page.read("document.body.textContent")
+        without = {name for name, kind in kinds.items() if not kind.takes_children}
+        assert [name for name in without if f"in {name}." in drawn] == []
+    said = [r.getMessage() for r in caplog.records if "draws nothing inside it" in r.getMessage()]
+    assert len(said) == len(without) > 40
+    assert any("the ui.Input at root/Input was given ui.Text(...) to hold" in s for s in said)
+
+
+async def test_a_yes_or_no_question_is_an_alert_to_a_screen_reader() -> None:
+    app = mw.App("alert", public=None)
+
+    async def ask(s: mw.Session[Any], _: Any) -> None:
+        await s.confirm("Archive it?", "It can be restored.")
+
+    async def bare(s: mw.Session[Any], _: Any) -> None:
+        await s.ask(ui.Dialog(ui.Text("A note"), title="Read this"))
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            ui.Button("Archive", key="archive", on_click=ask),
+            ui.Button("Drop", key="drop", confirm="Drop it?", on_click=lambda s, _: None),
+            ui.Button("Note", key="note", on_click=bare),
+        )
+
+    # The role, the name and the description a screen reader has of the window.
+    says = """(() => {
+      const w = document.querySelector('[data-slot=dialog-content]');
+      const text = (name) => document.getElementById(w.getAttribute(name))?.textContent ?? null;
+      return w && [w.role, text('aria-labelledby'), text('aria-describedby')];
+    })()"""
+
+    async def comes_to(what: Any) -> Any:
+        for _ in range(100):
+            if (said := await page.read(says)) == what:
+                break
+            await asyncio.sleep(0.05)
+        return said
+
+    async with Page(app) as page:
+        for button, window in (
+            ("Archive", ["alertdialog", "Archive it?", "It can be restored."]),
+            ("Drop", ["alertdialog", "Drop it?", None]),
+            ("Note", ["dialog", "Read this", None]),
+        ):
+            await page.press(button)
+            assert await comes_to(window) == window
+            await page.key("Escape", 27)
+            assert await comes_to(None) is None
+
+
+async def test_a_text_that_is_turned_down_goes_back_as_the_keyboard_leaves() -> None:
+    class Held(BaseModel):
+        word: str = "abc"
+        count: float | None = 4
+        slow: str = ""
+        asked: str = ""
+        broken: str = "start"
+        later: str = "abc"
+
+    told: list[Any] = []
+    app = mw.App("turned", state=Held, public=None)
+
+    def word(s: mw.Session[Held], value: str) -> None:
+        told.append(value)
+        if value.isalpha():
+            s.state.word = value
+
+    def count(s: mw.Session[Held], value: float | None) -> None:
+        told.append(value)
+        if value is not None and value < 100:
+            s.state.count = value
+
+    async def slow(s: mw.Session[Held], value: str) -> None:
+        await asyncio.sleep(0.4)
+        s.state.slow = value
+
+    def broken(s: mw.Session[Held], value: str) -> None:
+        told.append(value)
+        raise ConnectionError("the database is away")
+
+    def later(s: mw.Session[Held], value: str) -> None:
+        async def store() -> None:
+            await asyncio.sleep(0.5)
+            s.state.later = value
+            s.refresh()
+
+        s.spawn(store())
+
+    @app.page("/")
+    def home(s: mw.Session[Held]) -> ui.Component:
+        st = s.state
+        return ui.Page(
+            ui.Input(value=st.word, on_change=word, debounce_ms=30, key="word"),
+            ui.Textarea(value=st.word, on_change=word, debounce_ms=30, key="area"),
+            ui.NumberInput(value=st.count, on_change=count, key="count"),
+            ui.Input(value=st.slow, on_change=slow, debounce_ms=30, key="slow"),
+            ui.Input(value=st.broken, on_change=broken, debounce_ms=30, key="broken"),
+            ui.Input(value=st.later, on_change=later, debounce_ms=30, key="later"),
+            # It tells nothing as it is typed in, so nothing is turned down.
+            ui.Input(value=st.asked, on_submit=lambda s, v: told.append(v), key="asked"),
+            ui.Text(st.word, key="holds"),
+        )
+
+    def of(key: str) -> str:
+        return f"document.querySelector('[data-node=\"root/{key}\"] :is(input, textarea)')"
+
+    async def write(key: str, text: str, over: bool = False) -> None:
+        # A number field has no caret to place, and is typed over whole.
+        put = "e.select()" if over else "e.setSelectionRange(e.value.length, e.value.length)"
+        await page.read(f"(() => {{ const e = {of(key)}; e.focus(); {put}; }})()")
+        await page.tab.call("Input.insertText", text=text)
+
+    async def comes_to(key: str, value: str) -> str:
+        for _ in range(100):
+            if (now := await page.read(f"{of(key)}.value")) == value:
+                break
+            await asyncio.sleep(0.03)
+        return now
+
+    async def told_of(value: Any) -> None:
+        for _ in range(100):
+            if value in told:
+                return
+            await asyncio.sleep(0.03)
+        raise AssertionError(f"the page was not told of {value!r}: {told}")
+
+    leave = "document.activeElement.blur()"
+    async with Page(app) as page:
+        assert await shows(page, "abc")
+        for key in ("word", "area"):
+            told.clear()
+            await write(key, "1")
+            await told_of("abc1")
+            await page.rest()
+            # The next letter may make it right, so it stays while one is typing.
+            assert await page.read(f"{of(key)}.value") == "abc1"
+            await page.read(leave)
+            assert await comes_to(key, "abc") == "abc"
+        # What is taken stays, and the field that is left at once waits for it.
+        await write("word", "d")
+        await page.read(leave)
+        assert await shows(page, "abcd", '[data-node="root/holds"]')
+        assert await page.read(f"{of('word')}.value") == "abcd"
+        await write("slow", "later")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('slow')}.value") == "later"
+        await asyncio.sleep(0.6)
+        assert await page.read(f"{of('slow')}.value") == "later"
+        # A number, twice: the same one is turned down again.
+        for _ in range(2):
+            told.clear()
+            await write("count", "500", over=True)
+            await page.read(leave)
+            await told_of(500)
+            assert await comes_to("count", "4") == "4"
+        # Turned down with Enter, changed and changed back, then left.
+        told.clear()
+        await write("count", "500", over=True)
+        await page.key("Enter", 13)
+        await told_of(500)
+        await write("count", "5000", over=True)
+        await write("count", "500", over=True)
+        await page.read(leave)
+        assert await comes_to("count", "4") == "4"
+        # Without the page's word on it a text stays: the handler raised, or
+        # what stores the text is still at work.
+        await write("broken", " and a long paragraph")
+        await told_of("start and a long paragraph")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('broken')}.value") == "start and a long paragraph"
+        await write("later", "def")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('later')}.value") == "abcdef"
+        await write("later", "g")
+        await asyncio.sleep(1.2)
+        assert await page.read(f"{of('later')}.value") == "abcdefg"
+        await write("asked", "a question")
+        await page.read(leave)
+        await page.rest()
+        assert await page.read(f"{of('asked')}.value") == "a question"
+
+
+async def test_labels_and_names_reach_the_control_they_are_for() -> None:
+    class Named(BaseModel):
+        name: str = Field("", title="Your name")
+
+    app = mw.App("labels", public=None)
+    controls: dict[str, ui.Component] = {
+        "text": ui.Input(value="a", key="text"),
+        "count": ui.Input(counter=True, key="count"),
+        "area": ui.Textarea(key="area"),
+        "number": ui.NumberInput(key="number"),
+        "select": ui.Select(options=["a"], key="select"),
+        "combo": ui.Combobox(options=["a"], key="combo"),
+        "several": ui.MultiSelect(options=["a"], default=["a"], key="several"),
+        "day": ui.DatePicker(value="2026-12-22", key="day"),
+        "color": ui.ColorPicker(value="#3b82f6", key="color"),
+        "slider": ui.Slider(value=3, key="slider"),
+        "radio": ui.RadioGroup(options=["a"], key="radio"),
+        "boxes": ui.CheckboxGroup(options=["a"], key="boxes"),
+        "toggles": ui.ToggleGroup(options=["a"], key="toggles"),
+        "switch": ui.Switch(key="switch"),
+    }
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            *(
+                ui.Field(c, label=f"The {n}", help="Help.", error="Wrong.", required=True, key=n)
+                for n, c in controls.items()
+            ),
+            ui.Field(ui.Checkbox("Of its own", key="own"), label="Around", key="around"),
+            ui.Field(
+                ui.Row(ui.Input(placeholder="First"), ui.Input(placeholder="Last")),
+                label="Both",
+                key="both",
+            ),
+            ui.Field(
+                ui.Dialog(ui.Input(placeholder="Inner", key="inner"), open=False, key="window"),
+                label="Outer",
+                error="Wrong.",
+                key="outer",
+            ),
+            ui.Field(
+                ui.Table(rows=[{"id": 1}], selection="rows", key="picks"), label="T", key="picked"
+            ),
+            ui.Form(Named, key="one"),
+            ui.Form(Named, key="two"),
+            ui.Table(
+                rows=[{"who": "Ada", "id": 1}, {"who": "Grace", "id": 2}],
+                columns=[ui.Column(key="who")],
+                row_actions=[ui.MenuItem(id="x", label="X")],
+                selection="rows",
+                on_action=lambda s, a: None,
+                key="table",
+            ),
+        )
+
+    # What a screen reader has of the control in a field: its name, what
+    # describes it, and whether it is wrong.
+    said = """((key) => {
+      const at = document.querySelector(`[data-node="root/${key}/${key}"]`);
+      const el = [...at.querySelectorAll('*')].find((e) => e.hasAttribute('aria-labelledby'));
+      const words = (name) => (el?.getAttribute(name) ?? '').split(' ').filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent ?? '?').join(' | ');
+      const wrong = el?.getAttribute('aria-invalid');
+      return el && [words('aria-labelledby'), words('aria-describedby'), wrong];
+    })"""
+    async with Page(app) as page:
+        assert await shows(page, "Grace")
+        for name in controls:
+            told = await page.read(f"{said}({json.dumps(name)})")
+            label = {"day": " | Dec 22, 2026", "color": " | #3B82F6"}.get(name, "")
+            about = "Wrong. | Help." + (" | 0" if name == "count" else "")
+            assert told == [f"The {name} *{label}", about, "true"], name
+        # A control that has words of its own is called by those.
+        assert await page.read(
+            "document.querySelector('[data-node=\"root/around/own\"] [role=checkbox]')"
+            ".getAttribute('aria-labelledby') !== null"
+            " && ![...document.querySelectorAll('[data-node=\"root/around/own\"] *')]"
+            ".some((e) => (e.getAttribute('aria-labelledby') ?? '').includes("
+            "document.querySelector('[data-node=\"root/around\"] label').id))"
+        )
+        # A press on the label goes to the control.
+        at = "document.activeElement.closest('[data-node]').dataset.node"
+        for name in ("area", "day"):
+            await page.read(f"document.querySelector('[data-node=\"root/{name}\"] label').click()")
+            assert await page.read(at) == f"root/{name}/{name}"
+        # Past the chips, to where one types.
+        await page.read("document.querySelector('[data-node=\"root/several\"] label').click()")
+        assert await page.read("document.activeElement.tagName") == "INPUT"
+        # The label of a switch presses it. One of several controls, of a
+        # table or of a checkbox with its own words changes nothing.
+        checked = "[...document.querySelectorAll('[role=switch], [role=checkbox]')]"
+        checked += ".filter((e) => e.getAttribute('aria-checked') === 'true').length"
+        for name, on in (("boxes", 0), ("picked", 0), ("around", 0), ("switch", 1)):
+            await page.read(f"document.querySelector('[data-node=\"root/{name}\"] label').click()")
+            await page.rest()
+            assert await page.read(checked) == on, name
+        # Two controls keep their own names, and the field is a group by its label.
+        both = "[...document.querySelectorAll('[data-node=\"root/both\"] input')]"
+        assert await page.read(f"{both}.some((e) => e.hasAttribute('aria-labelledby'))") is False
+        group = "document.querySelector('[data-node=\"root/both\"] [role=group]')"
+        named = f"document.getElementById({group}.getAttribute('aria-labelledby')).textContent"
+        assert await page.read(named) == "Both"
+        # Each form's label is for its own field.
+        ids = await page.read("[...document.querySelectorAll('form input')].map((e) => e.id)")
+        assert len(set(ids)) == 2
+        for form in ("one", "two"):
+            await page.read(f"document.querySelector('[data-node=\"root/{form}\"] label').click()")
+            assert await page.read(at) == f"root/{form}"
+        named = (
+            "[...document.querySelectorAll('[data-node=\"root/table\"] tbody [aria-label]')]"
+            ".map((e) => e.ariaLabel)"
+        )
+        assert await page.read(named) == [
+            *("Select row Ada", "Actions for Ada", "Select row Grace", "Actions for Grace")
+        ]
+
+
+async def test_a_slider_in_a_tab_that_was_closed_shows_its_thumb_when_it_opens() -> None:
+    app = mw.App("late", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            ui.Tabs(
+                ui.Tab(ui.Text("One"), id="a", label="First"),
+                ui.Tab(ui.Slider(value=30, key="slider"), id="b", label="Second"),
+            ),
+            ui.Sortable(
+                ui.Card(ui.Text("Body"), footer=ui.Text("Foot"), key="card"),
+                on_move=lambda s, move: None,
+                key="list",
+            ),
+        )
+
+    async with Page(app) as page:
+        assert await shows(page, "Foot")
+        await page.click("[role=tab]", "Second")
+        thumb = "getComputedStyle(document.querySelector('[data-slot=slider-thumb]')).visibility"
+        for _ in range(100):
+            if await page.read(thumb) == "visible":
+                break
+            await asyncio.sleep(0.05)
+        assert await page.read(thumb) == "visible"
+        # The band of a card's footer reaches the card's edge under the grip.
+        left = "document.querySelector('[data-slot=%s]').getBoundingClientRect().left"
+        assert await page.read(f"{left % 'card-footer'} - {left % 'card'}") <= 1
+
+
+async def test_a_theme_that_changes_reaches_all_of_an_open_tab(tmp_path) -> None:
+    look = tmp_path / "theme.json"
+    for name in "ab":
+        (tmp_path / f"{name}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    look.write_text(json.dumps({"logo": "/public/a.svg", "favicon": "/public/a.svg"}))
+    app = mw.App("live", public=str(tmp_path))
+
+    async def change(s: mw.Session[Any], _: Any) -> None:
+        look.write_text(
+            json.dumps(
+                {
+                    "logo": "/public/b.svg",
+                    "favicon": "/public/b.svg",
+                    "locale": "nl",
+                    "currency": "USD",
+                    "strings": {"search": "Find it", "cancel": "Leave it"},
+                    "tokens": {"light": {"background": "#00ff00"}},
+                }
+            )
+        )
+        assert await app.reload_theme()
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            ui.Logo(),
+            ui.Button("Change", key="change", on_click=change),
+            ui.Input(key="typed"),
+            ui.Text(s.text("cancel"), key="said"),
+            ui.Table(
+                rows=[{"id": 1, "amount": 1234.5}],
+                columns=[ui.Column(key="amount", format="currency")],
+                search=True,
+            ),
+        )
+
+    seen = """(() => [
+      getComputedStyle(document.body).backgroundColor,
+      document.querySelector('tbody td').innerText.replace(/\\s/g, ' '),
+      document.querySelector('[data-node$=Table] input').placeholder,
+      document.querySelector('img').getAttribute('src'),
+      document.querySelector('link[rel=icon]').getAttribute('href'),
+      document.querySelector('[data-node="root/said"]').textContent,
+    ])()"""
+    async with Page(app) as page:
+        assert await shows(page, "€1,234.50")
+        await page.read("document.querySelector('[data-node=\"root/typed\"] input').focus()")
+        await page.tab.call("Input.insertText", text="kept")
+        await page.press("Change")
+        after = ["rgb(0, 255, 0)", "US$ 1.234,50", "Find it", "/public/b.svg", "/public/b.svg"]
+        for _ in range(100):
+            if (now := await page.read(seen)) == [*after, "Leave it"]:
+                break
+            await asyncio.sleep(0.05)
+        assert now == [*after, "Leave it"]
+        # Drawn again, and nothing that was typed is lost.
+        assert (
+            await page.read("document.querySelector('[data-node=\"root/typed\"] input').value")
+            == "kept"
+        )
+
+
+async def test_a_custom_component_runs_on_a_page_that_allows_no_eval(tmp_path: Path) -> None:
+    folder, public = tmp_path / "components", tmp_path / "public"
+    folder.mkdir()
+    public.mkdir()
+    (public / "greeting.js").write_text("window.greeting = (who) => `Hello from a file, ${who}`;")
+    parts = {
+        "Typed": """import { useState } from "react";
+            import type { ReactNode } from "react";
+            import { Button } from "@/components/ui/button";
+            type Given = { props: { start: number }; children?: ReactNode };
+            const text = "</script><b>not a tag</b>";
+            export default function Typed({ props, children }: Given) {
+              const [n, setN] = useState<number>(props.start);
+              return <div>
+                <Button onClick={() => setN(n + 1)}>{`Count ${n}`}</Button>{text}{children}
+              </div>;
+            }""",
+        "Evals": """export default function Evals() {
+              let said = "";
+              try { said = String(new Function("return 7")()); } catch (e) { said = e.name; }
+              loose = said;
+              return <p>eval: {loose}</p>;
+            }""",
+        "Loads": """import { useEffect, useState } from "react";
+            export default function Loads({ props }) {
+              const [ready, setReady] = useState(false);
+              useEffect(() => {
+                const script = document.createElement("script");
+                script.src = "/public/greeting.js";
+                script.onload = () => setReady(true);
+                document.head.append(script);
+                return () => script.remove();
+              }, []);
+              return <p>{ready ? window.greeting(props.who) : "Loading"}</p>;
+            }""",
+        "Twice": "export default function Twice() {\n  const a = 1;\n  const a = 2;\n}",
+        "Half": "export default function Half() {\n  return <p>half;\n}",
+        "Throws": 'export default function Throws() { throw new Error("it broke in here"); }',
+        "Asks": 'import x from "left-pad";\nexport default function Asks() { return x; }',
+        "Nothing": "export const Nothing = 1;",
+        "Early": 'throw new Error("too early"); export default function Early() { return 1; }',
+        "Kept": 'import { memo } from "react"; export default memo(() => <p>kept</p>);',
+    }
+    for name, code in parts.items():
+        (folder / f"{name}.jsx").write_text(code, encoding="utf-8")
+    app = mw.App("strict", public=str(public), components=folder, debug=True)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        given = {"Typed": {"start": 41}, "Loads": {"who": "Ada"}}
+        return ui.Page(*(ui.Custom(n, props=given.get(n, {}), key=n) for n in parts))
+
+    async def shown(name: str) -> str:
+        return await page.read(f"document.querySelector('[data-node=\"root/{name}\"]').innerText")
+
+    async with Page(app) as page:
+        policy = await page.read("fetch('/').then((r) => r.headers.get('content-security-policy'))")
+        assert "'nonce-" in policy and "eval" not in policy
+        assert await shows(page, "Count 41") and await shows(page, "Hello from a file, Ada")
+        assert "</script><b>not a tag</b>" in await shown("Typed")
+        assert await shown("Evals") == "eval: EvalError"
+        # A mistake says which component it is in, and where.
+        twice = await shown("Twice")
+        assert "component Twice: SyntaxError" in twice and "(line 3)" in twice, twice
+        half = await shown("Half")
+        assert half.startswith("custom component Half: ") and "(2:" in half, half
+        assert "it broke in here" in await shown("Throws")
+        assert "component Asks: it imports left-pad" in await shown("Asks")
+        assert "component Nothing: it has no component" in await shown("Nothing")
+        assert await shown("Early") == "custom component Early: too early"
+        assert await shown("Kept") == "kept"
+        # Nothing of how it was run stays behind.
+        assert await page.read("'__mwDefine' in window") is False
+        # One that is put right while the page is open is drawn anew, and the
+        # others keep what they hold.
+        await page.press("Count 41")
+        assert await shows(page, "Count 42")
+        fixed = "export default function Twice() { return <p>once</p>; }"
+        (folder / "Twice.jsx").write_text(fixed)
+        os.utime(folder / "Twice.jsx", (1, 1))
+        await app.check_components()
+        assert await shows(page, "once") and "Count 42" in await shown("Typed")
+
+
+async def test_a_row_of_controls_fits_a_phone_and_is_one_line_where_there_is_room() -> None:
+    app = mw.App("rows", public=None)
+    long = "Placed on Friday, four boxes, to be delivered before noon and signed for."
+    chosen = ("Open", "Everyone", "This week")
+
+    def buttons(key: str) -> ui.Row:
+        names = ("Approve", "Request changes", "Assign", "Archive")
+        return ui.Row(*(ui.Button(n) for n in names), gap=2, key=key)
+
+    @app.page("/")
+    def home(s: mw.Session[Any]) -> ui.Component:
+        return ui.Page(
+            buttons("buttons"),
+            ui.Row(
+                *(ui.Select(options=[n], default=n) for n in chosen),
+                ui.Button("Go"),
+                gap=2,
+                key="fields",
+            ),
+            ui.Row(ui.Input(), ui.Button("Search"), gap=2, key="search"),
+            ui.Row(ui.Input(cls="w-20"), ui.Input(), ui.Button("Go"), gap=2, key="sized"),
+            ui.Row(ui.Text(long), ui.Button("Open"), justify="between", key="text"),
+            ui.Row(ui.Text(long), buttons("actions"), key="title"),
+            ui.Row(
+                ui.Text(long),
+                *(ui.Button(n) for n in ("Approve", "Request changes", "Assign")),
+                key="loose",
+            ),
+            ui.Row(ui.Text(long), ui.Card(buttons("boxed")), key="box"),
+        )
+
+    # The lines of a row, each with the widths of what stands in it.
+    lines = """((key) => {
+      const row = document.querySelector(`[data-node$="/${key}"]`).firstElementChild;
+      const out = new Map();
+      for (const at of row.children) {
+        const box = at.firstElementChild.getBoundingClientRect();
+        const line = Math.round(box.top + box.height / 2);
+        out.set(line, [...(out.get(line) ?? []), Math.round(box.width)]);
+      }
+      return [...out.values(), row.scrollWidth <= row.clientWidth + 1];
+    })"""
+
+    async def at(width: int) -> dict[str, Any]:
+        size = {"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": False}
+        await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
+        await page.rest()
+        keys = ("buttons", "fields", "search", "sized", "text", "title", "actions", "loose", "box")
+        return {k: await page.read(f"{lines}({json.dumps(k)})") for k in keys}
+
+    async with Page(app) as page:
+        wide, phone = await at(1280), await at(360)
+    # One line of everything, where the fields share what the button leaves.
+    assert all(len(row) == 2 and row[1] for row in wide.values()), wide
+    fields = wide["fields"][0]
+    assert max(fields[:3]) - min(fields[:3]) <= 1 and sum(fields) > 1200
+    assert 60 < wide["sized"][0][0] <= 80 and wide["sized"][0][1] > 1000
+    # A text that would be left a sliver goes above the buttons beside it, each
+    # as wide as it needs. One in a row with a box stays beside the box.
+    assert [len(phone[k]) - 1 for k in ("title", "loose", "box")] == [2, 2, 1], phone
+    assert phone["title"][0][0] > 250 and phone["loose"][0][0] > 250, phone
+    assert phone["actions"][:-1] == phone["buttons"][:-1], phone
+    # On a phone they go on below, and nothing runs out of the page.
+    assert [len(phone[k]) - 1 for k in ("buttons", "fields")] == [2, 2], phone
+    assert all(phone[k][-1] for k in ("buttons", "fields", "search", "sized", "text")), phone
+    # A field and its button stay together, and a text gives way to its own.
+    assert [len(phone[k]) - 1 for k in ("search", "sized", "text")] == [1, 1, 1], phone
+
+
+async def test_a_row_on_a_phone_wraps_when_it_is_full_and_only_then() -> None:
+    class Names(BaseModel):
+        last: str = "C"
+        asks: bool = False
+
+    app = mw.App("full", state=Names, public=None)
+
+    def longer(s: mw.Session[Names], _: Any) -> None:
+        s.state.last = "C" if len(s.state.last) > 1 else "A label that takes a line"
+
+    @app.page("/")
+    def home(s: mw.Session[Names]) -> ui.Component:
+        def pair(key: str, **more: Any) -> ui.Row:
+            return ui.Row(ui.Button("Approve all"), ui.Button("Request changes"), key=key, **more)
+
+        narrow = "w-72"
+        return ui.Page(
+            # A field gives way before the row wraps, wherever it stands.
+            ui.Stack(
+                ui.Row(ui.Input(clearable=True, prefix_icon="search"), ui.Button("Go"), key="card"),
+                ui.Row(ui.Select(options=["a"], clearable=True), ui.Button("Go"), key="select"),
+                ui.Row(ui.NumberInput(value=1), ui.NumberInput(value=2), key="numbers"),
+                ui.Row(ui.Checkbox(label="A label of a good many words"), ui.Badge("x"), key="box"),
+                # A thing that is pulled out over the edge is not one too many.
+                ui.Row(ui.Button("Back", cls="-ml-3"), ui.Input(cls="w-60"), key="pulled"),
+                cls=narrow,
+            ),
+            # As wide as the page with its margins, and still on one line.
+            ui.Row(ui.Button("Back"), ui.Button("Save"), cls="-mx-6 px-6", key="bleed"),
+            ui.Stack(ui.ScrollArea(pair("scrolls")), cls="w-56"),
+            # What sticks out on the left is out as well.
+            ui.Stack(pair("start"), pair("end", justify="end"), cls="w-56"),
+            # Said by the page, or laid out by a class of the app's.
+            ui.Stack(
+                pair("off", wrap=False),
+                pair("strip", cls="overflow-x-auto"),
+                pair("column", cls="flex-col"),
+                ui.Row(ui.Input(), ui.Input(), wrap=True, key="on"),
+                cls="w-56",
+            ),
+            ui.Tabs(
+                ui.Tab(ui.Text("One"), id="a", label="First"),
+                ui.Tab(ui.Stack(pair("later"), cls="w-56"), id="b", label="Second"),
+            ),
+            ui.Dialog(ui.Stack(pair("asked"), cls="w-56"), open=s.state.asks, key="dialog"),
+            ui.Button("Ask", on_click=lambda s, _: setattr(s.state, "asks", True)),
+            ui.Text("Filler", cls="block h-[900px]"),
+            ui.Stack(
+                ui.Row(
+                    ui.Button("Longer", on_click=longer), ui.Button(s.state.last), key="changes"
+                ),
+                pair("full"),
+                cls="w-56",
+            ),
+        )
+
+    count = """((key) => new Set([...document.querySelector(`[data-node$="/${key}"]`)
+      .firstElementChild.children].map((e) => {
+        const box = e.firstElementChild.getBoundingClientRect();
+        return Math.round(box.top + box.height / 2);
+      })).size)"""
+
+    async def lines(key: str, become: int) -> int:
+        for _ in range(100):
+            if (now := await page.read(f"{count}({json.dumps(key)})")) == become:
+                break
+            await asyncio.sleep(0.03)
+        return now
+
+    async def widen(pixels: int) -> None:
+        size = {"width": pixels, "height": 900, "deviceScaleFactor": 1, "mobile": False}
+        await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
+        await page.rest()
+
+    async with Page(app) as page:
+        assert await shows(page, "Filler")
+        # On a wide screen nothing is measured, whatever is full.
+        full = "document.querySelectorAll('[data-full]').length"
+        assert await page.read(full) == 0 and await lines("start", 1) == 1
+        await widen(360)
+        for key in ("card", "select", "box", "pulled", "bleed", "scrolls", "off", "strip"):
+            assert await lines(key, 1) == 1, key
+        for key in ("start", "end", "column", "on", "full"):
+            assert await lines(key, 2) == 2, key
+        # One that was in a closed tab when it was drawn.
+        second = "[...document.querySelectorAll('[role=tab]')][1]"
+        await page.read(f"{second}.scrollIntoView({{ block: 'center' }})")
+        await page.click("[role=tab]", "Second")
+        assert await lines("later", 2) == 2
+        # A label that changes fills the row and empties it, and a page that
+        # is scrolled to its end stays there while the rows are measured.
+        await page.read("document.querySelector('main').scrollTo(0, 1e6)")
+        await page.press("Longer")
+        assert await lines("changes", 2) == 2
+        await page.read("document.querySelector('main').scrollTo(0, 1e6)")
+        at = await page.read("document.querySelector('main').scrollTop")
+        width = "document.querySelector('[data-node$=\"/full\"]').firstElementChild.style.width"
+        for size in ("220px", "221px", ""):
+            await page.read(f"{width} = {json.dumps(size)}")
+            await page.rest()
+        assert await page.read("document.querySelector('main').scrollTop") == at > 0
+        await page.press("Longer")
+        assert await lines("changes", 1) == 1
+        assert await page.read(
+            "document.querySelector('[data-node$=\"/bleed\"]').firstElementChild.offsetWidth"
+        ) == await page.read("document.querySelector('main').clientWidth")
+        # In a dialog, which is drawn smaller while it opens.
+        await page.press("Ask")
+        assert await lines("asked", 2) == 2
+        await widen(1280)
+        assert await page.read(full) == 0 and await lines("start", 1) == 1
 
 
 async def test_a_slider_has_one_thumb_and_goes_back_when_the_page_keeps_its_value() -> None:

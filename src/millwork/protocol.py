@@ -172,6 +172,9 @@ class Hello(Wire):
     bundle: str | None = None
     # The browser's time zone by its name, such as Europe/Amsterdam.
     timezone: str | None = Field(None, max_length=64)
+    # The theme the tab is drawn in, by its stamp. A client that draws
+    # nothing names none.
+    theme: str | None = Field(None, max_length=64)
 
 
 # A node's id, which the server made and a tab says back.

@@ -26,7 +26,7 @@ app = mw.App(
     auth=auth.Auth(
         [auth.AzureAD(tenant=TENANT, client_id=CLIENT_ID, client_secret=CLIENT_SECRET)],
         on_login=admit,
-        session=dt.timedelta(hours=8),
+        expires_after=dt.timedelta(hours=8),
     ),
 )
 

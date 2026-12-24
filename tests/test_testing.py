@@ -2,11 +2,12 @@
 
 import asyncio
 import datetime as dt
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 import millwork as mw
 from millwork import progress, ui
@@ -816,7 +817,7 @@ class Acts(BaseModel):
     box: bool = False
     held: list[bool] = []
     switch: bool = False
-    refused: list[dict[str, str]] = []
+    refused: list[ui.RejectedFile] = []
     uploaded: list[str] = []
     clicks: int = 0
     hidden: bool = False
@@ -1014,15 +1015,14 @@ async def test_a_refused_upload_is_told_to_on_reject_and_to_the_test(tmp_path: P
         with pytest.raises(mw.files.Reject, match="not accepted"):
             await page.upload("told", tmp_path / "b.bin")
         assert page.state.refused == [
-            {"name": "b.bin", "reason": "this type of file is not accepted; expected .txt"}
+            ui.RejectedFile(name="b.bin", reason="this type of file is not accepted; expected .txt")
         ]
         # The size the component allows counts, as it does for a tab.
         with pytest.raises(mw.files.Reject, match="larger than 1 MB"):
             await page.upload("told", tmp_path / "big.txt")
-        assert page.state.refused[-1] == {
-            "name": "big.txt",
-            "reason": "the file is larger than 1 MB",
-        }
+        assert page.state.refused[-1] == ui.RejectedFile(
+            name="big.txt", reason="the file is larger than 1 MB"
+        )
         ref = await page.upload("told", tmp_path / "a.txt")
         assert ref.name == "a.txt" and page.state.uploaded == ["a.txt"]
         with pytest.raises(mw.files.Reject, match="not accepted"):
@@ -1485,3 +1485,156 @@ async def test_a_key_with_a_slash_does_not_answer_to_what_stands_behind_it(tmp_p
         await page.click("go")
         focused = [c.args for c in page.commands if c.name == "focus"]
         assert focused == [{"id": "root/filters/audit"}]
+
+
+async def test_a_client_of_the_apps_routes_leaves_the_pages_of_a_test_open() -> None:
+    from starlette.responses import PlainTextResponse
+    from starlette.testclient import TestClient
+
+    hits: list[str] = []
+    ran: list[str] = []
+    changed = mw.Signal()
+    app = mw.App("hooked", public=None)
+    app.on_startup(lambda: ran.append("start"))
+    app.on_shutdown(lambda: ran.append("stop"))
+
+    async def hook(request: Any) -> PlainTextResponse:
+        hits.append(request.method)
+        changed.fire()
+        return PlainTextResponse("ok")
+
+    app.route("/hook", hook, methods=["POST"])
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text(f"{len(hits)} hits", key="hits"))
+
+    @home.connect
+    def follow(s: mw.Session) -> None:
+        s.follow(changed)
+
+    async with TestApp(app).open("/") as page:
+        with TestClient(app.asgi) as client:
+            assert client.post("/hook").status_code == 200
+            assert client.get("/_mw/health").json()["ok"] is True
+        assert not page.session.over and ran == ["start"]
+        await page.settle()
+        assert page.find("hits").props["content"] == "1 hits"
+    # With no page of a test open the client starts and stops the app.
+    with TestClient(app.asgi):
+        assert ran == ["start", "start"]
+    assert ran[-1] == "stop"
+
+
+async def test_a_page_that_is_slow_to_draw_settles(monkeypatch) -> None:
+    class Slow(BaseModel):
+        slow: bool = False
+
+    app = mw.App("slow", state=Slow, public=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Slow]) -> ui.Component:
+        if s.state.slow:
+            time.sleep(0.3)
+        return ui.Page(ui.Button("Go", key="go", on_click=slower), ui.Text(str(s.state.slow)))
+
+    def slower(s: mw.Session[Slow], _: Any) -> None:
+        s.state.slow = True
+
+    async with TestApp(app).open("/") as page:
+        page.session.state.slow = True
+        page.session.refresh()
+        # Drawing takes longer than the wait, and nothing is left after it.
+        await page.settle(timeout=0.1)
+        assert "True" in page.text()
+        # The same when the time was up before the drawing began.
+        page.session.refresh()
+        await page.settle(timeout=0)
+
+
+async def test_selecting_a_row_that_is_not_there_raises() -> None:
+    class Chosen(BaseModel):
+        keys: list[Any] = [9]
+
+    app = mw.App("select", state=Chosen, public=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Chosen]) -> ui.Component:
+        return ui.Page(
+            ui.Table(
+                rows=[{"id": 1}, {"id": 2}],
+                selection="rows",
+                selected=s.state.keys,
+                on_select=lambda s, keys: setattr(s.state, "keys", keys),
+                key="t",
+            ),
+            ui.Table(
+                rows=[{"name": "a"}, {"name": "b"}],
+                selection="rows",
+                on_select=lambda s, keys: setattr(s.state, "keys", keys),
+                key="places",
+            ),
+        )
+
+    async with TestApp(app).open("/") as page:
+        for key in ("1", 3):
+            with pytest.raises(LookupError, match="has no row"):
+                await page.select("t", [key])
+        # A row that was selected and is gone is one the tab still holds.
+        await page.select("t", [9, 1])
+        assert page.state.keys == [9, 1]
+        # Rows without a key of their own go by their place.
+        await page.select("places", [1])
+        assert page.state.keys == [1]
+
+
+async def test_a_draft_that_is_wrong_twice_hears_of_both() -> None:
+    class Order(BaseModel):
+        name: str = Field(min_length=1)
+        amount: int = Field(1, ge=1, le=10)
+
+    class Share(BaseModel):
+        parts: int = 1
+
+        @model_validator(mode="after")
+        def _each(self) -> "Share":
+            assert 100 / self.parts > 0
+            return self
+
+    app = mw.App("both", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(Order, key="order", on_submit=lambda s, order: None),
+            ui.Form(
+                Share,
+                key="share",
+                overrides={"parts": {"min": 1}},
+                on_submit=lambda s, share: None,
+            ),
+        )
+
+    async with TestApp(app).open("/") as page:
+        await page.submit("order", {"name": "", "amount": 99})
+        assert [pointer for pointer, _ in page.issues()] == ["/amount", "/name"]
+        # A validator that counts on the limit takes nothing from what is said.
+        await page.submit("share", {"parts": 0})
+        assert [pointer for pointer, _ in page.issues("share")] == ["/parts"]
+
+
+async def test_a_wait_for_a_page_that_is_slow_to_close_ends_in_time() -> None:
+    app = mw.App("closing", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("home"))
+
+    @home.close
+    async def slow(s: mw.Session) -> None:
+        await asyncio.sleep(0.5)
+
+    async with TestApp(app).open("/") as page:
+        page.session.dismiss()
+        with pytest.raises(RuntimeError, match="the page being closed"):
+            await page.settle(timeout=0.1)

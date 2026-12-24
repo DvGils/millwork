@@ -290,3 +290,85 @@ def test_only_a_plain_host_name_goes_into_the_policy() -> None:
         ]
     )
     assert odd.font_sources() == (["https://fonts.example:8443"], ["https://fonts.example:8443"])
+
+
+def test_a_token_that_is_left_open_is_refused() -> None:
+    def light(value: str) -> Theme:
+        return Theme.model_validate({"tokens": {"light": {"primary": value}}})
+
+    for left_open in ("rgb(255 0 0", "'#ff0000", '"x', "/*", "red */", "#fff)", "a) (b", "'a\""):
+        with pytest.raises(ValueError, match="a value CSS cannot take"):
+            light(left_open)
+    for whole in (
+        "rgb(1 2 3)",
+        "oklch(0.7 0.1 20 / 50%)",
+        "calc((1px + 2px) * 2)",
+        "'a (b'",
+        "red /* ( */",
+    ):
+        assert light(whole).tokens["light"]["primary"] == whole
+
+
+def test_a_tab_that_connects_in_an_older_theme_is_sent_the_one_there_is(tmp_path: Path) -> None:
+    from starlette.testclient import TestClient
+
+    look = tmp_path / "theme.json"
+    look.write_text("{}")
+    app = mw.App("late", public=str(tmp_path))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("home"))
+
+    def commands(client: TestClient, stamp: str | None) -> list[str]:
+        """The commands a tab is sent before its page, when it says it is
+        drawn in this theme."""
+        with client.websocket_connect("/_mw/ws") as ws:
+            hello = {"type": "hello", "path": "/", "theme": stamp}
+            ws.send_text(json.dumps({"seq": 1, "msg": hello}))
+            said = []
+            while (msg := json.loads(ws.receive_text())["msg"])["type"] != "mount":
+                said += [msg["name"]] if msg["type"] == "command" else []
+            return said
+
+    old = app.theme.stamp()
+    assert app.theme.boot()["stamp"] == old == Theme().stamp()
+    with TestClient(app.asgi) as client:
+        assert "theme" not in commands(client, old)
+        app.theme = Theme(currency="USD")
+        assert app.theme.stamp() != old
+        assert "theme" in commands(client, old)
+        assert "theme" not in commands(client, app.theme.stamp())
+        # What draws nothing names no theme and is sent none.
+        assert "theme" not in commands(client, None)
+
+
+def test_the_tones_can_be_read_on_the_page_in_both_schemes() -> None:
+    import math
+    import re
+
+    def light(color: str) -> float:
+        """The relative luminance of an oklch color."""
+        lightness, chroma, hue = map(float, color.split())
+        a, b = chroma * math.cos(math.radians(hue)), chroma * math.sin(math.radians(hue))
+        long = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+        middle = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+        short = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3
+        red = 4.0767416621 * long - 3.3077115913 * middle + 0.2309699292 * short
+        green = -1.2684380046 * long + 2.6097574011 * middle - 0.3413193965 * short
+        blue = -0.0041960863 * long - 0.7034186147 * middle + 1.707614701 * short
+        shown = [min(1.0, max(0.0, part)) for part in (red, green, blue)]
+        return 0.2126 * shown[0] + 0.7152 * shown[1] + 0.0722 * shown[2]
+
+    css = (Path(__file__).parents[1] / "bundle/src/index.css").read_text()
+    for scheme in (0, 1):
+
+        def of(token: str, scheme: int = scheme) -> float:
+            return light(re.findall(rf"--{token}: oklch\(([\d. ]+)\)", css)[scheme])
+
+        for one, other in (
+            *((tone, "card") for tone in ("success", "warning", "destructive")),
+            ("warning-foreground", "warning"),
+        ):
+            dark, bright = sorted((of(one), of(other)))
+            assert (bright + 0.05) / (dark + 0.05) >= 4.5, (one, other, scheme)

@@ -3,13 +3,17 @@
 // app's language; density and scrollbars as attributes on <html>.
 // The token CSS itself is in the shell before this code runs.
 
-import { useEffect, useState } from "react";
-import { safeUrl } from "./lib";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { forgetFormats } from "./format";
+import { safeUrl, toBrowser } from "./lib";
 
 export type Mode = "light" | "dark" | "system";
 
 export interface ThemeBoot {
+  // Which theme this is, which the tab says as it connects.
+  stamp?: string;
   mode: Mode;
+  favicon?: string | null;
   logo: { light: string; dark?: string | null } | null;
   login_image?: string | null;
   stylesheet?: string | null;
@@ -39,6 +43,21 @@ function boot(): ThemeBoot {
 
 export function theme(): ThemeBoot {
   return boot();
+}
+
+// How many themes this tab has been sent. What is drawn in the words, the
+// formats or the images of a theme is drawn again when it goes up.
+let pushed = 0;
+const pushes = new Set<() => void>();
+export function usePushedTheme(): number {
+  return useSyncExternalStore(
+    (listener) => {
+      pushes.add(listener);
+      return () => pushes.delete(listener);
+    },
+    () => pushed,
+    () => pushed,
+  );
 }
 
 // A string by key, with {name} placeholders filled in.
@@ -148,6 +167,13 @@ export function printInLight() {
   window.addEventListener("afterprint", () => applyMode());
 }
 
+function linkFavicon(path: string | null | undefined) {
+  const link = document.querySelector<HTMLLinkElement>("link[rel=icon]");
+  // Without one of the theme's own it is the framework's, which the app
+  // serves at an address that stays the same.
+  if (link) link.href = path ? safeUrl(path, { image: true }) : toBrowser("/favicon.ico");
+}
+
 // Applied once at start and again when the server pushes a changed theme.
 export function applyTheme(next?: { css?: string; boot?: ThemeBoot }) {
   if (next?.boot) {
@@ -158,7 +184,13 @@ export function applyTheme(next?: { css?: string; boot?: ThemeBoot }) {
     const el = document.getElementById("mw-theme");
     if (el) el.textContent = next.css;
   }
-  if (next?.boot) linkStylesheet(next.boot.stylesheet);
+  if (next?.boot) {
+    linkStylesheet(next.boot.stylesheet);
+    linkFavicon(next.boot.favicon);
+    forgetFormats();
+    pushed += 1;
+    for (const listener of pushes) listener();
+  }
   const b = boot();
   document.documentElement.dataset.density = b.density;
   document.documentElement.dataset.scrollbars = b.scrollbars;

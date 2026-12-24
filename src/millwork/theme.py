@@ -10,6 +10,7 @@ language sets them in its theme file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -77,6 +78,24 @@ _COLOURS = frozenset(COLOUR_TOKENS)
 # could close the declaration or the style element, and no url().
 _VALUE = re.compile(r"^[A-Za-z0-9 #%().,'\"/+*_-]+$")
 _FORBIDDEN = re.compile(r"url\s*\(|expression\s*\(|@|\\|</", re.IGNORECASE)
+# What says nothing of brackets: a text in quotes, and a comment.
+_ASIDE = re.compile(r"'[^']*'|\"[^\"]*\"|/\*.*?\*/")
+
+
+def _whole(value: str) -> bool:
+    """Whether a value ends where it is written: one with a quote, a bracket
+    or a comment left open would take the tokens after it along."""
+    bare = _ASIDE.sub("", value)
+    if "'" in bare or '"' in bare or "/*" in bare or "*/" in bare:
+        return False
+    depth = 0
+    for c in bare:
+        depth += (c == "(") - (c == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
 _PATH = re.compile(r"^/(?!/)[A-Za-z0-9._~/-]+$")
 
 STRINGS: dict[str, str] = {
@@ -156,6 +175,7 @@ STRINGS: dict[str, str] = {
     "canceled": "Canceled",
     "failed": "Failed",
     "actions": "Actions",
+    "actions_for": "Actions for {row}",
     "download": "Download",
     "add": "Add",
     # The button under the rows of a list in a form. {item} is the name of a
@@ -183,6 +203,7 @@ STRINGS: dict[str, str] = {
     "color_shade_at": "Saturation {s}%, brightness {v}%",
     "select_all": "Select all",
     "select_row": "Select row",
+    "select_row_named": "Select row {row}",
     "dismiss": "Dismiss",
     "close": "Close",
     "minimize": "Minimize",
@@ -218,6 +239,15 @@ STRINGS: dict[str, str] = {
     "sign_in": "Sign in",
     "sign_in_hint": "Sign in to continue.",
     "sign_in_failed": "Sign-in failed",
+    "sign_in_wrong": "Wrong username or password.",
+    "sign_in_missing": "Enter a username and a password.",
+    "sign_in_held": "Too many wrong passwords. Try again in a minute.",
+    "sign_in_down": "Signing in is not working right now.",
+    "sign_in_denied": "Access denied.",
+    "sign_in_expired": "Sign-in expired, try again.",
+    "sign_in_canceled": "Sign-in was canceled.",
+    "sign_in_mismatch": "Sign-in state did not match.",
+    "sign_in_provider": "Sign-in failed at the provider.",
     "username": "Username",
     "password": "Password",
     "show_password": "Show password",
@@ -340,7 +370,7 @@ class Theme(BaseModel):
             for name, value in values.items():
                 if name not in TOKENS:
                     raise ValueError(f"unknown theme token {name!r} in {scheme}")
-                if not _VALUE.match(value) or _FORBIDDEN.search(value):
+                if not _VALUE.match(value) or _FORBIDDEN.search(value) or not _whole(value):
                     raise ValueError(f"theme token {name} has a value CSS cannot take: {value!r}")
         return tokens
 
@@ -461,9 +491,23 @@ class Theme(BaseModel):
     def boot(self) -> dict[str, Any]:
         """What the bundle reads at start. Image paths are the app's own: the
         bundle puts every same-origin path under the prefix when it renders it."""
+        said = self._boot()
+        return {"stamp": self._stamp(said), **said}
+
+    def stamp(self) -> str:
+        """A name for this theme, which another one does not have: a tab says
+        which it is drawn in, and is sent the one there is when that is not it."""
+        return self._stamp(self._boot())
+
+    def _stamp(self, boot: dict[str, Any]) -> str:
+        said = json.dumps([self.css(), boot], sort_keys=True)
+        return hashlib.sha256(said.encode()).hexdigest()[:16]
+
+    def _boot(self) -> dict[str, Any]:
         return {
             "mode": self.mode,
             "logo": self.logo.model_dump() if self.logo else None,
+            "favicon": self.favicon,
             "login_image": self.login_image,
             "stylesheet": self.stylesheet,
             "density": self.density,

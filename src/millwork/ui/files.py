@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import field_validator
 
+from millwork.deprecation import OnceADict
 from millwork.files import FileRef
 from millwork.nodes import Component
 from millwork.ui.table import MenuItem
@@ -20,14 +21,23 @@ def _safe_src(value: Any) -> Any:
     return value
 
 
+class RejectedFile(OnceADict):
+    """A file a ``FileUpload`` did not take, as ``on_reject`` gets it: its
+    ``name`` and the ``reason``, in words for the person."""
+
+    name: str
+    reason: str
+
+
 class FileUpload(Component):
     """Uploads go over the session's socket; the handler receives ``FileRef``s."""
 
     type: ClassVar[str] = "FileUpload"
+    takes_children: ClassVar[bool] = False
     needs_session: ClassVar[bool] = True
     payloads: ClassVar[dict[str, str]] = {
         "on_upload": "the FileRefs",
-        "on_reject": "{'name': filename, 'reason': why}",
+        "on_reject": "a RejectedFile: its name and the reason",
     }
     accept: list[str] | None = None
     multiple: bool = False
@@ -44,7 +54,7 @@ class FileUpload(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -63,6 +73,7 @@ class FileUpload(Component):
 
 class FileCard(Component):
     type: ClassVar[str] = "FileCard"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_action": "the chosen action's id",
         "on_click": "None",
@@ -83,7 +94,7 @@ class FileCard(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -102,6 +113,7 @@ class FileCard(Component):
 
 class Image(Component):
     type: ClassVar[str] = "Image"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_click": "None",
     }
@@ -116,7 +128,7 @@ class Image(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -134,6 +146,7 @@ class Pdf(Component):
     uploaded themselves, not documents from strangers."""
 
     type: ClassVar[str] = "Pdf"
+    takes_children: ClassVar[bool] = False
     src: FileRef | str
     page: int | None = None
     _src = field_validator("src")(staticmethod(_safe_src))
@@ -143,7 +156,7 @@ class Pdf(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -159,6 +172,7 @@ class Download(Component):
     ``mw.session()``. An async callable is awaited."""
 
     type: ClassVar[str] = "Download"
+    takes_children: ClassVar[bool] = False
     needs_session: ClassVar[bool] = True
     wire_exclude: ClassVar[frozenset[str]] = frozenset({"content"})
     theme_words: ClassVar[dict[str, str]] = {"label": "download"}
@@ -177,7 +191,7 @@ class Download(Component):
         def __init__(
             self,
             label: str | None = None,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,

@@ -22,6 +22,7 @@ from millwork.forms import (
     unmarked,
     validate,
 )
+from millwork.testing import TestApp
 
 
 class Recode(BaseModel):
@@ -500,11 +501,155 @@ def test_a_choice_keeps_what_an_option_carries() -> None:
     ]
     assert fields["tone"]["options"] == [{"value": "a", "label": "a"}, {"value": "b", "label": "b"}]
     assert fields["tone"]["widget"] == "select"
+    # A number is picked from its choices like a text is.
+    assert fields["size"]["widget"] == "select"
     with pytest.raises(ValueError, match="names its value"):
         build(ui.Form(Model, labels={"tone": {"choices": [{"label": "A"}]}}))
     # An icon the bundle does not draw fails here, as it does on an Option.
     with pytest.raises(ValueError, match="no icon named"):
         build(ui.Form(Model, labels={"tone": {"choices": [{"value": "a", "icon": "nope"}]}}))
+
+
+def test_a_number_with_choices_is_a_select_unless_a_widget_is_named() -> None:
+    from millwork.nodes import build
+
+    class Model(BaseModel):
+        size: int = 1
+        ratio: float | None = None
+        typed: int = Field(1, json_schema_extra={"widget": "number", "choices": [1, 2]})
+        level: int = Field(1, json_schema_extra={"widget": "slider"})
+
+    def widgets(**how: dict[str, dict[str, object]]) -> dict[str, str]:
+        spec = build(ui.Form(Model, **how)).nodes["root"].props["schema"]
+        return {f["name"]: f["widget"] for f in spec["fields"]}
+
+    two = {"choices": [(1, "One"), (2, "Two")]}
+    assert widgets() == {"size": "number", "ratio": "number", "typed": "number", "level": "slider"}
+    given = {"size": two, "ratio": two, "level": two}
+    chosen = {"size": "select", "ratio": "select", "typed": "number", "level": "slider"}
+    assert widgets(labels=given) == widgets(overrides=given) == chosen
+    # A widget that is named wins, on either side of the choices.
+    for name in ("number", "input", "radio"):
+        for how in ({"widget": name, **two}, {**two, "widget": name}):
+            assert widgets(overrides={"size": how})["size"] == name
+    # ``labels`` takes no widget, so one given there names none.
+    assert widgets(labels={"size": {"widget": "number", **two}})["size"] == "select"
+
+
+async def test_a_misspelled_field_or_key_of_a_form_is_said_once(caplog) -> None:
+    class Line(BaseModel):
+        what: str = ""
+
+    class Card(BaseModel):
+        kind: Literal["card"] = "card"
+        number: str = ""
+
+    class Cash(BaseModel):
+        kind: Literal["cash"] = "cash"
+
+    class Order(BaseModel):
+        id: str = Field("", json_schema_extra={"hidden": True})
+        amount: int = 1
+        note: str = ""
+        lines: list[Line] = []
+        pay: Annotated[Card | Cash, Field(discriminator="kind")] = Card()
+        by: str = Field("", alias="orderedBy")
+
+    app = mw.App("strays", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        # The same mistakes in every form of a list are said once.
+        wrong = [
+            ui.Form(
+                Order,
+                key=f"wrong-{n}",
+                fields=["amount", "/note"],
+                labels={"/amuont": {"label": "Sum"}, "note": {"widget": "textarea", "hint": "x"}},
+                overrides={"/amount": {"widgit": "slider"}, "orderdBy": {"rows": 2}},
+            )
+            for n in range(3)
+        ]
+        # A table of labels may name what the form leaves out, what the model
+        # hides, and the fields of another form.
+        right = ui.Form(
+            Order,
+            key="right",
+            fields=["amount"],
+            labels={
+                **{name: {"label": name} for name in ("id", "note", "/pay/kind", "kind")},
+                "/lines/what": {"label": "What"},
+                "/customer": {"label": "Of another form"},
+            },
+            overrides={
+                "/amount": {"step": 5},
+                "/note": {"options": []},
+                "/pay/number": {"rows": 3},
+            },
+        )
+        return ui.Page(*wrong, right)
+
+    async with TestApp(app).open("/") as page:
+        page.session.refresh()
+        await page.settle()
+    said = [r.getMessage() for r in caplog.records if "in the form" in r.getMessage()]
+    where = "/: in the form of Order at root/wrong-0, "
+    assert said == [
+        where + "fields= names '/note', which is no field of it. Did you mean 'note'?",
+        where + "labels= names '/amuont', which is no field of it. Did you mean '/amount'?",
+        where + "labels= gives 'note' a 'widget', which only overrides= takes",
+        where + "labels= gives 'note' a 'hint', which no field has",
+        where + "overrides= gives '/amount' a 'widgit', which no field has. Did you mean 'widget'?",
+        where + "overrides= names 'orderdBy', which is no field of it. Did you mean 'orderedBy'?",
+    ]
+
+
+async def test_one_table_of_labels_serves_several_forms_without_a_word(caplog) -> None:
+    class Create(BaseModel):
+        name: str = ""
+        tag: str = ""
+        start_date: str = ""
+        address1: str = ""
+
+    class Edit(Create):
+        tags: str = ""
+        state_date: str = ""
+        address2: str = ""
+
+    labels = {f"/{name}": {"label": name.title()} for name in Edit.model_fields}
+    app = mw.App("shared", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(Create, key="create", labels=labels),
+            ui.Form(Edit, key="edit", labels=labels),
+            ui.Form(Create, key="some", fields=["name", "summary"]),
+        )
+
+    async with TestApp(app).open("/"):
+        pass
+    said = [r.getMessage() for r in caplog.records if "in the form" in r.getMessage()]
+    # What ``fields`` picks is of the one form, so a stranger there is said.
+    assert said == [
+        "/: in the form of Create at root/some, fields= names 'summary', which is no field of it"
+    ]
+
+
+def test_overrides_know_every_hint_the_browser_draws_a_field_from() -> None:
+    import re
+
+    from millwork.forms import FIELD_KEYS
+
+    source = Path(__file__).parents[1] / "bundle" / "src" / "components" / "form.tsx"
+    spec = re.search(r"interface FieldSpec \{(.*?)\n\}", source.read_text("utf-8"), re.DOTALL)
+    assert spec is not None
+    drawn = set(re.findall(r"^  (\w+)\??:", spec[1], re.MULTILINE))
+    # What the model makes of a field, and no hint.
+    made = {"name", "pointer", "item", "fields", "discriminator", "variants", "fixed"}
+    assert drawn - made <= set(FIELD_KEYS)
+    # Read by the server alone.
+    assert set(FIELD_KEYS) - drawn == {"choices", "max_size_mb"}
 
 
 class Folder(BaseModel):

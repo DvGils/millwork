@@ -1,7 +1,140 @@
 # Changelog
 
-Notable changes to millwork. Before 1.0 the API may move between minor
-versions; a release says so here when it does.
+Notable changes to millwork. From 1.0 on, a change that breaks an app comes
+in a minor release, under "Breaking changes", and the old spelling works and
+warns for at least one minor release first. Before 1.0 the API moved between
+minor versions, and a release says so here when it did.
+
+## 1.0.0
+
+### Breaking changes
+
+- **Four keywords have new names.** The old ones work until 1.2 and warn.
+  `ui.Input` and `ui.Textarea` take `read_only=` for `readonly=`, as
+  `ui.Form` does. `ui.Grid` takes `columns=` for `cols=`, `ui.Split` takes
+  `orientation=` for `direction=`, and `auth.Auth` takes `expires_after=`
+  for `session=`. A test that reads the prop of a component reads it by
+  the new name.
+- **Handlers that got a dict get an object.** `on_click` of a chart gets a
+  `ui.ChartClick`, or a `ui.SliceClick` from a pie, `on_filter` of a table
+  a `ui.TableFilter`, and `on_reject` of a file upload a
+  `ui.RejectedFile`. `point.x` is the way to read one, and `point["x"]`
+  works until 1.2 and warns, as do `in`, `get`, `items` and `dict(point)`.
+  It is no dict to `isinstance`, `match`, `json.dumps` or `==`, for which
+  `model_dump()` gives one. In a test, `page.event` with a payload of
+  another shape raises.
+- **`on_action` of a table gets a `ui.RowAction`, and `on_sort` a list of
+  `ui.ColumnSort`.** They were lists. They have names now, `action.key` and
+  `sort.column`, and are still taken apart as before, as in
+  `action, key = payload`. They are tuples, and equal to a tuple and not
+  to a list.
+- **A yes-or-no question has the role `alertdialog`.** That is the window
+  of `s.confirm` and of `confirm=` on a button, a menu item or a row
+  action, and a screen reader reads out its text as it opens. A browser
+  test that finds it by the role `dialog` looks for `alertdialog` now. A
+  `ui.Dialog` of the app's own is a `dialog` as before.
+- **A number field of a form that is given `choices` is a select.** It
+  stayed a number input and showed none of them, where a text field became
+  a select. A number that is none of the choices is refused on submit, and
+  an optional field needs a choice for `None` to be emptied.
+  `overrides={"/field": {"widget": "number"}}` keeps the input.
+
+- **No page allows `eval` any more.** An app with a `components/` folder had
+  it in its security policy, for custom components to run. They run without
+  it now, and are written as they were. A component that uses `eval`,
+  `new Function` or WebAssembly itself, or loads a library that does, needs
+  it allowed by the app, as in
+  `App(csp=mw.DEFAULT_CSP.replace("{scripts}", "{scripts} 'unsafe-eval'"))`.
+- **A row wraps on a phone.** Below 768 pixels a `ui.Row` of texts,
+  buttons, fields, badges and the like goes on to a next line when it is
+  full, where it ran off the page before. One that has room is as it
+  was, as is one that holds a card or another box, and nothing changes
+  on a wider screen. `wrap=False` keeps a row on one line. In a test, a
+  row that says nothing about `wrap` no longer has `False` for it in its
+  `props`.
+- **The light theme's `warning` is a darker amber**, `oklch(0.54 0.118 68)`,
+  with a contrast of 5.2 to 1 on white where it was 2.8, and
+  `warning-foreground` is white to go with it. A theme with a `warning` of
+  its own keeps that. One that sets a pale `warning` alone now has white
+  text on it, and sets a dark `warning-foreground` as well.
+- **A text that a handler turned down goes back.** An `Input`, a
+  `Textarea` and a `NumberInput` with `value=` and `on_change` show
+  Python's value again once the keyboard leaves them. They kept what was
+  typed. A handler that keeps the text somewhere other than where `value=`
+  reads it now sees the field go back. It stores the text there as well,
+  or the field takes `default=`. A text is not taken away when the handler
+  raised, or while a task it started is still running.
+- **The reasons a sign-in is refused are the theme's.** They were fixed
+  English, and are strings that start with `sign_in_` now. Some are worded
+  anew, for a test that reads the `reason` of `/_mw/auth/login`.
+- **`page.select` in a test raises for a key that no row has.** The handler
+  ran with an empty list.
+
+### Bug fixes
+
+- What is wrong with a custom component is said with the component's name,
+  and a mistake in its syntax with the line.
+- A custom component can be a `memo` or a `forwardRef`. It was said to have
+  no default export.
+- The description of a success and of a warning `ui.Alert` has the full
+  color of its tone. It was paler than its title, and hard to read.
+- A `ui.Slider` in a tab that was closed at first shows its thumb when the
+  tab opens. It stayed hidden, from the mouse, the keyboard and a screen
+  reader.
+- Two forms on a page that have a field of the same name have an id each
+  for it. The label of the second form put the keyboard in the first.
+- `ui.Field` ties its label, help and error to the control in it. A screen
+  reader says them with the control, a press on the label goes to it, and
+  one with an `error` has the look of a wrong field in a form.
+- `app.reload_theme()` shows all of the new theme in an open tab, its
+  locale, currency, strings, logo and favicon too, which waited for the
+  page to be loaded again. A tab that connects after the change, or comes
+  back to a server that was started again, gets the new theme as well. A
+  font from a font service still waits for the page to be loaded again.
+- A theme token with a bracket, a quote or a comment that is left open is
+  refused. It took every token after it along.
+- The menu and the checkbox of a table's row are named after the row, by
+  what its first column says, as in "Actions for Ada".
+- The footer of a `ui.Card` in a `ui.Sortable` reaches the card's edge
+  under the grip.
+- The initials of a person without a picture are letters. Someone called
+  "Kai (kitchen)" was "K(".
+- A form that breaks a limit of its own and a rule of its model says both.
+- `TestClient(app.asgi)` in a test with a page of `TestApp` open leaves
+  that page open. It ended the page's session, and waited 40 seconds.
+- `page.settle` takes a page that is slow to draw as settled once it is
+  drawn. It said that something it cannot see was still running.
+
+### Features
+
+- `ui.Checkbox`, `ui.Switch`, `ui.Spinner` and `ui.Separator` take their
+  label first, as in `ui.Checkbox("Agree")`. They showed nothing of it. A
+  label given twice, first and as `label=`, is an error, and so is a
+  component in its place.
+- Something put in a component that draws no children, such as
+  `ui.Input("Name")`, is a warning. It was left out without a word. A type
+  checker refuses it as well.
+- A field that is misspelled in a form's `labels`, `overrides` or
+  `fields`, or a key in the first two that no field has, is a warning, with
+  the name that was likely meant. It changed nothing on the page and said
+  nothing.
+- `mw.Reject` and `mw.Thread` can be imported from the package itself.
+- Packages updated: lucide-react 1.86, recharts 3.11.3 and Vite 8.4.1 in
+  the bundle.
+
+### The manual
+
+- A new page, What stays the same, says what an app can build on from one
+  release to the next, how a change to it is announced, and what may change
+  at any time.
+- Text says that `ui.Code` shows code without colors. It promised
+  highlighting, which there is none of.
+- Feedback says which tokens of the theme the colors of a highlight are,
+  and Testing how a route is tested next to an open page and how to find
+  the question among a page's own dialogs.
+- `millwork reference` lists what handlers get, the calls of a chat's turn,
+  reply and thread, the session's `id`, `app` and files, and the rest of
+  what the package exports. What it lists is what stays the same.
 
 ## 0.8.5
 

@@ -295,6 +295,9 @@ async def turn(s: Session[Any], plan: Plan) -> None:
     token = context.bind(s)
     began = context.on_visit(s.visit)
     rejected = False
+    # Whether the handler did all it was going to do: it raised nothing, and
+    # nothing it started is still at work.
+    through = False
     try:
         if plan.question is not None:
             title, destructive = plan.question
@@ -303,6 +306,8 @@ async def turn(s: Session[Any], plan: Plan) -> None:
             if plan.visit is not None and plan.visit != s.visit:
                 # The page it was meant for was left while the question stood.
                 return
+        begun: list[Callable[[], bool]] = []
+        context.begun.set(begun)
         s._before_handler(plan.event)
         before = s._handler_begins(plan.event)
         _lent.set(0.0)
@@ -313,6 +318,7 @@ async def turn(s: Session[Any], plan: Plan) -> None:
             s._handler_held(plan, time.monotonic() - started - _lent.get())
         if plan.event is not None:
             s._handler_ended(plan, before, plan.event)
+        through = all(done() for done in begun)
     except FormIssues as exc:
         if plan.event is None:
             _report(s, plan, exc)
@@ -326,7 +332,7 @@ async def turn(s: Session[Any], plan: Plan) -> None:
         context.off_visit(began)
         context.unbind(token)
     if plan.event is not None:
-        s._move_heard(plan.event)
+        s._move_heard(plan.event, through)
     if plan.form is not None and not rejected:
         # The empty issue list is the form's acknowledgement: the draft was accepted.
         s.command("form_issues", node=plan.form, issues=[])

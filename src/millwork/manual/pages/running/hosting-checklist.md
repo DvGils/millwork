@@ -94,10 +94,11 @@ service when the theme names one.
 Inside that policy, the text of a chat's reply draws only the app's own
 pictures unless the chat has `images="all"`, and
 `ui.Markdown(images="own")` does the same for other text.
-An app with a `components/` folder also allows `eval`, since custom
-components are compiled in the tab. A custom component that needs a
-library loads it from `public/`, as the [Custom](/components/custom) page
-shows. `App(csp=None)` drops the header, and a string of your own
+No page allows `eval`, and a custom component runs without it. One that
+needs a library loads it
+[from `public/`](/components/custom#a-library-from-public).
+`App(csp=None)` drops the header, and a string of your own
 replaces it, with `{scripts}` marking where millwork puts the script
-sources. Such a string has to let in a font service of the theme
+sources, the page's nonce among them. `mw.DEFAULT_CSP` is the string
+millwork uses, for an app that wants to change one thing in it. Such a string has to let in a font service of the theme
 itself, or carry `{styles}` and `{fonts}` where millwork is to name it.

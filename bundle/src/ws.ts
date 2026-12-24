@@ -4,7 +4,7 @@
 // after the next hello, so a click during a reconnect is delayed, not lost.
 
 import { useEffect, useState } from "react";
-import { applyTheme, t, type ThemeBoot } from "./theme";
+import { applyTheme, t, theme, type ThemeBoot } from "./theme";
 import { store, type Node, type PatchOp } from "./store";
 import { samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
 import { toast } from "@/components/ui/toast";
@@ -163,26 +163,33 @@ export function answer(request: string, payload: unknown) {
 // for left behind, is not waited for longer than this. It is long, so that
 // a handler that takes its time is waited for.
 const HEARD_WITHIN = 30000;
-const unheard = new Map<string, () => void>();
+const unheard = new Map<string, (through: boolean) => void>();
 let tagged = 0;
 
-export function emitHeard(node: string, name: string, payload: unknown = null): Promise<void> {
+export async function emitHeard(node: string, name: string, payload: unknown = null): Promise<void> {
+  await emitAsked(node, name, payload);
+}
+
+// The same, and whether the page as it is now is the last word on it. It is
+// not when the handler raised, when it left work behind that may still
+// store something, or when the session is not waited for any longer.
+export function emitAsked(node: string, name: string, payload: unknown = null): Promise<boolean> {
   const tag = String(++tagged);
   send({ type: "event", node, name, payload, tag });
   return new Promise((resolve) => {
-    const done = () => {
+    const done = (through: boolean) => {
       if (!unheard.delete(tag)) return;
       globalThis.clearTimeout(timer);
-      resolve();
+      resolve(through);
     };
-    const timer = globalThis.setTimeout(done, HEARD_WITHIN);
+    const timer = globalThis.setTimeout(() => done(false), HEARD_WITHIN);
     unheard.set(tag, done);
   });
 }
 
 // Another session: what was sent to the one before is heard by nobody.
 function forgetHeard() {
-  for (const done of Array.from(unheard.values())) done();
+  for (const done of Array.from(unheard.values())) done(false);
 }
 
 // ---------------------------------------------------------------- requests
@@ -701,7 +708,7 @@ function command(name: string, args: Record<string, unknown>) {
       window.dispatchEvent(new CustomEvent("mw:moved", { detail: { node: String(args.node) } }));
       break;
     case "heard":
-      unheard.get(String(args.tag))?.();
+      unheard.get(String(args.tag))?.(args.through !== false);
       break;
     case "reset":
       store.reset(Array.isArray(args.ids) ? args.ids.map(String) : []);
@@ -769,6 +776,7 @@ export function connect() {
       protocol: boot.protocol,
       bundle: boot.bundle ?? null,
       timezone: timeZone(),
+      theme: theme().stamp ?? null,
     });
     // "open" comes with the session message: nothing else is sent before the
     // server has said which session this socket speaks for.

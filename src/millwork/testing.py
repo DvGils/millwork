@@ -463,8 +463,14 @@ class Page:
         await self.event(form, "cancel", None)
 
     async def select(self, table: Found | str, keys: list[Any]) -> None:
-        """Select rows of a table by key."""
-        await self.event(table, "select", keys)
+        """Select rows of a table by key. A key that no row has raises, as
+        a person has no such row to press."""
+        found = table if isinstance(table, Found) else self.find(table)
+        rows = [*(found.props.get("keys") or []), *(found.props.get("selected") or [])]
+        for key in keys:
+            if key not in rows:
+                raise LookupError(f"{found!r} has no row {key!r}")
+        await self.event(found, "select", keys)
 
     async def choose(self, menu: Found | str, item: str) -> None:
         """Choose an item of a ``DropdownMenu``, by its id or its label. An
@@ -696,6 +702,7 @@ class Page:
         """
         s = self.session
         deadline = asyncio.get_running_loop().time() + timeout
+        drawn_late = False
         while True:
             await asyncio.sleep(0)
             await asyncio.sleep(0)
@@ -717,15 +724,21 @@ class Page:
             working = [c for c in s.scope.children if c not in bodies and c is not me]
             # A page being left or opened, which the session's life does.
             switching = not s.over and (not s.ready or bool(s._wanted))
-            if asyncio.get_running_loop().time() > deadline:
-                names = [f"task {t.label!r}" for t in running] + [
-                    f"{c.get_name()!r}" for c in working
-                ]
+            late = asyncio.get_running_loop().time() > deadline
+            names = [f"task {t.label!r}" for t in running] + [f"{c.get_name()!r}" for c in working]
+            if switching:
+                names.append("a page switch")
+            if s.over and not s.gone.done():
+                names.append("the page being closed")
+            # Late with nothing left to do is settled: a page that took long
+            # to draw has been drawn. One that is due again after a drawing
+            # that was late already is asked for without an end.
+            if late and (names or (drawn_late and s._render_due)):
                 raise RuntimeError(
                     f"the session did not settle in {timeout:g} s; still running: "
                     + (
                         ", ".join(names)
-                        or ("a page switch" if switching else "nothing the harness can see")
+                        or "drawings of the page, which is asked for again each time"
                     )
                 )
             if running:
@@ -747,6 +760,7 @@ class Page:
                 continue
             if s._render_due:
                 # At once, where a running app waits out its timer.
+                drawn_late = late
                 s.flush()
                 if not s._render_due:
                     continue
@@ -806,6 +820,7 @@ def _has(node: Node, component: Component | None, name: str, value: Any) -> bool
 # apart, the id a button elsewhere submits a form by.
 _NOT_READ = frozenset(
     {
+        "wrap",
         "icon",
         "prefix_icon",
         "cls",
@@ -948,13 +963,17 @@ class TestApp:
 
         async def close() -> None:
             # The page's close hook runs as the session ends.
-            session.dismiss()
-            await session.gone
-            conn.close()
-            await scope.wait(1.0)
+            try:
+                session.dismiss()
+                await session.gone
+                conn.close()
+                await scope.wait(1.0)
+            finally:
+                self.app.pages_in_a_test -= 1
 
         if not self.app.admit(session):
             raise RuntimeError("the app has no room for another session")
+        self.app.pages_in_a_test += 1
         session.attached(conn, 0)
         page._conn = conn
         page._tab = scope.start(conn.run(), "tab")

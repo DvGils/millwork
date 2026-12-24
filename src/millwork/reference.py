@@ -13,14 +13,29 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import UnionType
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
 from pydantic_core import PydanticUndefined
 
 from millwork import ui
 from millwork.app import App, PageDef
-from millwork.auth import Auth, AzureAD, Dev, Google, Headers, OAuth, Password
+from millwork.auth import (
+    Auth,
+    AzureAD,
+    Dev,
+    Google,
+    Headers,
+    Identity,
+    OAuth,
+    Password,
+    User,
+    check_password,
+    hash_password,
+)
+from millwork.chat import ChatTurn, Reply, Thread
+from millwork.deprecation import Deprecation
+from millwork.files import Files, SessionFiles
 from millwork.forms import WIDGETS
 from millwork.icons import ICONS
 from millwork.nodes import Component
@@ -28,7 +43,7 @@ from millwork.session import Session
 from millwork.signal import Signal
 from millwork.tasks import Reporter, Step, StepHandle, Task
 from millwork.testing import Page
-from millwork.theme import Theme
+from millwork.theme import Font, Logo, Theme
 from millwork.ui.table import Format
 
 MODELS = (
@@ -40,7 +55,18 @@ MODELS = (
     ui.Accept,
     ui.FileRef,
     ui.Issue,
+)
+# What a handler is given, for the ones that get more than a value.
+GIVEN = (
     ui.Move,
+    ui.RowMove,
+    ui.CellEdit,
+    ui.RowAction,
+    ui.ColumnSort,
+    ui.TableFilter,
+    ui.ChartClick,
+    ui.SliceClick,
+    ui.RejectedFile,
 )
 SESSION_API = (
     "text",
@@ -83,6 +109,24 @@ APP_API = (
     "spawn",
     "reload_theme",
 )
+FILES_API = ("add", "get", "all", "remove")
+TURN_API = ("text", "history", "reply")
+REPLY_API = (
+    "text",
+    "reasoning",
+    "tool",
+    "step",
+    "source",
+    "file",
+    "image",
+    "status",
+    "suggestions",
+    "data",
+    "component",
+    "ask",
+    "error",
+)
+THREAD_API = ("busy", "asking", "clear", "load", "append", "find", "truncate")
 TASK_API = ("done", "ok", "cancelled", "result", "cancel")
 REPORTER_API = ("set", "plan", "step", "log", "check")
 PAGE_API = (
@@ -146,10 +190,10 @@ ALIASES = {
     "ui.Empty": "empty state, no data, nothing here, blank slate",
     "ui.FileUpload": "upload, dropzone, attach, drag and drop, file uploader",
     "ui.Form": "pydantic, model, validation, fields, schema",
-    "ui.Grid": "columns, responsive layout",
+    "ui.Grid": "cols, responsive layout",
     "ui.Header": "navbar, top bar, app bar",
     "ui.Image": "picture, img, photo",
-    "ui.Input": "text field, textbox, text input, search box, debounce",
+    "ui.Input": "readonly, text field, textbox, text input, search box, debounce",
     "ui.Kbd": "keycap, keyboard key, key hint",
     "ui.Link": "anchor, href, url",
     "ui.Markdown": "rich text, formatted text",
@@ -166,7 +210,7 @@ ALIASES = {
     "ui.Skeleton": "loading placeholder, shimmer",
     "ui.Slider": "range",
     "ui.Spinner": "loading, busy, wait",
-    "ui.Split": "resizable panes, splitter",
+    "ui.Split": "direction, resizable panes, splitter",
     "ui.Stack": "vertical, flex, column, div, container",
     "ui.Stat": "kpi, metric, big number, dashboard number, tile",
     "ui.Steps": "stepper, wizard, timeline",
@@ -174,7 +218,7 @@ ALIASES = {
     "ui.Table": "grid, datatable, dataframe, data editor, rows, sort, filter, pagination",
     "ui.Tabs": "tab strip, tabbed",
     "ui.Text": "label, paragraph, write, span, heading",
-    "ui.Textarea": "multiline, long text",
+    "ui.Textarea": "readonly, multiline, long text",
     "ui.ToggleGroup": "segmented control, button group",
     "ui.Tooltip": "hint, hover, title",
     "s.toast": "notification, notify, snackbar, flash message, sonner",
@@ -209,9 +253,14 @@ ALIASES = {
 # The names a part of the reference speaks of in its own words, and that
 # have no entry of their own: asked for by one of them, the part is given.
 NAMED_IN = {
-    "The app": ("mw.App", "mw.NotFound", "mw.Forbidden"),
+    "The app": ("mw.App", "mw.PageDef", "mw.NotFound", "mw.Forbidden", "mw.Files"),
     "The session": (
         "mw.session",
+        "mw.Session",
+        "mw.Visitor",
+        "s.id",
+        "s.app",
+        "s.visitor",
         "s.state",
         "s.user",
         "s.path",
@@ -223,7 +272,9 @@ NAMED_IN = {
     "Tasks": ("mw.Task", "mw.progress", "mw.Cancelled", "mw.Failed"),
     "Lazy parts": ("ui.lazy",),
     "Forms": ("ui.FormIssues",),
-    "Testing": ("TestApp",),
+    "Testing": ("TestApp", "mw.Reject"),
+    "Chat turns and replies": ("mw.ChatTurn", "mw.Reply", "mw.Thread", "mw.UIMessage"),
+    "Signing in": ("mw.User", "auth.User", "auth.Identity"),
     "Models components take": ("ui.Tone",),
 }
 # What stands before the first part: how a page, a handler and a
@@ -267,7 +318,7 @@ def entries() -> list[Entry]:
     for line in reference().splitlines():
         call = _BULLET.match(line)
         said = call.group(1) if call else ""
-        listed = part not in ("Components", "Models components take")
+        listed = part not in ("Components", "Models components take", "What handlers get")
         if line.startswith("## "):
             close()
             part = name = line[3:]
@@ -296,13 +347,17 @@ def reference() -> str:
         f"# millwork {__version__} reference",
         "",
         "A page is a Python function of the session's state that returns a tree of",
-        "components. A handler bound to an `on_*` prop takes `(session, payload)` and",
-        "may be sync or async; the page renders again when it returns. Each handler",
-        "below says what its payload is. Children are positional:",
-        "`ui.Card(ui.Text('a'), ui.Button('b'), title='t')`. Every component takes",
+        "components, each a `ui.Component`. A handler bound to an `on_*` prop takes",
+        "`(session, payload)` and may be sync or async; the page renders again when it",
+        "returns. Each handler below says what its payload is. Children are positional:",
+        "`ui.Card(ui.Text('a'), ui.Button('b'), title='t')`. A component listed without",
+        "`*children` draws nothing that is put in it. Every component takes",
         "`key`, `hidden` and `cls` (Tailwind classes). A prop a component does not",
         "have is refused, and so is an icon name the bundle does not carry. The manual at",
         "millwork-ui.com explains each chapter; this is the table of what exists.",
+        "What it lists stays as it is from one release to the next, and a change to it",
+        "is announced first, by a `mw.MillworkDeprecationWarning`. A name that is",
+        "neither here nor in the manual is the framework's own.",
         "`millwork reference <words>` gives what this table and the manual say of",
         "one thing, and `millwork reference --index` lists the names.",
         "",
@@ -338,10 +393,21 @@ def reference() -> str:
         out.extend(_model(f"ui.{model.__name__}", model))
     out.extend(_model("mw.Step", Step))
     out += [
+        "## What handlers get",
+        "",
+        "The payload of a handler is a value where a value says it all. Where it takes",
+        "more, it is one of these objects.",
+        "",
+    ]
+    for given in GIVEN:
+        out.extend(_model(f"ui.{given.__name__}", given))
+    out += [
         "## The session",
         "",
         "`s` in a page or handler, or `mw.session()` from code that was not handed",
-        "it. `s.state` is the session's instance of the model the app declares,",
+        "it. `mw.Session` is its type, as in `s: mw.Session[State]`. `s.id` names",
+        "the session and `s.app` is the `mw.App` it is a session of. `s.state` is",
+        "the session's instance of the model the app declares,",
         "kept across pages. `s.user` is the signed-in user or `None`, `s.path` the",
         "page's path with its query, `s.params` the path's parameters, `s.query`",
         "what follows the `?`, `s.files` the session's",
@@ -349,7 +415,8 @@ def reference() -> str:
         "the viewer's browser as a `zoneinfo.ZoneInfo`, or `None` when it is not",
         "known, so `at.astimezone(s.timezone)` shows a time as the viewer's clock",
         "has it. With `App(identify_visitors=True)`",
-        "`s.visitor.id` names the browser the session was opened from, the same",
+        "`s.visitor` is a `mw.Visitor`, whose `id` names the browser the session",
+        "was opened from, the same",
         "in every tab of it, signed in or not. The id comes from a signed cookie,",
         "and an app without sign-in pins what it keeps outside the session to it.",
         "A route of the app's own finds the same visitor in",
@@ -362,6 +429,36 @@ def reference() -> str:
     out.append(f"- `mw.Signal()`: {signal}")
     _CALLS["mw.Signal"] = Signal
     out.append(_call("signal.fire", Signal.fire))
+    for name in FILES_API:
+        out.append(_call(f"s.files.{name}", getattr(SessionFiles, name)))
+    out += [
+        "",
+        "## Chat turns and replies",
+        "",
+        "`on_message` of a `ui.Chat` gets a `mw.ChatTurn`. `turn.message` is what the",
+        "person sent, `turn.files` the files with it and `turn.command` the id of the",
+        "command, or `None`. A message is a `mw.UIMessage`, with an `id`, a `role`,",
+        "`parts` in the shape of the AI SDK, `metadata` and its `text`.",
+        "",
+    ]
+    for name in TURN_API:
+        out.append(_call(f"turn.{name}", inspect.getattr_static(ChatTurn, name)))
+    out += [
+        "",
+        "`turn.reply()` gives a `mw.Reply`. Its calls are awaited, and each adds a part",
+        "to the answer. `reply.message` is the answer as a `mw.UIMessage`.",
+        "",
+    ]
+    for name in REPLY_API:
+        out.append(_call(f"reply.{name}", inspect.getattr_static(Reply, name)))
+    out += [
+        "",
+        "`s.chat(key)` gives a `mw.Thread`, and `thread.messages` is the list of what",
+        "was said.",
+        "",
+    ]
+    for name in THREAD_API:
+        out.append(_call(f"thread.{name}", inspect.getattr_static(Thread, name)))
     out += [
         "",
         "## Tasks",
@@ -405,7 +502,13 @@ def reference() -> str:
         "`{id:float}`, `{id:uuid}` convert, `{rest:path}` takes the remainder.",
         "They reach the page's `connect(session, **params)` and `s.params`. A",
         "connect hook raises `mw.NotFound(message)` or `mw.Forbidden(message)` to",
-        "land the session on the app's not-found or forbidden page.",
+        "land the session on the app's not-found or forbidden page. `files=` takes",
+        "`mw.Files" + _signature(Files.__init__, skip_self=True) + "`,",
+        "with the folder uploads are kept in and how much of them. `@app.page` gives a",
+        "`mw.PageDef`, which holds the page's hooks. `app.asgi` is the app for an ASGI",
+        "server, and `app.debug` whether it runs in debug mode. `csp=` replaces the",
+        "pages' Content Security Policy, and `mw.DEFAULT_CSP` is the one there is, for",
+        "an app that adds to it.",
         "",
     ]
     for name in APP_API:
@@ -440,6 +543,20 @@ def reference() -> str:
         "- `auth.Password" + _signature(Password.__init__, skip_self=True) + "`",
         "- `auth.Headers" + _signature(Headers.__init__, skip_self=True) + "`",
         "- `auth.Dev" + _signature(Dev.__init__, skip_self=True) + "`",
+        _call("auth.hash_password", hash_password),
+        _call("auth.check_password", check_password),
+        "",
+        "An `auth.Identity` is what `on_login` gets, and an `auth.User`, also",
+        "`mw.User`, what it returns. `auth.email_of(identity.raw)` picks the address",
+        "out of what the provider said, from whichever claim has one.",
+        "",
+        "`auth.Identity`:",
+        "",
+        *_fields(Identity),
+        "",
+        "`auth.User`:",
+        "",
+        *_fields(User),
         "",
     ]
     out += [
@@ -452,18 +569,24 @@ def reference() -> str:
         "`page.failures`. `page.find(key or type, within=, **props)` gives a node with",
         "`.props`, and `.rows` on a table. On a `ui.Custom` what was given in `props=` is",
         "in `.props` itself, as `.props['zoom']`, and `page.event(node, name, payload)`",
-        "sends one of its events. `page.state`, `page.toasts`, `page.commands` and",
+        "sends one of its events. `page.session` is the session itself. `page.state`,",
+        "`page.toasts`, `page.notices`, `page.commands`, `page.last_patch` and",
         "`page.stream` are what the tab would have seen. A handler that calls",
         "`s.confirm` or `s.ask` waits for `page.answer(value)`. `open(path,",
         "visitor=)` opens the page from a browser with that visitor id, and two",
-        "pages opened with the same one are two tabs of it.",
+        "pages opened with the same one are two tabs of it. A file that `page.upload`",
+        "puts in and the page refuses raises `mw.Reject`, with the `reason`.",
         "",
     ]
     for name in PAGE_API:
         out.append(_call(f"page.{name}", getattr(Page, name)))
     out += ["", "## The theme", "", "`public/theme.json`, or `App(theme=)`.", ""]
     out.extend(_fields(Theme))
+    out += ["", "A `theme.Font`:", "", *_fields(Font), "", "A `theme.Logo`:", "", *_fields(Logo)]
     out += [
+        "",
+        "`mw.theme.STRINGS` has every word the framework says, by the key `strings`",
+        "replaces it under, and `mw.theme.TOKENS` the names of the tokens.",
         "",
         "## Form widgets",
         "",
@@ -493,6 +616,7 @@ def reference() -> str:
         "as `/public/icons/rocket.svg`. The path starts with `/public/`, holds no",
         "segment that starts with a dot, and ends in `.svg`, `.png`, `.webp` or",
         "`.jpg`. An SVG is drawn in the text's color and any other image as it is.",
+        "`mw.ICONS` has the names.",
         "",
         ", ".join(ICONS),
         "",
@@ -508,9 +632,9 @@ def _component(name: str, cls: type[Component]) -> list[str]:
     positional = _positional(cls)
     head = [
         *(f"{p}={d!r}" if d is not inspect.Parameter.empty else p for p, d in positional.items()),
-        "*children",
+        *(["*children"] if cls.takes_children else []),
     ]
-    out += [f"`ui.{name}({', '.join(head)}, **props)`", ""]
+    out += [f"`ui.{name}({', '.join([*head, '**props'])})`", ""]
     out.extend(
         _fields(
             cls,
@@ -547,12 +671,15 @@ def _positional(cls: type[Component]) -> dict[str, Any]:
     return {}
 
 
-def _model(name: str, model: type[BaseModel]) -> list[str]:
+def _model(name: str, model: type[Any]) -> list[str]:
     out = [f"### {name}", ""]
     doc = _own_doc(model)
     if doc:
         out += [doc, ""]
-    out.extend(_fields(model))
+    if issubclass(model, BaseModel):
+        out.extend(_fields(model))
+    else:  # a named tuple
+        out += [f"- `{n}: {_type(t)}` (required)" for n, t in get_type_hints(model).items()]
     out.append("")
     return out
 
@@ -617,6 +744,8 @@ def _signature(fn: Callable[..., Any], skip_self: bool) -> str:
     parts = []
     starred = False
     for p in params:
+        if isinstance(p.default, Deprecation):
+            continue  # an old name, which works and is not written any more
         text = p.name
         if p.kind is p.KEYWORD_ONLY and not starred:
             # What follows is given by name.

@@ -8,14 +8,15 @@ way. ``json_schema_extra`` carries widget hints: ``widget``, ``choices``,
 
 from __future__ import annotations
 
+import difflib
 import functools
 import hashlib
 import json
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from types import UnionType
-from typing import Any, Union, get_args, get_origin
+from typing import Any, NamedTuple, Union, get_args, get_origin
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, ValidationError
 from pydantic_core import PydanticKnownError, to_jsonable_python
@@ -68,6 +69,128 @@ WIDGETS: tuple[str, ...] = (
     "hidden",
 )
 """The widgets a form field may take, by ``overrides={"/field": {"widget": ...}}``."""
+
+
+LABEL_KEYS: tuple[str, ...] = ("label", "help", "placeholder", "tooltip", "choices")
+"""What a form's ``labels`` say of a field."""
+FIELD_KEYS: tuple[str, ...] = (
+    *LABEL_KEYS,
+    "widget",
+    "default",
+    "required",
+    "group",
+    "clearable",
+    "min",
+    "max",
+    "step",
+    "integer",
+    "rows",
+    "max_length",
+    "counter",
+    "min_date",
+    "max_date",
+    "accept",
+    "max_size_mb",
+    "max_files",
+    "max_items",
+    "item_label",
+    "sortable",
+    "swatches",
+    "options",
+    "title",
+)
+"""What a form's ``overrides`` say of a field: the hints a form is drawn from."""
+
+
+class Stray(NamedTuple):
+    """What a form was told about its fields that changes nothing: a ``field``
+    it does not have, or a ``key`` that a field is not given there."""
+
+    given_as: str
+    field: str
+    key: str | None = None
+
+
+def strays(
+    table: Mapping[str, Mapping[str, Any]],
+    given_as: str,
+    keys: Collection[str],
+    names: Collection[str],
+) -> Iterator[Stray]:
+    """The strays of a form's ``labels`` or ``overrides``. This is asked at
+    every drawing, so it only compares. What to say of one is for
+    ``about_stray``, which looks for the name that was meant."""
+    for field, said in table.items():
+        if field not in names:
+            yield Stray(given_as, field)
+        else:
+            for key in said:
+                if key not in keys:
+                    yield Stray(given_as, field, key)
+
+
+def about_stray(stray: Stray, names: Collection[str], table: Collection[str]) -> str | None:
+    """A stray in words, or None for one that is no mistake. ``names`` are
+    what the form's fields go by and ``table`` the fields it was told of.
+
+    A field the form does not have is a mistake in ``fields=``, which is of
+    this form alone. A table of labels may serve several forms, so there it is
+    one only when it is spelled nearly like a field that the table leaves
+    out: next to ``address1``, ``address2`` is no slip for it."""
+    given_as, field, key = stray
+    if key is None:
+        told = {name.lstrip("/") for name in table if name != field}
+        meant = _nearest(field, frozenset(n for n in names if n.lstrip("/") not in told))
+        if meant is None and given_as != "fields=":
+            return None
+        return f"{given_as} names {field!r}, which is no field of it" + _or(meant)
+    if key in FIELD_KEYS:
+        return f"{given_as} gives {field!r} a {key!r}, which only overrides= takes"
+    return f"{given_as} gives {field!r} a {key!r}, which no field has" + _or(
+        _nearest(key, frozenset(FIELD_KEYS))
+    )
+
+
+def _or(meant: str | None) -> str:
+    return f". Did you mean {meant!r}?" if meant else ""
+
+
+@functools.lru_cache(maxsize=1024)
+def _nearest(word: str, names: frozenset[str]) -> str | None:
+    # A slip of the keyboard changes a letter or two, so what is much longer
+    # or shorter is not looked at. A pointer is looked for among pointers,
+    # and a name among names, unless that finds none.
+    near = sorted(n for n in names if abs(len(n) - len(word)) <= 2)
+    alike = [n for n in near if n.startswith("/") == word.startswith("/")]
+    for some in (alike, near):
+        found = difflib.get_close_matches(word, some, n=1, cutoff=0.75)
+        if found:
+            return found[0]
+    return None
+
+
+def names_in(fields: Iterable[Mapping[str, Any]]) -> Iterator[str]:
+    """Every name a field goes by in ``labels`` and ``overrides``: its own
+    and its pointer, the fields in a model, a row and a variant included, and
+    the field that says which variant it is."""
+    for f in fields:
+        yield f["name"]
+        yield f["pointer"]
+        for union in (f, f.get("item") or {}):
+            if union.get("discriminator"):
+                yield union["discriminator"]
+                yield f"{f['pointer']}/{union['discriminator']}"
+            if union is not f:
+                yield from names_in(union.get("fields", []))
+            for variant in union.get("variants", []):
+                yield from names_in(variant["fields"])
+        yield from names_in(f.get("fields", []))
+
+
+def with_choices(widget: str, named: bool) -> str:
+    """The widget of a field that is given ``choices``: a select in place of
+    a text or a number that is typed, unless the widget was ``named``."""
+    return "select" if widget in ("input", "number") and not named else widget
 
 
 def pointer_of(loc: tuple[Any, ...], tags: frozenset[str] = frozenset()) -> str:
@@ -827,8 +950,7 @@ class _Walker:
             spec["swatches"] = as_colors(prop["swatches"])
         if prop.get("choices"):
             spec["options"] = [self.option(c) for c in prop["choices"]]
-            if spec["widget"] == "input":
-                spec["widget"] = "select"
+            spec["widget"] = with_choices(spec["widget"], named="widget" in prop)
         return spec
 
     def option(self, c: Any) -> dict[str, Any]:

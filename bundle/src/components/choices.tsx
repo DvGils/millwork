@@ -2,7 +2,7 @@
 // in a popover), DropdownMenu, ButtonGroup and Field.
 
 import { Marked, Tipped } from "./info-tip";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { Slot, isSlot } from "../render";
 import { useNode } from "../store";
@@ -10,6 +10,7 @@ import { cn } from "cn";
 import { has } from "../lib";
 import { icon } from "../icons";
 import { t, locale } from "../theme";
+import { FieldAround, type Said, toControl, useInField } from "./in-field";
 import { useOwned } from "./inputs";
 import { optionLabel } from "./option-label";
 import { SortableChips } from "./sortable-chips";
@@ -70,6 +71,7 @@ export function MultiSelectControl({
   disabled,
   invalid,
   id,
+  said,
 }: {
   options: Opt[];
   value: string[];
@@ -80,6 +82,8 @@ export function MultiSelectControl({
   disabled?: boolean;
   invalid?: boolean;
   id?: string;
+  // What the ui.Field around it says of it.
+  said?: Said;
 }) {
   const anchor = useComboboxAnchor();
   const [open, setOpen] = useState(false);
@@ -125,6 +129,7 @@ export function MultiSelectControl({
               )}
               <ComboboxChipsInput
                 id={id}
+                {...said}
                 placeholder={chosen.length ? undefined : placeholder}
                 onKeyDown={(e: React.KeyboardEvent & { preventBaseUIHandler?: () => void }) => {
                   // Escape closes the list and nothing more: the primitive would
@@ -163,9 +168,12 @@ export function MultiSelectControl({
 export const MultiSelect: Renderer = ({ props, emit }) => {
   const controlled = has(props, "value");
   const [current, setDraft] = useOwned<string[]>(controlled, asStrings(props.value), asStrings(props.default));
+  const said = useInField();
   return (
     <div className={props.cls as string}>
       <MultiSelectControl
+        said={said}
+        invalid={said["aria-invalid"]}
         options={Array.isArray(props.options) ? (props.options as Opt[]) : []}
         value={current}
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
@@ -209,6 +217,7 @@ export function DatePickerControl({
   disabled,
   invalid,
   id,
+  said,
 }: {
   value: string | (string | null)[] | null;
   onChange: (next: string | (string | null)[] | null) => void;
@@ -220,6 +229,8 @@ export function DatePickerControl({
   disabled?: boolean;
   invalid?: boolean;
   id?: string;
+  // What the ui.Field around it says of it.
+  said?: Said;
 }) {
   const [open, setOpen] = useState(false);
   const Cal = icon("calendar");
@@ -240,7 +251,7 @@ export function DatePickerControl({
       <div className="relative flex w-full items-center">
         <PopoverTrigger
           render={
-            <UiButton id={id} type="button" variant="outline" disabled={disabled} aria-invalid={invalid || undefined} className={cn("w-full justify-start font-normal", empty && "text-muted-foreground", clearable && !empty && "pr-8")} />
+            <UiButton id={id} type="button" variant="outline" disabled={disabled} aria-invalid={invalid || undefined} {...said} className={cn("w-full justify-start font-normal", empty && "text-muted-foreground", clearable && !empty && "pr-8")} />
           }
         >
           {Cal ? <Cal className="text-muted-foreground" /> : null}
@@ -289,9 +300,12 @@ export const DatePicker: Renderer = ({ props, emit }) => {
     (props.value as string | (string | null)[] | null) ?? null,
     (props.default as string | (string | null)[] | null) ?? null,
   );
+  const id = useId();
   return (
     <div className={props.cls as string}>
       <DatePickerControl
+        id={id}
+        said={useInField({ itself: id })}
         value={current}
         range={Boolean(props.range)}
         min={props.min as string | null}
@@ -371,19 +385,36 @@ export const ButtonGroup: Renderer = ({ props, children }) => (
 
 export const Field: Renderer = ({ props, children }) => {
   const error = props.error ? String(props.error) : null;
+  const help = props.help ? String(props.help) : null;
   const tooltip = props.tooltip ? String(props.tooltip) : null;
+  const id = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const about = [error ? `${id}error` : null, help ? `${id}help` : null].filter(Boolean).join(" ") || undefined;
+  const invalid = Boolean(error);
+  const [controls, setControls] = useState(0);
+  const join = useCallback(() => {
+    setControls((n) => n + 1);
+    return () => setControls((n) => n - 1);
+  }, []);
+  const label = `${id}label`;
+  const alone = controls <= 1;
+  const around = useMemo(() => ({ label, about, invalid, alone, join }), [label, about, invalid, alone, join]);
   return (
-    <UiField data-invalid={error ? true : undefined} className={props.cls as string}>
+    <UiField ref={box} aria-labelledby={label} data-invalid={error ? true : undefined} className={props.cls as string}>
       <Marked text={tooltip}>
-        <FieldLabel>
+        <FieldLabel id={label} onClick={() => toControl(box.current, label)}>
           <Tipped text={tooltip}>{String(props.label ?? "")}</Tipped>
-          {props.required ? <span className="text-destructive"> *</span> : null}
+          {props.required ? (
+            <span aria-hidden="true" className="text-destructive">
+              {" *"}
+            </span>
+          ) : null}
         </FieldLabel>
       </Marked>
       <FieldContent>
-        {children}
-        {props.help ? <FieldDescription>{String(props.help)}</FieldDescription> : null}
-        {error ? <FieldError>{error}</FieldError> : null}
+        <FieldAround.Provider value={around}>{children}</FieldAround.Provider>
+        {help ? <FieldDescription id={`${id}help`}>{help}</FieldDescription> : null}
+        {error ? <FieldError id={`${id}error`}>{error}</FieldError> : null}
       </FieldContent>
     </UiField>
   );

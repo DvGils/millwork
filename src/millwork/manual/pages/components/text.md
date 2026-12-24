@@ -31,6 +31,7 @@ ui.Stack(
         ui.Text("destructive", tone="destructive"),
         ui.Text("primary", tone="primary"),
         gap=4,
+        wrap=True,
     ),
     ui.Text(
         "A long line that is cut with an ellipsis when it does not fit the width it is given, however long it goes on.",
@@ -72,9 +73,9 @@ Text with **bold**, *italic*, `code` and a [link](https://example.com).
 ```
 
 ## Code
-<!-- keywords: syntax highlighting, snippet -->
+<!-- keywords: snippet, preformatted -->
 
-`ui.Code` shows a block of code with a `language` for highlighting, an
+`ui.Code` shows a block of code as it is, without colors, with an
 optional `title`, a copy button that `copyable` controls and is on by
 default, `wrap` for long lines and `max_height` to scroll past.
 
@@ -197,7 +198,7 @@ ui.Grid(
     ui.Stat(label="Tokens", value="12,480", hint="this session", icon="hash"),
     ui.Stat(label="Cost", value="€0.42", tone="success", icon="zap"),
     ui.Stat(label="Latency", value="1.9 s", hint="p95", tone="warning", icon="clock"),
-    cols={"sm": 1, "md": 3},
+    columns={"sm": 1, "md": 3},
 )
 ```
 

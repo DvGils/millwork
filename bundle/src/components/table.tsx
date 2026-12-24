@@ -4,7 +4,7 @@
 
 import { partName, usePartMarks } from "../marks";
 import { asDate, dateFormat, dateTimeFormat, formatNumber } from "../format";
-import { locale, t } from "../theme";
+import { locale, t, usePushedTheme } from "../theme";
 import { type CSSProperties, type KeyboardEvent as KeyPress, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { type Sort, emptyFilter, equalsFilter, includesFilter, rangeFilter, sortRows } from "../table-rows";
@@ -287,6 +287,15 @@ const cutTo = (c: Column): number => (typeof c.lines === "number" && c.lines >= 
 // Whether a column is cut and has no width, so takes the width left over.
 const takesTheRest = (c: Column): boolean => cutTo(c) > 0 && c.width == null;
 
+// What a row is called, for a screen reader: what its first column says.
+function rowName(row: Record<string, unknown>, columns: Column[]): string {
+  const first = columns[0];
+  const value = first ? row[first.key] : null;
+  if (value === null || value === undefined || typeof value === "object") return "";
+  const text = formatCell(value, first.format ?? "text");
+  return typeof text === "string" ? text : String(value);
+}
+
 interface RowProps {
   row: Record<string, unknown>;
   rowKey: unknown;
@@ -321,6 +330,8 @@ interface RowProps {
 // everything else here is a plain value or stable for the table's life.
 const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, columns, checkbox, actions, clickable, stop, act, mark, grip, cell, stopCol, opened, sent }: RowProps) {
   const takers = columns.filter(takesTheRest).length;
+  const name = rowName(row, columns);
+  usePushedTheme();
   // Whether shift was down for the press that is changing the checkbox. The
   // change itself does not say, and it comes during the click that does.
   const shift = useRef(false);
@@ -339,7 +350,7 @@ const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, co
       {grip ? (
         <TableCell data-free="" className="py-(--mw-cell-y) pr-0 whitespace-nowrap">
           {/* Named by what the row starts with, so a screen reader says which row it moves. */}
-          <RowGrip {...grip} label={`${t("move_row")} ${columns.length ? String(row[columns[0].key] ?? "") : ""}`.trim()} />
+          <RowGrip {...grip} label={`${t("move_row")} ${name}`.trim()} />
         </TableCell>
       ) : null}
       {checkbox ? (
@@ -358,7 +369,7 @@ const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, co
             e.currentTarget.querySelector<HTMLElement>("[role=checkbox]")?.focus();
           }}
         >
-          <Checkbox checked={selected} onCheckedChange={() => act(shift.current ? "range" : "select", rowKey)} aria-label={t("select_row")} />
+          <Checkbox checked={selected} onCheckedChange={() => act(shift.current ? "range" : "select", rowKey)} aria-label={name ? t("select_row_named", { row: name }) : t("select_row")} />
         </TableCell>
       ) : null}
       {columns.map((c) => {
@@ -462,7 +473,7 @@ const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, co
       })}
       {actions.length ? (
         <TableCell data-free="" className="py-(--mw-cell-y) whitespace-nowrap">
-          <RowActions items={actions} onPick={(id) => act("action", rowKey, id)} />
+          <RowActions items={actions} label={name ? t("actions_for", { row: name }) : t("actions")} onPick={(id) => act("action", rowKey, id)} />
         </TableCell>
       ) : null}
     </TableRow>
@@ -1153,11 +1164,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
   );
 };
 
-function RowActions({ items, onPick }: { items: MenuItem[]; onPick: (id: string) => void }) {
+function RowActions({ items, label, onPick }: { items: MenuItem[]; label: string; onPick: (id: string) => void }) {
   const More = icon("more-horizontal");
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" aria-label={t("actions")} />}>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" aria-label={label} />}>
         {More ? <More /> : "…"}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

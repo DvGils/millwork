@@ -8,6 +8,7 @@ the context, so it is visible from a sync task's thread too.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import Context, ContextVar, copy_context
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +32,18 @@ def session() -> Session[Any]:
 
 def current() -> Session[Any] | None:
     return _session.get()
+
+
+# What the handler that runs has started, each as a question whether it is
+# done: its tasks and what it spawned.
+begun: ContextVar[list[Callable[[], bool]] | None] = ContextVar("millwork_begun", default=None)
+
+
+def begins(done: Callable[[], bool]) -> None:
+    """Note work that a handler starts, or work it started before."""
+    noted = begun.get()
+    if noted is not None:
+        noted.append(done)
 
 
 # The Auth whose login page is being laid out. That page is built before any
@@ -69,8 +82,8 @@ def off_visit(token: object) -> None:
 
 
 # The variables that say whose the running work is: a session's, a visit's,
-# a task's.
-_whose: list[ContextVar[Any]] = [_session, _auth, _visit]
+# a handler's, a task's.
+_whose: list[ContextVar[Any]] = [_session, _auth, _visit, begun]
 
 
 def says_whose[V: ContextVar[Any]](var: V) -> V:

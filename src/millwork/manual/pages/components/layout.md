@@ -149,19 +149,28 @@ def example(s):
 <!-- keywords: flex, horizontal, vertical, side by side, align, spacing, gap -->
 
 `ui.Stack` lays children out vertically and `ui.Row` horizontally. Both
-take `gap`, `align` and `justify`, and a `Row` can `wrap`.
+take `gap`, `align` and `justify`.
+
+On a phone, a row of texts and controls wraps when it is full, which is
+when its texts and fields have given way and it still has no room.
+Controls are buttons, fields, badges and the like, and a `Row` or a
+`Stack` counts as what is in it. So a row that has room stays on one
+line. So does a row that holds a box, such as a card or a table, and one
+in a header, in a `ui.ScrollArea` or in a place that scrolls sideways.
+From 768 pixels up a row wraps only when it is told to. `wrap=True` or
+`wrap=False` decides it for one row at every width.
 
 An `Input`, a `Textarea`, a `Select` and a `Combobox` are as wide as
-where they sit. In a row they share the width with what is beside them.
-In a row that wraps each takes a line of its own, and so does the button
-after it. `cls="w-40"` gives a field a width, and then it sits beside
-the others.
+where they sit. In a row they share the width with what is beside them,
+and `cls="w-40"` gives one a width of its own. With `wrap=True` each
+without a width takes a line of its own.
 
 ```python live
 ui.Stack(
     ui.Row(ui.Badge("one"), ui.Badge("two"), ui.Badge("three"), gap=2),
     ui.Row(ui.Button("Left", variant="outline"), ui.Button("Right"), justify="between"),
     ui.Row(ui.Text("Centered", variant="muted"), justify="center"),
+    ui.Row(ui.Select(options=["Open", "Closed"], default="Open"), ui.Input(placeholder="Search"), ui.Button("Go"), gap=2),
     gap=4,
 )
 ```
@@ -178,7 +187,7 @@ ui.Stack(ui.Text("First"), ui.Text("Second"), ui.Text("Third"), divided=True, ga
 ## Grid
 <!-- keywords: columns, two columns, side by side, responsive, breakpoints -->
 
-`ui.Grid` places children in columns. `cols` is a count from 1 to 12, or a
+`ui.Grid` places children in columns. `columns` is a count from 1 to 12, or a
 mapping of counts by width. `sm` is the count on the narrowest screens, a
 phone included, and `md`, `lg` and `xl` take over from 768, 1024 and 1280
 pixels up. A width left out keeps the count of the one below it.
@@ -188,7 +197,7 @@ ui.Grid(
     ui.Stat(label="Sessions", value="1,204", hint="today"),
     ui.Stat(label="Replies", value="3.8 s", hint="median", tone="success"),
     ui.Stat(label="Errors", value="2", tone="destructive"),
-    cols={"sm": 1, "md": 3},
+    columns={"sm": 1, "md": 3},
 )
 ```
 
@@ -225,7 +234,7 @@ ui.Grid(
         tone="primary",
         on_click=lambda s, _: s.toast("The card was clicked."),
     ),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```
 

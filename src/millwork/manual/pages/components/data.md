@@ -103,8 +103,8 @@ ui.Table(rows=ROWS, search=True, filters=True, page_size=3, summary="People in t
 
 `selection="row"` or `"rows"` lets the user pick, and `on_select`
 receives the keys. `row_actions` adds a menu per row, and `on_action`
-receives `(action id, row key)`. `on_row_click` receives the key of the
-clicked row.
+receives a `ui.RowAction` with the id of the `action` and the `key` of the
+row. `on_row_click` receives the key of the clicked row.
 
 A table whose rows can be pressed takes the keyboard as well. Tab stops
 at one of its rows, the arrow keys, Home and End move between the rows
@@ -136,7 +136,7 @@ def example(s):
                 ui.MenuItem(id="edit", label="Edit", icon="pencil"),
                 ui.MenuItem(id="remove", label="Remove", icon="trash-2", destructive=True),
             ],
-            on_action=lambda s, a: setattr(st, "last", f"{a[0]} on row {a[1]}"),
+            on_action=lambda s, a: setattr(st, "last", f"{a.action} on row {a.key}"),
             on_row_click=lambda s, key: setattr(st, "last", f"clicked row {key}"),
         ),
         ui.Text(f"Selected: {st.keys}. Last: {st.last or 'nothing'}", variant="muted"),

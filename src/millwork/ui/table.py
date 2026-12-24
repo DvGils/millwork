@@ -11,11 +11,12 @@ import dataclasses
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 
+from millwork.deprecation import OnceADict
 from millwork.icons import check_icon
 from millwork.nodes import Component, Wired, shown_bytes
 
@@ -157,6 +158,32 @@ class RowMove(BaseModel):
     to: int
 
 
+class RowAction(NamedTuple):
+    """An action chosen from the menu of a ``Table``'s row, as ``on_action``
+    gets it: the ``action``'s id and the ``key`` of the row."""
+
+    action: str
+    key: Any
+
+
+class ColumnSort(NamedTuple):
+    """A column a ``Table`` is sorted by. ``on_sort`` gets a list of them,
+    the first one leading, and ``default_sort`` takes that list back."""
+
+    column: str
+    direction: Literal["asc", "desc"]
+
+
+class TableFilter(OnceADict):
+    """What a ``Table`` is filtered by, as ``on_filter`` gets it. ``columns``
+    has the filter of each column that has one, by the column's key: a text,
+    or the two ends of a range with ``None`` for an open one. ``search`` is
+    what stands in the search field."""
+
+    columns: dict[str, Any] = {}
+    search: str = ""
+
+
 def _wire_rows(rows: Sequence[Any]) -> list[dict[str, Any]]:
     """Every row as a JSON-ready dict of its own. A model is its own dump. The
     rest, dicts for the most part, go through the serializer in one call for
@@ -273,12 +300,13 @@ class Table(Component):
     ``accent``, ``success``, ``warning`` and ``destructive``, or ``None``."""
 
     type: ClassVar[str] = "Table"
+    takes_children: ClassVar[bool] = False
     payloads: ClassVar[dict[str, str]] = {
         "on_select": "the selected row keys",
         "on_row_click": "the row's key",
-        "on_action": "[action_id, row_key]",
-        "on_sort": "[[column, 'asc' | 'desc'], ...]",
-        "on_filter": "{'columns': {column: value}, 'search': text}",
+        "on_action": "a RowAction: the action's id and the row's key",
+        "on_sort": "a list of ColumnSort: a column and 'asc' or 'desc', the first one leading",
+        "on_filter": "a TableFilter: the filter of each column, and the search",
         "on_move": "a RowMove: the row's key and its new place",
         "on_edit": "a CellEdit: the row's key, the column and the value typed",
     }
@@ -467,7 +495,7 @@ class Table(Component):
 
         def __init__(
             self,
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -478,7 +506,7 @@ class Table(Component):
             fill: bool = False,
             sticky_header: bool = True,
             sortable: bool = True,
-            default_sort: list[tuple[str, Literal["asc", "desc"]]] = ...,
+            default_sort: Sequence[tuple[str, Literal["asc", "desc"]]] = ...,
             filters: bool = False,
             search: bool = False,
             page_size: int | None = None,

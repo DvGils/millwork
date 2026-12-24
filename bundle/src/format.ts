@@ -14,6 +14,12 @@ function numberFormat(key: string, options: Intl.NumberFormatOptions): Intl.Numb
   return f;
 }
 
+// The locale and the currency are the theme's, which can change.
+export function forgetFormats() {
+  formats.clear();
+  dates = null;
+}
+
 let dates: { date: Intl.DateTimeFormat; dateTime: Intl.DateTimeFormat } | null = null;
 function dateFormats() {
   if (!dates) {

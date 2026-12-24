@@ -124,6 +124,10 @@ class Component(BaseModel):
     # talks to Python over the socket whatever its handlers are. A page drawn
     # before anyone has signed in cannot hold one.
     needs_session: ClassVar[bool] = False
+    # False for a component that draws nothing that is put in it: its text is
+    # a prop. What it is given all the same is said in a warning. A class
+    # with a ``type`` of its own is drawn its own way and says it for itself.
+    takes_children: ClassVar[bool] = True
     # Keywords that went by another name, by that name. A call with the old
     # name still works and warns, until the release its ``Renamed`` names.
     old_names: ClassVar[dict[str, Renamed]] = {}
@@ -135,6 +139,8 @@ class Component(BaseModel):
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
         super().__pydantic_init_subclass__(**kwargs)
         adopt_old_names(cls)
+        if "type" in vars(cls) and "takes_children" not in vars(cls):
+            cls.takes_children = True
 
     # True for a component that shows some of its children at a time, and
     # says which through ``showing``.
@@ -198,6 +204,7 @@ TextAlign = Literal["left", "center", "right"]
 
 class Text(Component):
     type: ClassVar[str] = "Text"
+    takes_children: ClassVar[bool] = False
     content: str = ""
     variant: TextVariant = "body"
     truncate: bool = False
@@ -209,7 +216,7 @@ class Text(Component):
         def __init__(
             self,
             content: str = "",
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -367,6 +374,9 @@ class Tree:
         # Icons the page gives as files of its own, for the session to look
         # for: one that is not there draws nothing.
         self.icon_files: set[str] = set()
+        # A component that draws no children and was given some, by its name
+        # and what the first of them is.
+        self.undrawn: dict[str, tuple[str, str]] = {}
         # The lazy parts in it, by where they sit, and the ones among them
         # that were not built this time but taken from the tree before.
         self.parts: dict[str, Part] = {}
@@ -390,6 +400,7 @@ class Tree:
         self.session_bound.extend(other.session_bound)
         self.keyless_runs.update(other.keyless_runs)
         self.icon_files |= other.icon_files
+        self.undrawn.update(other.undrawn)
         self.parts.update(other.parts)
 
     def kept_part(self, node_id: str) -> str | None:
@@ -466,6 +477,29 @@ def _build(root: Component, root_id: str, how: _Build) -> Tree:
     _walk(root, root_id, tree, how, True)
     tree.spent = how.spent
     return tree
+
+
+# What a row can break its line between: a text, a control, and what takes
+# no place in a row, a dialog that is declared in it. Not a box, a card or a
+# table, which an app may have put beside another on purpose.
+_LOOSE = frozenset(
+    """Badge Button ButtonGroup Checkbox CheckboxGroup ColorPicker Combobox DatePicker Dialog
+    Download DropdownMenu Floating Icon Input Kbd Link MultiSelect NumberInput RadioGroup Select
+    Separator Sheet Slider Spinner Switch Text Textarea ToggleGroup""".split()
+)
+# What is as loose as what is in it.
+_AROUND_LOOSE = frozenset({"Field", "Row", "Stack", "Tooltip"})
+
+
+def _loose(ids: list[str], nodes: dict[str, Node]) -> bool:
+    """Whether these are texts and controls and nothing else. An empty
+    ``Stack`` that pushes the rest aside is no box."""
+    return all(
+        _loose(nodes[i].children, nodes)
+        if nodes[i].type in _AROUND_LOOSE
+        else nodes[i].type in _LOOSE
+        for i in ids
+    )
 
 
 def _part(
@@ -710,8 +744,23 @@ def _walk(component: Component, node_id: str, tree: Tree, how: _Build, shows: bo
         # A lazy part below goes by what shows here, and the page does not
         # say what that is, so the tab does.
         props["track"] = True
+    if children_ids and not cls.takes_children:
+        first = next(c for c in component.children if c is not None)
+        if isinstance(first, str):
+            said = repr(first[:40])
+        else:
+            said = "a lazy part" if isinstance(first, Lazy) else f"ui.{type(first).__name__}(...)"
+        tree.undrawn[node_id] = (f"ui.{cls.__name__}", said)
     for below in children_ids:
         tree.above[below] = node_id
+    if (
+        cls.type == "Row"
+        and children_ids
+        and props.get("wrap") is None
+        and _loose(children_ids, tree.nodes)
+    ):
+        # The tab knows when it is full, and wraps it then.
+        props["wrap"] = "auto"
     tree.nodes[node_id] = Node(
         id=node_id, type=component.wire_type(), props=props, children=children_ids
     )

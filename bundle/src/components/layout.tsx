@@ -1,6 +1,8 @@
 // Layout and text: plain elements with the theme's tokens. No library behind them.
 
+import { useRef } from "react";
 import type { Renderer } from "../render";
+import { useWrapWhenFull } from "../full-row";
 import { cn } from "cn";
 import { Slot } from "../render";
 import { isCompact } from "../theme";
@@ -72,21 +74,27 @@ export const Stack: Renderer = ({ props, children }) => (
   </div>
 );
 
-export const Row: Renderer = ({ props, children }) => (
-  <div
-    data-box=""
-    className={cn(
-      "flex flex-row",
-      gapClass(props.gap),
-      alignClass[String(props.align ?? "center")],
-      justifyClass[String(props.justify ?? "start")],
-      props.wrap ? "flex-wrap" : undefined,
-      props.cls as string,
-    )}
-  >
-    {children}
-  </div>
-);
+// A row wraps when the page says so. Where it says nothing and the row holds
+// nothing but texts and controls, the server says "auto", and on a phone it wraps when
+// it is full.
+export const Row: Renderer = ({ node, props, children }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const auto = props.wrap === "auto";
+  const className = cn(
+    "flex flex-row",
+    gapClass(props.gap),
+    alignClass[String(props.align ?? "center")],
+    justifyClass[String(props.justify ?? "start")],
+    auto ? "mw-row-auto" : props.wrap ? "flex-wrap" : undefined,
+    props.cls as string,
+  );
+  useWrapWhenFull(ref, auto, node.children, className);
+  return (
+    <div ref={ref} data-box="" className={className}>
+      {children}
+    </div>
+  );
+};
 
 const textVariant: Record<string, string> = {
   body: "text-sm",

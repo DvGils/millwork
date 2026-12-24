@@ -3,6 +3,8 @@ event it sent, so it can show what was done until then and no longer."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from typing import Any
 
 import pytest
@@ -110,3 +112,58 @@ async def test_a_handler_that_raises_is_heard_as_well() -> None:
     async with TestApp(make(), strict=False).open("/") as page:
         await page.event("other", "crash", None)
         assert [where for where, _ in page.failures] and heard(page) == ["other"]
+
+
+async def test_the_tab_hears_whether_a_handler_is_through_with_what_it_was_told() -> None:
+    from millwork.protocol import Event
+
+    app = mw.App("through", public=None)
+    gate = asyncio.Event()
+
+    async def store() -> None:
+        await gate.wait()
+
+    async def awaits(s: mw.Session, _: Any) -> None:
+        await s.task(asyncio.sleep, 0)
+
+    def raises(s: mw.Session, _: Any) -> None:
+        raise ValueError("away")
+
+    def leaves(start: Any) -> Any:
+        """A handler that starts work and does not wait for it: what a
+        handler returns is awaited."""
+
+        def handler(s: mw.Session, _: Any) -> None:
+            start(s)
+
+        return handler
+
+    handlers: dict[str, Any] = {
+        "plain": lambda s, _: None,
+        "awaits": awaits,
+        "raises": raises,
+        "tasks": leaves(lambda s: s.task(store, quiet=True, key="store")),
+        "again": leaves(lambda s: s.task(store, quiet=True, key="store")),
+        "later": leaves(lambda s: s.later(60, store)),
+        "spawns": leaves(lambda s: s.spawn(store())),
+    }
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(*(ui.Input(value="", on_change=h, key=k) for k, h in handlers.items()))
+
+    async with TestApp(app, strict=False).open("/") as page:
+        for name in handlers:
+            page.session.event(Event(node=f"root/{name}", name="change", payload="x", tag=name))
+            # What a handler left behind may keep the page from settling.
+            with contextlib.suppress(RuntimeError):
+                await page.settle(timeout=0.2)
+            page.session.flush()
+            with contextlib.suppress(RuntimeError):
+                await page.settle(timeout=0.2)
+        said = {c.args["tag"]: c.args["through"] for c in page.commands if c.name == "heard"}
+        gate.set()
+    assert said == {
+        **{"plain": True, "awaits": True, "raises": False},
+        **{"spawns": False, "tasks": False, "again": False, "later": False},
+    }

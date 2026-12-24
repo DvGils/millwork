@@ -170,7 +170,7 @@ def bench(s: mw.Session[State]) -> ui.Component:
         ui.Grid(
             ui.Stack(scope(s, world), controls(s, world), gap=2),
             ui.Stack(counts(world), record(world), followed(world), notebook(world), gap=3),
-            cols={"sm": 1, "lg": 2},
+            columns={"sm": 1, "lg": 2},
             gap=6,
         ),
         header=ui.Header(
@@ -314,7 +314,7 @@ def controls(s: mw.Session[State], world: World) -> ui.Component:
                 ui.Text(f"{world.temperature:.1f} °C", cls="tabular-nums leading-9"),
                 label="Water",
             ),
-            cols={"sm": 2, "md": 3},
+            columns={"sm": 2, "md": 3},
             gap=4,
         ),
         key="controls",
@@ -335,7 +335,7 @@ def counts(world: World) -> ui.Component:
             value=str(len(world.of(HUNTER))),
             trend=[row["hunters"] for row in history],
         ),
-        cols=3,
+        columns=3,
         gap=3,
     )
 
@@ -368,7 +368,7 @@ def record(world: World) -> ui.Component:
             ),
             title="Against the founders",
         ),
-        cols={"sm": 1, "md": 2},
+        columns={"sm": 1, "md": 2},
         gap=3,
     )
 

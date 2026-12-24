@@ -97,15 +97,19 @@ class Thread:
         return any(not a.future.done() for a in self.asked.values())
 
     def clear(self) -> None:
+        """Forget every message."""
         self.messages.clear()
         self.inline.clear()
         self.suggestions.clear()
 
     def load(self, messages: Sequence[UIMessage | dict[str, Any]]) -> None:
+        """Hold these messages in place of the ones there are: a thread that
+        was stored, as ``UIMessage``s or as what ``model_dump()`` made of them."""
         self.messages = [m if isinstance(m, UIMessage) else UIMessage(**m) for m in messages]
         self._trim()
 
     def append(self, message: UIMessage) -> None:
+        """Add a message at the end. Past ``max_messages`` the oldest go."""
         self.messages.append(message)
         self._trim()
 
@@ -116,6 +120,7 @@ class Thread:
             self._sweep_inline()
 
     def find(self, message_id: str) -> int | None:
+        """The place of the message with this id, or ``None``."""
         return next((i for i, m in enumerate(self.messages) if m.id == message_id), None)
 
     def truncate(self, index: int) -> None:
@@ -157,6 +162,7 @@ class ChatTurn:
 
     @property
     def text(self) -> str:
+        """What the person wrote."""
         return self.message.text
 
     @property
@@ -166,6 +172,8 @@ class ChatTurn:
 
     @contextlib.asynccontextmanager
     async def reply(self) -> AsyncIterator[Reply]:
+        """``async with turn.reply() as reply:`` writes the answer. It is done
+        when the block ends, and one whose block raises is shown as failed."""
         reply = Reply(self.session, self.node_id, self.thread)
         await reply._start()
         try:
@@ -323,6 +331,8 @@ class Reply:
 
     @contextlib.asynccontextmanager
     async def reasoning(self) -> AsyncIterator[ReasoningHandle]:
+        """``async with reply.reasoning() as thought:`` shows the model's
+        thinking, and ``await thought.text(chunk)`` adds to it."""
         await self._end_text()
         rid = secrets.token_urlsafe(6)
         part: dict[str, Any] = {"type": "reasoning", "text": "", "state": "streaming"}
@@ -381,6 +391,7 @@ class Reply:
     async def source(
         self, title: str, url: str | None = None, snippet: str | None = None, **meta: Any
     ) -> None:
+        """A source the answer rests on, listed under it."""
         await self._end_text()
         sid = secrets.token_urlsafe(6)
         if url:
@@ -432,6 +443,7 @@ class Reply:
     async def image(
         self, content: FileRef | bytes, name: str = "image.png", mime: str = "image/png"
     ) -> FileRef:
+        """An image in the reply, stored on the session."""
         return await self.file(content, name, mime)
 
     async def status(self, text: str) -> None:
@@ -440,6 +452,7 @@ class Reply:
         await self._send({"type": "data-status", "data": {"text": text}, "transient": True})
 
     async def suggestions(self, items: list[str]) -> None:
+        """Offer these as the person's next message, one press each."""
         self._thread.suggestions = list(items)
         await self._send(
             {"type": "data-suggestions", "data": {"items": list(items)}, "transient": True}

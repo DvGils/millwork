@@ -1,6 +1,6 @@
 // Surfaces and feedback: tabs, dialogs, empties, alerts, progress, split panes.
 
-import { type CSSProperties, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { Renderer } from "../render";
 import { Slot } from "../render";
 import { useStatus } from "../ws";
@@ -8,6 +8,7 @@ import { useHiddenAbove } from "../veil";
 import { t } from "../theme";
 import { store, useMounts, useNode } from "../store";
 import { has, linkLook } from "../lib";
+import { FieldAround } from "./in-field";
 import { anchorProps, InSidebar } from "./anchor";
 import { useStickToEnd } from "../stick";
 import { ScrollArea as UiScrollArea } from "@/components/ui/scroll-area";
@@ -269,6 +270,10 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
   const shown = Boolean(props.open) && status !== "closed" && !hidden;
   const urgent = isUrgent(node.id, props.dismissable);
   useUrgent(shown && urgent);
+  // A yes-or-no question is an alert to a screen reader, which reads out what
+  // stands above the buttons as the window opens.
+  const body = useId();
+  const alert = props.alert ? { role: "alertdialog", "aria-describedby": node.children.length ? body : undefined } : undefined;
   return (
   <UiDialog
     open={shown}
@@ -287,6 +292,7 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
       className={cn("flex max-h-[calc(100dvh-2rem)] flex-col", dialogSize[String(props.size ?? "md")], urgent && URGENT, props.cls as string)}
       overlayClassName={urgent ? URGENT : undefined}
       showCloseButton={props.dismissable !== false}
+      {...alert}
     >
       {/* The cross has the top right corner to itself: a title stops short of
           it, and a dialog without a title begins under it. */}
@@ -302,8 +308,11 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
           cut off. It is a plain box that scrolls, with the column inside it: a
           column that scrolled itself would first squeeze every child that
           clips its own overflow, a card for one, down to nothing. */}
-      <div data-slot="dialog-body" className="-mx-4 -my-1 min-h-0 min-w-0 overflow-auto px-4 py-1 wrap-break-word">
-        <div className="flex flex-col gap-4">{children}</div>
+      <div id={body} data-slot="dialog-body" className="-mx-4 -my-1 min-h-0 min-w-0 overflow-auto px-4 py-1 wrap-break-word">
+        {/* A dialog that is declared in a field is none of the field's. */}
+        <FieldAround.Provider value={null}>
+          <div className="flex flex-col gap-4">{children}</div>
+        </FieldAround.Provider>
       </div>
       {/* On a narrow screen the footer is a column, and a button of the
           page's own fills it. */}
@@ -350,8 +359,8 @@ const alertIcon: Record<string, string> = {
 };
 
 const alertTone: Record<string, string> = {
-  success: "text-success *:data-[slot=alert-description]:text-success/90",
-  warning: "text-warning *:data-[slot=alert-description]:text-warning/90",
+  success: "text-success *:data-[slot=alert-description]:text-success",
+  warning: "text-warning *:data-[slot=alert-description]:text-warning",
 };
 
 export const Alert: Renderer = ({ node, props, emit, children }) => {
@@ -445,7 +454,7 @@ export const Spinner: Renderer = ({ props }) => (
 export const Split: Renderer = ({ node, props }) => {
   const sizes = Array.isArray(props.sizes) ? (props.sizes as number[]) : [];
   const mins = Array.isArray(props.min_sizes) ? (props.min_sizes as number[]) : [];
-  const vertical = props.direction === "vertical";
+  const vertical = props.orientation === "vertical";
   const collapsible = (i: number) => (Array.isArray(props.collapsible) ? Boolean(props.collapsible[i]) : Boolean(props.collapsible));
   // The panel group sizes itself to 100% of its parent inline, so the height
   // (from `cls`, or from filling the page body) lives on a wrapper.
@@ -496,7 +505,7 @@ export function gridColumns(cols: unknown): Record<string, number | string> {
 export const Grid: Renderer = ({ props, children }) => {
   const gap = typeof props.gap === "number" ? props.gap : 4;
   return (
-    <div data-box="" className={cn("mw-grid grid", `gap-${gap}`, props.cls as string)} style={gridColumns(props.cols) as CSSProperties}>
+    <div data-box="" className={cn("mw-grid grid", `gap-${gap}`, props.cls as string)} style={gridColumns(props.columns) as CSSProperties}>
       {children}
     </div>
   );

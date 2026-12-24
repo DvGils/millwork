@@ -21,8 +21,8 @@ page.
 `ui.FileUpload` is a drop zone, or a button with `dropzone=False`.
 `accept` lists extensions, `multiple` and `max_files` allow more than one,
 and `max_size_mb` caps each. `on_upload` receives the `FileRef`s, and
-`on_reject` receives `{name, reason}` for a file that was refused. A
-reason the framework gives is one of the theme's strings that start with
+`on_reject` receives a `ui.RejectedFile`, with the `name` and the
+`reason`, for a file that was refused. A reason the framework gives is one of the theme's strings that start with
 `file_`, or `disconnected` when the connection dropped mid-upload.
 
 Of more files than `max_files` chosen at once, the first ones are
@@ -64,7 +64,7 @@ def example(s):
             max_files=3,
             max_size_mb=5,
             on_upload=uploaded,
-            on_reject=lambda s, r: s.toast(f"{r['name']}: {r['reason']}", tone="warning"),
+            on_reject=lambda s, r: s.toast(f"{r.name}: {r.reason}", tone="warning"),
         ),
         *(ui.FileCard(file=f, key=f.id) for f in st.files),
         gap=3,

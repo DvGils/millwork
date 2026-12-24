@@ -110,8 +110,7 @@ default, drawn in the page's own ink, or `auto` for the platform's.
 a `tooltip`. It is `help`, a question mark after the text, unless the
 theme says `info`, an info icon there, or `underline`, a dotted line
 under the text itself. An icon also answers to a tap on a phone, which
-the line does not. A tab that is open takes a new mark when it loads
-again.
+the line does not.
 `locale` sets the page language and how dates and numbers are formatted,
 and `currency` is the ISO code the `currency` format uses, `EUR` unless
 the theme says otherwise.
@@ -194,8 +193,11 @@ def test_the_theme_has_every_string():
 <!-- keywords: reload theme, live theme, runtime, rebrand, switch theme -->
 
 `await app.reload_theme()` reads the theme file again and shows it in
-every open tab, without a reload of the page. An app that lets someone
-change its look writes the file and then calls it.
+every open tab, without a reload of the page and without losing what is
+typed there. An app that lets someone change its look writes the file and
+then calls it. A tab that connects later, or comes back after the server
+was started again with another theme, gets the new one as well. Only a
+font from a font service waits until the page is loaded again.
 
 ```python
 import json

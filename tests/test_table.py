@@ -305,7 +305,7 @@ async def test_table_events_reach_handlers_as_sent(tmp_path) -> None:
         t = page.find("t")
         # A key is the tab's claim. One that names no row is left out, as a
         # tab still holds a row that the table has no more.
-        await page.select(t, ["b", "zzz"])
+        await page.event(t, "select", ["b", "zzz"])
         await page.event(t, "row_click", "a")
         await page.action(t, "open", "a")
         await page.event(t, "sort", [["id", "asc"]])
@@ -317,13 +317,13 @@ async def test_table_events_reach_handlers_as_sent(tmp_path) -> None:
         assert seen == [
             ("select", ["b"]),
             ("row", "a"),
-            ("action", ["open", "a"]),
-            ("sort", [["id", "asc"]]),
-            ("filter", {"columns": {"id": "a"}, "search": ""}),
+            ("action", ui.RowAction(action="open", key="a")),
+            ("sort", [ui.ColumnSort(column="id", direction="asc")]),
+            ("filter", ui.TableFilter(columns={"id": "a"}, search="")),
         ]
         await page.action(t, "rm", "b")
         await page.answer(True)
-        assert seen[-1] == ("action", ["rm", "b"])
+        assert seen[-1] == ("action", ui.RowAction("rm", "b"))
 
 
 def test_a_column_is_cut_to_whole_lines_and_a_table_fills_or_has_a_height() -> None:

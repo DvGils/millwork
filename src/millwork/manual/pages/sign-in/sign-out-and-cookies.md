@@ -49,7 +49,7 @@ a `sign_out` URL the tab goes there, and the hook's answer is not used.
 
 The cookie is a signed token holding the `User`. It is `HttpOnly`,
 `SameSite=Lax`, `Secure` over HTTPS, and it lives for a fixed time set by
-`Auth(session=)`, seven days by default, after which the person signs in again.
+`Auth(expires_after=)`, seven days by default, after which the person signs in again.
 A tab still open at that time ends its session and leaves the page.
 Its name and path carry the app's prefix, `mw_auth_sales` under `/sales`,
 so apps side by side on one host each read their own. It is also signed

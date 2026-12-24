@@ -265,3 +265,21 @@ def test_a_question_of_any_length_is_searched_as_a_short_one(
     assert asked[-1] == ["table", "selec"]
     # The forms of words nobody has in a document are not kept without end.
     assert search.forms.cache_info().maxsize == search.FORMS_KEPT
+
+
+def test_every_link_inside_the_manual_leads_somewhere() -> None:
+    import re
+
+    from millwork.manual import PAGES, load, sections
+
+    # Next to the pages and their headings, a file that the manual serves.
+    places = {"/llms.txt", *(page.slug for page in load())}
+    places |= {f"{section.page.slug}#{section.anchor}" for section in sections()}
+    dead = []
+    for path in PAGES.rglob("*.md"):
+        page = path.relative_to(PAGES)
+        for link in re.findall(r"\]\(([/#][^)\s]*)\)", path.read_text(encoding="utf-8")):
+            whole = f"/{page.with_suffix('').as_posix()}{link}" if link[0] == "#" else link
+            if whole not in places and not whole.startswith("/public/"):
+                dead.append(f"{page}: {link}")
+    assert not dead

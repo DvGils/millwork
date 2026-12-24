@@ -53,10 +53,15 @@ def example(s):
 A choice that Python owns shows what Python holds. A switch or a select
 does not move when it is pressed, and changes when the handler changes
 the value. A slider follows the drag, and goes back when the handler
-kept the old value. Text is different. An `Input` or a `NumberInput`
-keeps what was typed until Python gives it another value, so that typing
-is never undone by an answer on its way. A handler that turns a text
-down calls `s.reset(key)`, which puts the field back to Python's value.
+kept the old value.
+
+A text field keeps what is typed for as long as the keyboard is in it, so
+that typing is never undone halfway. When the keyboard leaves an `Input`,
+a `Textarea` or a `NumberInput` whose `on_change` turned the text down,
+the field shows Python's value again. `s.reset(key)` puts it back at once.
+The text stays where nobody turned it down, which is when the handler
+raised, when a task it started is still running, and in a field with
+`on_submit` alone, which tells Python nothing as it is typed in.
 
 ## What a handler gets
 <!-- keywords: payload, validation, untrusted, tampering, crafted -->
@@ -163,8 +168,8 @@ a password field in a form and on the sign-in page. `on_change` fires after a pa
 `debounce_ms` and 250 ms by default, and `on_submit` fires on Enter.
 
 An input is as wide as where it sits, and `cls="w-40"` gives it a width
-of its own, as [Stack and Row](/components/layout#stack-and-row) says of
-a row that wraps.
+of its own. [Stack and Row](/components/layout#stack-and-row) says how
+fields share a row.
 
 What is typed reaches the server before anything else the tab sends, so
 a button pressed right after typing finds the text in state. The page
@@ -243,7 +248,7 @@ ui.Stack(
     ui.Input(placeholder="Distance", suffix="km", kind="number"),
     ui.Input(placeholder="Password", kind="password"),
     ui.Input(placeholder="A short title", max_length=20, counter=True),
-    ui.Input(value="Read only", readonly=True),
+    ui.Input(value="Read only", read_only=True),
     ui.Input(value="Disabled", disabled=True),
     gap=3,
 )
@@ -659,7 +664,7 @@ def example(s):
             )
             for name, chores in lists.items()
         ],
-        cols={"sm": 1, "md": 3},
+        columns={"sm": 1, "md": 3},
     )
 ```
 
@@ -700,6 +705,6 @@ ui.Grid(
         label="Email",
         error="This address bounced.",
     ),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```

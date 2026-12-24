@@ -129,7 +129,7 @@ def example(s):
                 ui.Stat(label="Solid", value="128", hint="members", key="hl-solid"),
                 ui.Stat(label="Pulse", value="12", hint="invited", key="hl-pulse"),
                 ui.Stat(label="Trace", value="3", hint="teams", key="hl-trace"),
-                cols={"sm": 1, "md": 3},
+                columns={"sm": 1, "md": 3},
             ),
             title="Members",
             footer=ui.Button(
@@ -150,6 +150,8 @@ def example(s):
 
 The color is `red`, `orange`, `yellow`, `green`, `blue`, `pink` or
 `primary`, each a color of the theme, or a hex code for a brand's own.
+They come from the theme's tokens, red from `destructive` and orange from
+`chart-2`, so a theme with a palette of its own draws them in that.
 Without one it is blue.
 `style=` is `solid`, `pulse` or `trace`, and someone who asked their
 system for less motion gets `solid`. `label=` puts a short word on the
@@ -217,7 +219,7 @@ def example(s):
         ui.Grid(
             ui.Card(ui.BarChart(HL_SALES, x="month", y="sales", height=180, key="hl-sales")),
             ui.Card(ui.Table(rows=HL_ORDERS, summary=False, key="hl-orders")),
-            cols={"sm": 1, "md": 2},
+            columns={"sm": 1, "md": 2},
         ),
         gap=4,
     )
@@ -290,6 +292,7 @@ def example(s):
             footer=ui.Button("Done", on_click=close),
             on_close=close,
         ),
+        wrap=True,
     )
 ```
 
@@ -306,7 +309,8 @@ The question is shown in a dialog. A `ui.Dialog` or a `ui.Sheet` given to
 `s.ask` is shown as it is, with its own title and size. One with
 `dismissable=False` stays until it is answered, and
 `s.confirm(..., dismissable=False)` leaves its two buttons as the only
-way out.
+way out. A screen reader reads out the question of `s.confirm` as it
+opens, since its window has the role `alertdialog`.
 
 When the question closes, the keyboard goes back to the button that asked
 it, so an Enter right after presses that button again. A handler that
@@ -399,7 +403,7 @@ ui.Stack(
         ui.Skeleton(rows=3),
         ui.Skeleton(shape="card"),
         ui.Skeleton(shape="table", rows=4),
-        cols={"sm": 1, "md": 3},
+        columns={"sm": 1, "md": 3},
     ),
     gap=6,
 )

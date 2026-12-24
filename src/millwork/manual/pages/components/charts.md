@@ -60,7 +60,7 @@ ui.Grid(
     ui.BarChart(
         SHARE, x="channel", y=["new", "returning"], stacked="percent", horizontal=True, height=200
     ),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```
 
@@ -145,7 +145,7 @@ ui.Grid(
     ui.AreaChart(
         MONTHS, x="month", y={"sales": "Sales", "costs": "Costs"}, stacked=True, height=200
     ),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```
 
@@ -154,7 +154,7 @@ DRIFT = [{"day": d, "speed": 1 + 0.004 * d + (0.01 if d % 3 == 0 else 0)} for d 
 ui.Grid(
     ui.LineChart(DRIFT, x="day", y={"speed": "Ratio to the baseline"}, height=180),
     ui.LineChart(DRIFT, x="day", y={"speed": "The same, from zero"}, y_range=(0, None), height=180),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```
 
@@ -203,7 +203,7 @@ def example(s):
         ui.Grid(
             ui.BarChart(rows, x="month", y="sales", labels=True, animate=True, height=200),
             ui.LineChart(rows, x="month", y="visits", animate=True, height=200),
-            cols={"sm": 1, "md": 2},
+            columns={"sm": 1, "md": 2},
         ),
         gap=3,
     )
@@ -211,7 +211,7 @@ def example(s):
 
 ## Clicks
 
-`on_click` receives the point. It has the `x`, the `series` key and
+`on_click` receives a `ui.ChartClick`. It has the `x`, the `series` key and
 `value` for a bar, and `values` for every series at that x. On a line or
 area chart the click lands on the nearest x.
 
@@ -231,7 +231,7 @@ class Picked(BaseModel):
 
 
 def picked(s, point):
-    s.state.picked.text = f"{point['series']} in {point['x']}: {point['value']}"
+    s.state.picked.text = f"{point.series} in {point.x}: {point.value}"
 
 
 def example(s):
@@ -255,7 +255,7 @@ ui.Grid(
     ui.Stat(label="Revenue", value="€ 70k", delta=0.11, trend=[42, 48, 55, 51, 63, 70]),
     ui.Stat(label="Costs", value="€ 41k", delta=0.08, good="down", trend=[31, 30, 34, 35, 38, 41]),
     ui.Stat(label="Open tickets", value="12", delta=-3, delta_format="number", good="down"),
-    cols={"sm": 1, "md": 3},
+    columns={"sm": 1, "md": 3},
 )
 ```
 
@@ -287,11 +287,11 @@ ui.Grid(
     ui.PieChart(
         CHANNELS, x="channel", y="visits", donut=True, center="9,350", format="integer", height=220
     ),
-    cols={"sm": 1, "md": 2},
+    columns={"sm": 1, "md": 2},
 )
 ```
 
-`on_click` receives the slice, with its `x`, `value` and `share`. From
+`on_click` receives a `ui.SliceClick`, with its `x`, `value` and `share`. From
 the keyboard, Enter or Space presses the slice the tooltip is on.
 
 ## Plotly and other libraries

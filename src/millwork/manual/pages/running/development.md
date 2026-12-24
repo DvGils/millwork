@@ -54,7 +54,7 @@ warning says which release that is and what to write now.
 it.
 
 ```text
-WARNING millwork.deprecation: /srv/shop/shop.py:14: Shelf(deep=) is deprecated since millwork 1.1 and stops working in 1.2. Use depth= instead.
+WARNING millwork.deprecation: /srv/shop/shop.py:14: Grid(cols=) is deprecated since millwork 1.0 and stops working in 1.2. Use columns= instead.
 ```
 
 It is also a Python warning, a `MillworkDeprecationWarning`, which is what
@@ -74,9 +74,7 @@ with `-W default::DeprecationWarning` shows them.
 An old keyword of a component still type-checks for as long as it works.
 While it does, the type checker takes either name for that keyword and
 does not notice a required one that is missing.
-Before 1.0 a release may still move something without the warning step,
-and the [changelog](https://github.com/DvGils/millwork/blob/main/CHANGELOG.md)
-says so when it does.
+[What stays the same](/running/stability) has what this holds for.
 
 ## Reading the app
 

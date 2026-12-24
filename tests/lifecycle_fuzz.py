@@ -436,7 +436,7 @@ def make_app(world: World, files: Path, threads: bool = False) -> mw.App:
             recheck=recheck_in_a_thread if threads else recheck,
             recheck_every=dt.timedelta(seconds=RECHECK_EVERY),
             on_logout=on_logout_in_a_thread if threads else on_logout,
-            session=dt.timedelta(seconds=SIGN_IN_LASTS),
+            expires_after=dt.timedelta(seconds=SIGN_IN_LASTS),
         ),
     )
 

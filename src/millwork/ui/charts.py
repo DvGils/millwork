@@ -17,12 +17,36 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from pydantic import BaseModel, PrivateAttr, model_validator
 from pydantic_core import to_jsonable_python
 
+from millwork.deprecation import OnceADict
 from millwork.nodes import Component, shown_bytes
 
 MAX_SERIES = 5
 """Five hues the theme defines; a sixth series would need a generated colour."""
 
 ValueFormat = Literal["number", "integer", "percent", "currency"]
+
+
+class ChartClick(OnceADict):
+    """A place in a chart that was pressed, as ``on_click`` gets it. ``x`` is
+    the category, ``series`` the key of the series and ``value`` its value
+    there, and ``values`` has the value of every series at that ``x``. A
+    press beside the marks of a line or an area is on no series, so
+    ``series`` and ``value`` are ``None``."""
+
+    x: Any
+    series: str | None = None
+    value: Any = None
+    values: dict[str, Any] = {}
+
+
+class SliceClick(OnceADict):
+    """A slice of a pie that was pressed, as ``on_click`` gets it. ``x``
+    names the slice, ``value`` is its value and ``share`` the fraction of
+    the total it is, or ``None`` when the total is zero."""
+
+    x: Any
+    value: Any = None
+    share: float | None = None
 
 
 def _value(v: Any) -> Any:
@@ -99,8 +123,7 @@ class _Chart(Component):
 
     wire_exclude: ClassVar[frozenset[str]] = frozenset({"rows", "y", "by", "colors"})
     payloads: ClassVar[dict[str, str]] = {
-        "on_click": "{'x': category, 'series': key, 'value': n, 'values': {series: n}}; series "
-        "and value are None for a click beside the marks of a line or area",
+        "on_click": "a ChartClick: the category, the series, its value and the values of all",
     }
 
     rows: Sequence[Any]
@@ -238,6 +261,7 @@ class BarChart(_Chart):
     """
 
     type: ClassVar[str] = "BarChart"
+    takes_children: ClassVar[bool] = False
     stacked: bool | Literal["percent"] = False
     horizontal: bool = False
     diverging: bool = False
@@ -262,7 +286,7 @@ class BarChart(_Chart):
         def __init__(
             self,
             rows: Sequence[Any] = (),
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -304,6 +328,7 @@ class LineChart(_Chart):
     """
 
     type: ClassVar[str] = "LineChart"
+    takes_children: ClassVar[bool] = False
     curve: bool = False
     dots: bool = False
     y_range: YRange | None = None
@@ -318,7 +343,7 @@ class LineChart(_Chart):
         def __init__(
             self,
             rows: Sequence[Any] = (),
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -344,6 +369,7 @@ class AreaChart(_Chart):
     ``y_range`` sets the value axis as on a line chart."""
 
     type: ClassVar[str] = "AreaChart"
+    takes_children: ClassVar[bool] = False
     stacked: bool | Literal["percent"] = False
     curve: bool = False
     y_range: YRange | None = None
@@ -362,7 +388,7 @@ class AreaChart(_Chart):
         def __init__(
             self,
             rows: Sequence[Any] = (),
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
@@ -394,9 +420,10 @@ class PieChart(Component):
     shown."""
 
     type: ClassVar[str] = "PieChart"
+    takes_children: ClassVar[bool] = False
     theme_words: ClassVar[dict[str, str]] = {"other": "other"}
     payloads: ClassVar[dict[str, str]] = {
-        "on_click": "{'x': slice, 'value': number, 'share': fraction of the total, or None}",
+        "on_click": "a SliceClick: the slice, its value and its share of the total",
     }
     wire_exclude: ClassVar[frozenset[str]] = frozenset({"rows", "y", "other", "colors"})
 
@@ -421,7 +448,7 @@ class PieChart(Component):
         def __init__(
             self,
             rows: Sequence[Any] = (),
-            *children: Any,
+            *,
             key: str | None = None,
             hidden: bool = False,
             cls: str | None = None,
