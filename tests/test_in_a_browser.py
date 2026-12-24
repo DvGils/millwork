@@ -53,6 +53,9 @@ class Buckets(BaseModel):
     tags: list[str] = []
 
 
+# The window every page opens in. A browser's own window differs from one
+# system to the next, and below 768 pixels a page is laid out for a phone.
+WINDOW = {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False}
 # The keys held with a press, as the browser's own protocol numbers them.
 ALT, SHIFT = 1, 8
 # Whether the app has drawn its page, waited for as long as an app and a
@@ -87,6 +90,7 @@ class Page:
             raise
         try:
             await self.tab.call("Page.enable")
+            await self.tab.call("Emulation.setDeviceMetricsOverride", **WINDOW)
             await self.tab.call("Page.navigate", url=base + "/")
             assert await self.tab.value(DRAWN), "the app did not draw its page"
             await self.rest()
