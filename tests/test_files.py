@@ -1,6 +1,8 @@
+import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,8 @@ from starlette.testclient import TestClient
 import millwork as mw
 from millwork import ui
 from millwork.files import Files, Reject, check_content, safe_name
-from millwork.protocol import pack_frame, unpack_frame
+from millwork.protocol import Event, pack_frame, unpack_frame
+from millwork.testing import TestApp
 
 NO_COMPONENT = "no upload component for this node"
 
@@ -134,9 +137,281 @@ def test_content_checks_and_names() -> None:
     assert len(long_suffix) == 200 and long_suffix.endswith("." + "e" * 19)
 
 
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("R&D's plan, v2 + notes.txt", "R&D's plan, v2 + notes.txt"),
+        ("100% #1 {a}=b @c;d!~$.csv", "100% #1 {a}=b @c;d!~$.csv"),
+        ("Q3 \u2013 \u201cfinal\u201d.docx", "Q3 \u2013 \u201cfinal\u201d.docx"),
+        # An accent that comes as a character of its own is put on its letter.
+        ("re\u0301sume\u0301.txt", "r\u00e9sum\u00e9.txt"),
+        # Vowel signs belong to the word, and so does what keeps letters apart.
+        ("\u0939\u093f\u0928\u094d\u0926\u0940.txt", "\u0939\u093f\u0928\u094d\u0926\u0940.txt"),
+        ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.txt",) * 2,
+        ("\U0001f469\u200d\U0001f4bb.txt",) * 2,
+        # What no name can hold on one system or another, a run of it as one.
+        ('ab:c*?"<>|d.txt', "ab_c_d.txt"),
+        ("ab_:c.txt", "ab__c.txt"),
+        # What nobody sees: a control, a mark that turns the text around, and
+        # half a character, which cannot be sent on.
+        ("a\tb\x00.txt", "a_b_.txt"),
+        ("invoice\u202egnp.exe", "invoice_gnp.exe"),
+        ("half\ud800.txt", "half_.txt"),
+        ("..", "file"),
+        ("../..", "file"),
+    ],
+)
+def test_a_name_keeps_all_that_a_name_can_hold(given: str, kept: str) -> None:
+    assert safe_name(given) == kept
+    # Giving a name back changes nothing more.
+    assert safe_name(kept) == kept
+    # Whatever stands in front of the last folder goes, by either kind of slash.
+    assert safe_name("docs/" + given) == kept
+    assert not {"/", "\\"} & set(safe_name("docs\\" + given))
+
+
+def test_a_name_of_any_length_is_looked_at_at_once() -> None:
+    began = time.perf_counter()
+    assert len(safe_name("a" + "\u0301\u0316" * 200_000 + ".txt")) == 200
+    assert time.perf_counter() - began < 1
+
+
+async def test_a_name_on_disk_is_plain(tmp_path: Path) -> None:
+    app, _ = make_app(tmp_path)
+    async with TestApp(app).open("/") as page:
+        for name in ("a.txt; rm -rf ~", "a.$(id)", "a.b'c&d", "a." + "\u6587" * 190):
+            ref = page.session.files.add("words", name=name)
+            assert ref.name == name and ref.path.read_text() == "words"
+            assert re.fullmatch(r"[\w.\-]{1,40}", ref.path.name)
+
+
+def test_what_a_zip_and_an_office_file_may_start_with() -> None:
+    check_content("empty.zip", b"PK\x05\x06" + bytes(18))
+    locked = bytes.fromhex("d0cf11e0a1b11ae1") + bytes(56)
+    for name in ("a.docx", "a.xlsx", "a.pptx"):
+        with pytest.raises(Reject) as refused:
+            check_content(name, locked)
+        assert refused.value.key == "file_locked"
+        with pytest.raises(Reject, match="not a valid"):
+            check_content(name, b"PK\x05\x06" + bytes(18))
+    check_content("a.doc", locked)
+
+
 class Attach(BaseModel):
     file: mw.FileRef
     note: str = ""
+
+
+class Refresh(BaseModel):
+    loading: bool = False
+
+
+def orders(tmp_path: Path) -> tuple[mw.App, list[tuple[str, str]]]:
+    """A page for each order, with every kind of place that takes a file."""
+    app = mw.App("orders", public=None, files=Files(tmp_path / "files"))
+    got: list[tuple[str, str]] = []
+    app.gate = asyncio.Event()  # type: ignore[attr-defined]
+
+    def uploaded(s: mw.Session, refs: list[mw.FileRef]) -> None:
+        got.extend((s.path, ref.name) for ref in refs)
+
+    async def slow(s: mw.Session, _: object) -> None:
+        await app.gate.wait()  # type: ignore[attr-defined]
+
+    async def leave(s: mw.Session, _: object) -> None:
+        await app.gate.wait()  # type: ignore[attr-defined]
+        s.navigate("/orders/2")
+
+    @app.page("/orders/{n:int}")
+    def order(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Card(
+                ui.FileUpload(key="up", on_upload=uploaded),
+                ui.FileUpload(key="plain"),
+                ui.Form(Attach, key="form", on_submit=lambda s, doc: None),
+                ui.Chat(key="talk", on_message=lambda s, t: None, attachments=ui.Accept()),
+                ui.Button("Slow", key="slow", on_click=slow),
+                ui.Button("Leave", key="leave", on_click=leave),
+                key="card",
+            ),
+            ui.Assistant(
+                ui.Chat(key="help", on_message=lambda s, t: None, attachments=ui.Accept()),
+                key="window",
+            ),
+            header=ui.Header(ui.Form(Attach, key="report", on_submit=lambda s, doc: None)),
+        )
+
+    @app.page("/slow")
+    def elsewhere(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("Elsewhere"))
+
+    @elsewhere.connect
+    async def opened(s: mw.Session) -> None:
+        await app.gate.wait()  # type: ignore[attr-defined]
+
+    return app, got
+
+
+@pytest.mark.parametrize(
+    ("place", "to", "taken"),
+    [
+        # Another page has a component by the same id, and the file is not
+        # for that one.
+        ("up", "/orders/2", False),
+        ("plain", "/orders/2", False),
+        ("form", "/orders/2", False),
+        ("talk", "/orders/2", False),
+        # The same page with another query is no other page, and an assistant
+        # and the header go with every page.
+        ("up", "/orders/1?tab=2", True),
+        ("form", "/orders/1?tab=2", True),
+        ("help", "/orders/2", True),
+        ("report", "/orders/2", True),
+    ],
+)
+def test_an_upload_ends_with_the_page_it_was_begun_on(
+    tmp_path: Path, place: str, to: str, taken: bool
+) -> None:
+    app, _ = orders(tmp_path)
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        send(ws, {"type": "hello", "path": "/orders/1"})
+        session = app.sessions[recv(ws)["id"]]
+        while recv(ws)["type"] != "mount":
+            pass
+        node = next(n for n in session.tree.nodes if n.endswith(f"/{place}"))
+        payload: dict[str, Any] = {"name": "scan.txt", "mime": None, "page": "/orders/1"}
+        if place in ("form", "report"):
+            payload["field"] = "/file"
+        ask = {"type": "request", "node": node, "name": "upload", "request": "u"}
+        send(ws, {**ask, "payload": payload, "size": 10})
+        ws.send_bytes(pack_frame("u", b"first"))
+        send(ws, {"type": "navigate", "path": to})
+        while recv(ws)["type"] != "mount":
+            pass
+        ws.send_bytes(pack_frame("u", b"later"))
+        while (reply := recv(ws))["type"] != "reply":
+            pass
+        assert (reply["error"] is None) is taken
+        assert taken or reply["payload"] == "left"
+        # The next file of the same choice is asked for by a tab that has yet
+        # to hear of the other page.
+        send(ws, {**ask, "request": "v", "payload": {**payload, "name": "next.txt"}, "size": 5})
+        ws.send_bytes(pack_frame("v", b"words"))
+        while (reply := recv(ws))["type"] != "reply":
+            pass
+        assert (reply["error"] is None) is taken
+        for name in ("next.txt",) if taken else ():
+            session.files.remove(next(f.id for f in session.files.all() if f.name == name))
+        held = [f.name for f in session.files.all()]
+        assert held == (["scan.txt"] if taken else [])
+        assert app.files.used() == (10 if taken else 0)
+        assert len(list(app.files.session_dir(session.id).glob("*"))) == len(held)
+
+
+async def test_an_upload_outlasts_a_moment_without_its_place(tmp_path: Path) -> None:
+    app = mw.App("moment", state=Refresh, public=None, files=Files(tmp_path / "files"))
+    got: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session[Refresh]) -> ui.Component:
+        if s.state.loading:
+            return ui.Page(ui.Spinner())
+        return ui.Page(
+            ui.FileUpload(
+                key="up",
+                multiple=True,
+                on_upload=lambda s, refs: got.extend(r.name for r in refs),
+            ),
+            ui.Sidebar(ui.FileUpload(key="side", on_upload=lambda s, refs: None), key="bar"),
+            ui.Form(Attach, key="form", on_submit=lambda s, doc: None),
+        )
+
+    @app.page("/bare")
+    def bare(s: mw.Session[Refresh]) -> ui.Component:
+        return ui.Page(ui.Text("Elsewhere"))
+
+    def draw(s: mw.Session[Refresh], loading: bool) -> None:
+        s.state.loading = loading
+        s.refresh()
+        s.flush()
+
+    scan = tmp_path / "scan.txt"
+    scan.write_text("words")
+    async with TestApp(app).open("/") as page:
+        s, files = page.session, page.session.files
+        writer = app.files.begin(s, "slow.txt", node="root/up")
+        writer.write(b"first")
+        ready = page._store("root/up", scan)
+        side = page._store(page.find("side").id, scan)
+        page._store("root/form", scan, "/file")
+        # The page shows a spinner while it loads its data anew. The form is
+        # another one after it, so what was chosen in it goes.
+        draw(s, True)
+        assert files.all() == [ready, side]
+        writer.write(b"later")
+        slow = writer.finish()
+        assert writer.origin is not None and not files.left(writer.origin)
+        draw(s, False)
+        told = [ref.model_dump(mode="json") for ref in (ready, slow)]
+        await page.event("up", "upload", told)
+        assert got == ["scan.txt", "slow.txt"] and files.all() == [ready, side, slow]
+        # The sidebar's goes when a page comes that has no sidebar.
+        await page.navigate("/bare")
+        assert files.all() == [ready, slow]
+
+
+async def test_a_file_no_handler_was_given_goes_with_its_page(tmp_path: Path) -> None:
+    app, got = orders(tmp_path)
+    scan = tmp_path / "scan.txt"
+    scan.write_text("words")
+    async with TestApp(app).open("/orders/1") as page:
+        files = page.session.files
+
+        def stored(key: str) -> mw.FileRef:
+            return page._store(page.find(key).id, scan)
+
+        async def said(key: str, name: str, payload: Any = None) -> None:
+            page.session.event(Event(node=page.find(key).id, name=name, payload=payload))
+            for _ in range(20):
+                await asyncio.sleep(0)
+
+        # It is in, and the page is left before the tab has said so. What a
+        # place without a handler took is the app's from the start.
+        stored("up")
+        plain = stored("plain")
+        await page.navigate("/orders/1?tab=2")
+        assert len(files.all()) == 2
+        await page.navigate("/orders/2")
+        assert files.all() == [plain] and app.files.used() == plain.size
+        # Said in time, it is the handler's, on whatever page that ends.
+        kept = await page.upload("up", scan)
+        await page.navigate("/orders/1")
+        assert files.all() == [plain, kept] and got == [("/orders/2", "scan.txt")]
+        # Two wait for a handler that leaves the page: an upload is told of
+        # all the same, and a form that was sent too late is not.
+        await said("leave", "click")
+        last = stored("up")
+        await said("up", "upload", [last.model_dump(mode="json")])
+        scanned = page._store(page.find("form").id, scan, "/file")
+        await said("form", "submit", {"file": scanned.model_dump(mode="json")})
+        assert files.all() == [plain, kept, last, scanned]
+        app.gate.set()  # type: ignore[attr-defined]
+        await page.settle()
+        assert page.session.path == "/orders/2"
+        assert files.all() == [plain, kept, last] and len(got) == 2
+        # Said while another page is on its way, it is heard by neither.
+        app.gate.clear()  # type: ignore[attr-defined]
+        late = stored("up")
+        up = page.find("up").id
+        page.session.navigate("/slow")
+        for _ in range(20):
+            await asyncio.sleep(0)
+        told = [late.model_dump(mode="json")]
+        page.session.event(Event(node=up, name="upload", payload=told))
+        app.gate.set()  # type: ignore[attr-defined]
+        await page.settle()
+        assert page.session.path == "/slow"
+        assert files.all() == [plain, kept, last] and len(got) == 2
 
 
 async def test_store_streams_limits_quota_and_names(tmp_path: Path) -> None:

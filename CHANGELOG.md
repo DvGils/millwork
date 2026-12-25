@@ -76,9 +76,39 @@ minor versions, and a release says so here when it did.
   paid twice and a button that creates something and opens it created two.
   A handler that asks a question asks it once. Two quick presses on a
   button that stays as it is still both count.
+- **An upload belongs to the page it was chosen on.** It stops when the
+  person goes to another page before it is done, and nothing of it is
+  kept. It went on, and when the next page had an upload by the same key,
+  that page's `on_upload` got the file, so one for the first order was put
+  with the second. The same page with another query is no other page, and
+  the header, a sidebar and an assistant go with every page and keep their
+  uploads.
+- **A `FileRef` has the name the file had.** `R&D's plan, v2.txt` became
+  `R_D_s plan_ v2.txt`, and a name in Hindi or Thai lost its vowel signs.
+  Only what a name cannot hold on one system or another is a `_` now, such
+  as `/` and `:`, and characters nobody sees. So a name can hold a quote, a
+  `$` or a `;`, for an app that puts one in a command or a statement.
+  `ref.path` is as plain as it was.
 
 ### Bug fixes
 
+- A file that the browser cannot read is refused with a reason, and the
+  next one is sent. A folder dropped on a `ui.FileUpload` left it disabled
+  for good, and a file that was deleted or may not be opened did so too, in
+  the file field of a form and in a chat, where nothing could be sent any
+  more.
+- A file that `on_upload` was never told of, because the page was left just
+  before, no longer stays in the session and counts against its storage.
+  Neither does one that was chosen in a form or a chat and still on its
+  way as the page was left.
+- A tab that is loaded again while a page is being opened, or while a
+  handler goes to another page, has the address of the page it shows. It
+  kept the one it came from.
+- An empty `.zip` is taken. It was refused as not valid.
+- A Word, Excel or PowerPoint file with a password is refused with a reason
+  that says so. It was "not a valid .docx".
+- A `ui.FileUpload` and the paperclip of a chat are one stop each for the
+  keyboard. A hidden field in front of them was another, without a name.
 - `justify="around"` and `justify="evenly"` of a `ui.Row` and a `ui.Stack`
   are drawn, and so are `tone="accent"` of a `ui.Text` and `accent` and
   `muted` of a `ui.Stat`. They did nothing.

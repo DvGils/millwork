@@ -9,7 +9,7 @@ import { optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { t } from "../theme";
 import { onStatus } from "../ws";
-import { formatSize, notTaken, upload, type FileRef } from "./files";
+import { formatSize, notTaken, uploadAll, type FileRef } from "./files";
 import { DatePickerControl, MultiSelectControl } from "./choices";
 import { ColorPickerControl } from "./color";
 import { gridColumns } from "./surfaces";
@@ -631,18 +631,19 @@ function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSp
     const past = all.slice(limit);
     setErrors(past.length ? [notTaken(past, most)] : []);
     const done: FileRef[] = [];
-    for (const file of all.slice(0, limit)) {
-      setBusy(file.name);
-      try {
-        done.push(await upload(ctx.node, file, () => undefined, pointer));
-      } catch (e) {
-        const line = `${file.name}: ${(e as Error).message}`;
-        setErrors((said) => [...said, line]);
-      }
-    }
+    const stayed = await uploadAll(
+      ctx.node,
+      all.slice(0, limit),
+      {
+        sending: (file) => setBusy(file.name),
+        stored: (ref) => done.push(ref),
+        refused: (file, reason) => setErrors((said) => [...said, `${file.name}: ${reason}`]),
+      },
+      pointer,
+    );
     setBusy(null);
     if (inputRef.current) inputRef.current.value = "";
-    if (done.length) set(multiple ? [...files, ...done] : done[0]);
+    if (stayed && done.length) set(multiple ? [...files, ...done] : done[0]);
   };
   const remove = (ref: FileRef) => set(multiple ? files.filter((x) => x.id !== ref.id) : null);
   const canAdd = !ctx.disabled && busy === null && (multiple ? files.length < (f.max_files ?? 10) : files.length === 0);

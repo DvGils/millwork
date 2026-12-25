@@ -19,11 +19,15 @@ import stat
 import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from millwork import marks
 
 if TYPE_CHECKING:
     from millwork.session import Session
@@ -58,6 +62,11 @@ class FileRef(BaseModel):
         if major == "text" or self.mime in ("application/json",):
             return "text"
         return "file"
+
+
+def _page(path: str) -> str:
+    """The page an address is of, however it is written."""
+    return unquote(marks.bare(path))
 
 
 # The name of a session's directory, which is the session's id.
@@ -113,16 +122,31 @@ _MAGIC: dict[str, tuple[bytes, ...]] = {
     "jpeg": (b"\xff\xd8\xff",),
     "gif": (b"GIF87a", b"GIF89a"),
     "webp": (b"RIFF",),
-    "zip": (b"PK\x03\x04",),
+    # One with nothing in it has only the end of its list of files.
+    "zip": (b"PK\x03\x04", b"PK\x05\x06"),
     "docx": (b"PK\x03\x04",),
     "xlsx": (b"PK\x03\x04",),
     "pptx": (b"PK\x03\x04",),
 }
+# How an Office file starts once it has a password. Word and Excel wrap it in
+# the container of their older formats.
+_LOCKED = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_OFFICE = {"docx", "xlsx", "pptx"}
 _TEXT = {"txt", "md", "csv", "tsv", "json", "xml", "yaml", "yml", "html", "py"}
 # What a file in UTF-16 or UTF-32 starts with.
 _MARKS = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
 
-_SAFE_NAME = re.compile(r"[^\w.\- ()\[\]]+")
+# What stands in a file's name for more than itself: what separates folders,
+# and the rest of what Windows takes in no name.
+_NOT_IN_A_NAME = frozenset('/\\:*?"<>|')
+# Kinds of characters nobody sees: controls, marks that turn the direction of
+# the text, halves of a pair, and ones that mean nothing outside one system.
+_UNSEEN = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
+# Of those, the two that join letters or keep them apart, which Persian and
+# Hindi are spelled with, and an emoji of several.
+_JOINERS = frozenset("\u200c\u200d")
+_PLAIN = re.compile(r"[\w.\- ()\[\]]*")
+_NOT_PLAIN = re.compile(r"[^\w.\-]+")
 # Device names Windows refuses as file names, whatever the extension.
 _RESERVED = {
     "CON",
@@ -134,18 +158,41 @@ _RESERVED = {
 }
 
 
+def _cut(name: str, most: int = 200) -> str:
+    """A long name, cut in the stem and never in the extension: that decides
+    the content check, the accept list and the MIME type."""
+    if len(name) <= most:
+        return name
+    suffix = Path(name).suffix[:20]
+    return name[: most - len(suffix)] + suffix
+
+
+def _seen(name: str) -> str:
+    """A name with one ``_`` for each run of what it cannot hold."""
+    out, run = "", False
+    for c in name:
+        good = c not in _NOT_IN_A_NAME and unicodedata.category(c) not in _UNSEEN
+        good = good or c in _JOINERS
+        if good or not run:
+            out += c if good else "_"
+        run = not good
+    return out
+
+
 def safe_name(name: str) -> str:
-    base = Path(name).name or "file"
+    """The name of a file as a person gave it, fit to be one on any system:
+    without a folder, and without what a name cannot hold. Letters with their
+    accents come as one character each, where an older Mac sends two."""
+    # A tab can send any length, and putting accents on letters takes some
+    # versions of Python a time that grows with its square. So what is far
+    # too long is cut first.
+    base = _cut(Path(name).name.rstrip(". "), 1000)
+    base = _cut(unicodedata.normalize("NFC", base))
     # A trailing dot or space is dropped by Windows, so the name would differ.
-    cleaned = _SAFE_NAME.sub("_", base).rstrip(". ") or "file"
+    cleaned = (base if _PLAIN.fullmatch(base) else _seen(base)).rstrip(". ") or "file"
     if cleaned.split(".", 1)[0].upper() in _RESERVED:
         cleaned = "_" + cleaned
-    if len(cleaned) <= 200:
-        return cleaned
-    # A long name is cut in the stem, never in the extension: the extension
-    # decides the content check, the accept list and the MIME type.
-    suffix = Path(cleaned).suffix[:20]
-    return cleaned[: 200 - len(suffix)] + suffix
+    return _cut(cleaned)
 
 
 def _wide(head: bytes) -> bool:
@@ -163,6 +210,8 @@ def check_content(name: str, head: bytes) -> None:
     if not head:
         raise Reject("the file is empty", key="file_empty")
     if ext in _MAGIC:
+        if ext in _OFFICE and head.startswith(_LOCKED):
+            raise Reject("the file may be locked with a password", key="file_locked")
         if not any(head.startswith(m) for m in _MAGIC[ext]):
             raise Reject(f"the file is not a valid .{ext}", key="file_not_valid", vars={"ext": ext})
         if ext == "webp" and b"WEBP" not in head[:16]:
@@ -183,7 +232,20 @@ def _owner() -> str:
         return str(os.getuid())
     import getpass
 
-    return _SAFE_NAME.sub("_", getpass.getuser())
+    return re.sub(r"[^\w.\- ()\[\]]+", "_", getpass.getuser())
+
+
+class Origin(NamedTuple):
+    """Where an upload was begun, and whose it is once it is in."""
+
+    node: str
+    page: str
+    """The address of the page, without its query."""
+    stays: bool
+    """Whether the component goes with every page, as one in an assistant."""
+    whose: Literal["app", "handler", "draft"]
+    """The app's from then on, a handler's that is still to be told of it, or
+    of a form or a chat that has not been sent."""
 
 
 class Files:
@@ -346,6 +408,7 @@ class Files:
         accept: list[str] | None = None,
         check: bool = True,
         node: str | None = None,
+        origin: Origin | None = None,
     ) -> FileWriter:
         """Start a file in the session's directory; ``write`` chunks, then ``finish``.
 
@@ -373,11 +436,14 @@ class Files:
             session,
             file_id=file_id,
             name=name,
-            path=directory / f"{file_id}{ext}",
+            # The name on disk is the store's own, and an app hands it to
+            # other programs: nothing of the person's but a plain extension.
+            path=directory / f"{file_id}{_NOT_PLAIN.sub('_', ext)[:20]}",
             mime=mime,
             limit=max_bytes or self.default_max_bytes,
             check=check,
             node=node,
+            origin=session.files.origin(node) if origin is None and node is not None else origin,
         )
 
 
@@ -400,6 +466,7 @@ class FileWriter:
         limit: int,
         check: bool,
         node: str | None,
+        origin: Origin | None,
     ) -> None:
         self._files = files
         self._session = session
@@ -409,6 +476,7 @@ class FileWriter:
         self._mime = _plain_type(mime)
         self._limit = limit
         self._node = node
+        self.origin = origin
         self._size = 0
         # Bytes counted against the quotas so far: exactly what abort gives back.
         self._reserved = 0
@@ -476,7 +544,7 @@ class FileWriter:
             session=self._session.id,
             node=self._node,
         )
-        self._session.files.register(ref)
+        self._session.files.register(ref, self.origin)
         self.ref = ref
         return ref
 
@@ -503,32 +571,67 @@ class SessionFiles:
         self._session = session
         self._refs: dict[str, FileRef] = {}
         self._passing: set[str] = set()
-        # Uploads for a form or a chat that no handler was given yet: files
-        # a person chose and has not sent.
-        self._unsent: set[str] = set()
+        # Uploads that no handler was given yet, and where each was begun: a
+        # file a person chose in a form or a chat and has not sent, and one
+        # that an ``on_upload`` is still to hear of.
+        self._unsent: dict[str, Origin] = {}
 
-    def register(self, ref: FileRef) -> None:
+    def register(self, ref: FileRef, origin: Origin | None = None) -> None:
         self._refs[ref.id] = ref
+        if origin is not None and origin.whose != "app":
+            self._unsent[ref.id] = origin
+
+    def origin(self, node: str, page: str | None = None) -> Origin:
+        """Where an upload for this node is begun: on ``page``, which is what
+        the tab had on the screen, or on the page the session is on."""
+        session = self._session
+        tree = session.tree
+        component = tree.components.get(node) if tree is not None else None
+        kind = getattr(component, "type", None)
+        whose: Literal["app", "handler", "draft"] = "app"
+        if kind in ("Form", "Chat"):
+            whose = "draft"
+        elif kind == "FileUpload" and getattr(component, "on_upload", None) is not None:
+            whose = "handler"
+        return Origin(
+            node,
+            _page(session.path if page is None else page),
+            tree is not None and tree.stays(node),
+            whose,
+        )
+
+    def left(self, origin: Origin) -> bool:
+        """Whether the person has gone to another page than the one an upload
+        was begun on. That page may have a component by the same id. While a
+        page is still being opened nothing is left yet: when it does not
+        come, the session stays where it was."""
+        if self._session.tree is None or origin.stays:
+            return False
+        return origin.page != _page(self._session.path)
+
+    def sent(self, *file_ids: str) -> dict[str, Origin]:
+        """These are given to a handler: of an upload, a form that was
+        submitted or a message that was sent. From here they are the app's
+        to keep. What is returned undoes it."""
+        return {i: self._unsent.pop(i) for i in file_ids if i in self._unsent}
+
+    def not_sent(self, given: Mapping[str, Origin]) -> None:
+        """The handler these were meant for does not run after all."""
+        self._unsent.update((i, origin) for i, origin in given.items() if i in self._refs)
+        self.drop_unsent()
+
+    def drop_unsent(self) -> None:
+        """Forget the files that no handler was given, when their page is
+        left. One in a form or a chat goes with that as well, when it is
+        closed, as the tab's draft does. An upload does not: its place can be
+        off the page for a moment, and its handler is told all the same."""
         tree = self._session.tree
-        component = tree.components.get(ref.node) if tree is not None and ref.node else None
-        if getattr(component, "type", None) in ("Form", "Chat"):
-            self._unsent.add(ref.id)
-
-    def sent(self, *file_ids: str) -> None:
-        """These were given to a handler, in a form that was submitted or a
-        message that was sent. From here they are the app's to keep."""
-        self._unsent.difference_update(file_ids)
-
-    def drop_unsent(self, nodes: Collection[str]) -> None:
-        """Forget the files that were chosen in a form or a chat and never
-        sent, when that form or chat is not among ``nodes``, the page as it
-        is now. A form that was closed or left takes its uploads with it.
-        One that is still there after a navigation, in an assistant that
-        stays or on the same page with another query, keeps them, as the
-        tab keeps its draft."""
-        for file_id in list(self._unsent):
-            ref = self._refs.get(file_id)
-            if ref is None or ref.node not in nodes:
+        if tree is None:
+            return
+        page = _page(self._session.path)
+        for file_id, origin in list(self._unsent.items()):
+            missing = origin.node not in tree.nodes
+            if self.left(origin) or (missing and (origin.whose == "draft" or origin.page != page)):
                 self.remove(file_id)
 
     def forget(self) -> None:
@@ -560,7 +663,7 @@ class SessionFiles:
     def remove(self, file_id: str) -> bool:
         """Forget a file and delete it from disk; its quota is freed. False if unknown."""
         self._passing.discard(file_id)
-        self._unsent.discard(file_id)
+        self._unsent.pop(file_id, None)
         ref = self._refs.pop(file_id, None)
         if ref is None:
             return False

@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
@@ -15,6 +17,7 @@ from pydantic import BaseModel, Field
 
 import millwork as mw
 from millwork import ui
+from millwork.files import FileWriter
 from millwork.nodes import Tone
 from millwork.shot import _SETTLE, STILL, ShotError, _served, _Tab, find_browser, find_browsers
 from millwork.theme import Theme
@@ -209,6 +212,25 @@ class Page:
             clickCount=1,
         )
         await self.rest()
+
+    async def choose(self, nth: int, files: list[Path]) -> None:
+        """Choose files from the disk for the nth place that takes them, as
+        the dialog of the system does."""
+        page = await self.tab.call("DOM.getDocument")
+        found = await self.tab.call(
+            "DOM.querySelectorAll", nodeId=page["root"]["nodeId"], selector="input[type=file]"
+        )
+        await self.tab.call(
+            "DOM.setFileInputFiles", nodeId=found["nodeIds"][nth], files=[str(f) for f in files]
+        )
+
+    async def carry(self, selector: str, files: list[Path], *, let_go: bool = True) -> None:
+        """Carry files from the disk to the middle of what ``selector``
+        finds, and let go of them there."""
+        x, y = await self.middle(selector)
+        data = {"items": [], "files": [str(f) for f in files], "dragOperationsMask": 1}
+        for kind in ("dragEnter", "dragOver", "dragOver", *(["drop"] if let_go else [])):
+            await self.tab.call("Input.dispatchDragEvent", type=kind, x=x, y=y, data=data)
 
     async def key(self, name: str, code: int, *, alt: bool = False, shift: bool = False) -> None:
         """Press a key that types nothing, such as Escape, where the keyboard is."""
@@ -929,6 +951,15 @@ async def shows(page: Page, words: str, within: str = "body") -> bool:
     read = f"document.querySelector({json.dumps(within)})?.textContent ?? ''"
     for _ in range(100):
         if words in await page.read(read):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def turns(page: Page, script: str) -> bool:
+    """Whether what the script asks comes to be so, given a few seconds."""
+    for _ in range(100):
+        if await page.read(script):
             return True
         await asyncio.sleep(0.05)
     return False
@@ -3864,6 +3895,214 @@ async def test_files_past_the_most_a_place_takes_are_named() -> None:
         assert await page.read(attached + ".map((b) => b.textContent.trim())") == [
             "m.txt",
             "n.txt",
+        ]
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """The bytes of an upload are not written until this is set."""
+    go = threading.Event()
+    write = FileWriter.write
+
+    def wait_and_write(self: FileWriter, chunk: bytes) -> None:
+        go.wait(20)
+        write(self, chunk)
+
+    monkeypatch.setattr(FileWriter, "write", wait_and_write)
+    yield go
+    go.set()
+
+
+async def test_a_file_that_cannot_be_read_is_named_and_the_next_goes_on(
+    tmp_path: Path, held: threading.Event
+) -> None:
+    app = mw.App("unreadable", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+
+    def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [r.name for r in refs]
+
+    def refused(s: mw.Session[Taken], said: ui.RejectedFile) -> None:
+        s.state.refused.append(f"{said.name}: {said.reason}")
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.FileUpload(multiple=True, on_upload=took, on_reject=refused, key="up"),
+            ui.Form(Papers, on_submit=lambda s, papers: None, key="papers"),
+            ui.Chat(
+                key="c",
+                on_message=lambda s, turn: None,
+                attachments=ui.Accept(),
+                cls="h-[16rem]",
+            ),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+            ui.Text(" | ".join(s.state.refused), cls="refused"),
+        )
+
+    folder = tmp_path / "Photos"
+    folder.mkdir()
+    async with Page(app) as page:
+        # The first of three is on its way while the second is deleted.
+        for nth, where in enumerate(("up", "papers", "c")):
+            files = [tmp_path / f"{where}-{n}.txt" for n in ("one", "gone", "two")]
+            for file in files:
+                file.write_text("words")
+            await page.choose(nth, files[: 2 if where == "papers" else 3])
+            busy = f"document.querySelectorAll('input[type=file]')[{nth}].disabled"
+            if where == "papers":
+                assert await shows(page, "papers-one.txt", "[data-node='root/papers']")
+            else:
+                assert await turns(page, busy)
+            files[1].unlink()
+        held.set()
+        assert await shows(page, "up-one.txt, up-two.txt", ".uploaded")
+        assert await shows(page, "up-gone.txt: the file could not be read", ".refused")
+        for where in ("up", "papers", "c"):
+            said = f"{where}-gone.txt: the file could not be read"
+            assert await shows(page, said, f"[data-node='root/{where}']")
+        assert await shows(page, "papers-one.txt5 B", "[data-node='root/papers']")
+        assert await shows(page, "c-two.txt", "[data-node='root/c']")
+        # A folder says what it is, and the zone takes the next file.
+        await page.carry("[data-node='root/up'] button", [folder])
+        assert await shows(page, "Photos: a folder cannot be uploaded", ".refused")
+        after = tmp_path / "after.txt"
+        after.write_text("words")
+        await page.carry("[data-node='root/up'] button", [after])
+        assert await shows(page, "up-two.txt, after.txt", ".uploaded")
+
+
+async def test_an_upload_does_not_follow_to_another_page(
+    tmp_path: Path, held: threading.Event
+) -> None:
+    app = mw.App("orders", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+    sessions: list[mw.Session[Taken]] = []
+
+    def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [f"{r.name} on {s.path}" for r in refs]
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        sessions.append(s)
+        return ui.Page(ui.Link(label="First", href="/orders/1"))
+
+    @app.page("/orders/{n:int}")
+    def order(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.Text(f"Order {s.params['n']} {s.query.get('tab', '')}", cls="order"),
+            # In a card, which is the part that is drawn anew on another page.
+            ui.Card(ui.FileUpload(multiple=True, on_upload=took, key="up"), key="card"),
+            ui.Link(label="Second", href="/orders/2"),
+            ui.Link(label="Tab", href=f"/orders/{s.params['n']}?tab=log"),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+        )
+
+    files = [tmp_path / "a.txt", tmp_path / "b.txt"]
+    for file in files:
+        file.write_text("words")
+    zone = "[data-node='root/card/up']"
+    async with Page(app) as page:
+        await page.click("a", "First")
+        await page.choose(0, files)
+        assert await shows(page, "a.txt", zone)
+        await page.click("a", "Second")
+        assert await shows(page, "Order 2", ".order")
+        held.set()
+        # Neither the one that was on its way nor the one behind it is for
+        # the second order, whose own upload is taken.
+        await page.choose(0, files[1:])
+        assert await shows(page, "b.txt on /orders/2", ".uploaded")
+        assert await page.read("document.querySelector('.uploaded').textContent") == (
+            "b.txt on /orders/2"
+        )
+        assert [f.name for f in sessions[-1].files.all()] == ["b.txt"]
+        # On the same page with another query it goes on.
+        held.clear()
+        await page.choose(0, files)
+        assert await shows(page, "a.txt", zone)
+        await page.click("a", "Tab")
+        assert await shows(page, "Order 2 log", ".order")
+        held.set()
+        assert await shows(page, "a.txt on /orders/2?tab=log, b.txt on", ".uploaded")
+
+
+async def test_a_tab_loaded_again_on_the_way_to_a_page_knows_where_it_is(tmp_path: Path) -> None:
+    app = mw.App("slow", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+    asked, ready = threading.Event(), threading.Event()
+    sessions: list[mw.Session[Taken]] = []
+
+    def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [f"{r.name} on {s.path}" for r in refs]
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        sessions.append(s)
+        return ui.Page(ui.Link(label="Orders", href="/orders"), ui.Text("Home", cls="name"))
+
+    @app.page("/orders")
+    def orders(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.Text("Orders", cls="name"),
+            ui.FileUpload(on_upload=took, key="up"),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+        )
+
+    @orders.connect
+    async def opened(s: mw.Session[Taken]) -> None:
+        asked.set()
+        await asyncio.to_thread(ready.wait, 20)
+
+    file = tmp_path / "a.txt"
+    file.write_text("words")
+    async with Page(app) as page:
+        await page.read("document.querySelector('a').click()")
+        assert await asyncio.to_thread(asked.wait, 10)
+        before = sessions[-1].conn
+        await page.tab.call("Page.reload")
+        async with asyncio.timeout(10):
+            while sessions[-1].conn in (None, before):  # noqa: ASYNC110
+                await asyncio.sleep(0.02)
+        ready.set()
+        assert await shows(page, "Orders", ".name")
+        assert await page.read("location.pathname") == "/orders"
+        await page.choose(0, [file])
+        assert await shows(page, "a.txt on /orders", ".uploaded")
+        # The page before it is the one Back goes to.
+        await page.read("history.back()")
+        assert await shows(page, "Home", ".name")
+
+
+async def test_a_place_that_takes_files_is_one_stop_for_the_keyboard() -> None:
+    app = mw.App("stops", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.FileUpload(on_upload=lambda s, refs: None, key="up"),
+            ui.Chat(
+                key="c",
+                on_message=lambda s, turn: None,
+                attachments=ui.Accept(),
+                cls="h-[16rem]",
+            ),
+            ui.Link(label="Last", href="/"),
+        )
+
+    async with Page(app) as page:
+        stops: list[str] = []
+        while "Last" not in stops and len(stops) < 10:
+            await page.key("Tab", 9)
+            stops.append(
+                await page.read(
+                    "(document.activeElement.ariaLabel || document.activeElement.placeholder"
+                    " || document.activeElement.textContent).trim()"
+                )
+            )
+        assert stops == [
+            "Drop a file or click to choose",
+            "Messages",
+            "Type a message",
+            "Attach",
+            "Last",
         ]
 
 

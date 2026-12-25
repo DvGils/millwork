@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
-import { emitHeard, fileType, fileUrl, getSessionId, onStatus, request, runsNothing, saveFile } from "../ws";
+import { drawnPage, emitHeard, fileType, fileUrl, getSessionId, onStatus, request, runsNothing, saveFile } from "../ws";
 import { toast } from "@/components/ui/toast";
 import { linkLook, namesAnd, safeUrl } from "../lib";
 import { pressable, pressLook } from "../press";
@@ -94,11 +94,54 @@ const kindIcon: Record<string, string> = {
 };
 
 // One request per file, its bytes as frames behind the message; the session
-// stores them under the node's spec and answers with the record.
-export function upload(node: string, file: File, onProgress: (p: number) => void, field?: string): Promise<FileRef> {
-  const payload: Record<string, unknown> = { name: file.name, mime: file.type || null };
+// stores them under the node's spec and answers with the record. It is told
+// which page the file was chosen on, and refuses one for a page that was
+// left: the page it is on by then can have a component by the same id.
+export async function upload(node: string, file: File, onProgress?: (p: number) => void, field?: string, page = drawnPage()): Promise<FileRef> {
+  if (folders.has(file)) throw new Error(t("file_folder"));
+  if (!file.size)
+    // One that was deleted since it was chosen has no size either.
+    await file.arrayBuffer().catch(() => {
+      throw new Error(t("file_unreadable"));
+    });
+  const payload: Record<string, unknown> = { name: file.name, mime: file.type || null, page };
   if (field) payload.field = field;
-  return request(node, "upload", payload, { body: file, onProgress }).then((r) => r as FileRef);
+  return (await request(node, "upload", payload, { body: file, onProgress })) as FileRef;
+}
+
+// Files sent one after another, each told of as it is stored or refused.
+// Once their page is left the rest is not sent, and nobody is told: there is
+// no one there to hear it. Answers whether that did not happen.
+export async function uploadAll(
+  node: string,
+  files: File[],
+  told: { stored: (ref: FileRef) => void; refused: (file: File, reason: string) => void; sending?: (file: File, i: number, progress: number) => void },
+  field?: string,
+): Promise<boolean> {
+  const page = drawnPage();
+  for (const [i, file] of files.entries()) {
+    told.sending?.(file, i, 0);
+    try {
+      told.stored(await upload(node, file, (p) => told.sending?.(file, i, p), field, page));
+    } catch (e) {
+      if ((e as Error).cause === "left") return false;
+      told.refused(file, (e as Error).message);
+    }
+  }
+  return true;
+}
+
+// The files let go of over a place that takes them. A folder comes among them
+// as a file that cannot be read, and is remembered as what it is.
+const folders = new WeakSet<File>();
+export function droppedFiles(from: DataTransfer): File[] {
+  const files = Array.from(from.files);
+  const items = Array.from(from.items).filter((item) => item.kind === "file");
+  if (items.length === files.length)
+    items.forEach((item, i) => {
+      if (item.webkitGetAsEntry?.()?.isDirectory) folders.add(files[i]);
+    });
+  return files;
 }
 
 // Why a file is not taken by a place that takes `most`, said of every file
@@ -131,8 +174,7 @@ export const FileUpload: Renderer = ({ node, props, emit }) => {
   const Up = icon("upload");
 
   const take = useCallback(
-    async (list: FileList | File[]) => {
-      const all = Array.from(list);
+    async (all: File[]) => {
       if (!all.length) return;
       const most = multiple ? maxFiles : 1;
       const files = all.slice(0, most);
@@ -154,20 +196,16 @@ export const FileUpload: Renderer = ({ node, props, emit }) => {
       }
       setBusy(files.map((f) => ({ name: f.name, progress: 0 })));
       const done: FileRef[] = [];
-      for (let i = 0; i < files.length; i++) {
-        try {
-          const ref = await upload(node.id, files[i], (p) =>
-            setBusy((b) => b.map((x, j) => (j === i ? { ...x, progress: p } : x))),
-          );
-          done.push(ref);
-        } catch (e) {
-          const reason = (e as Error).message;
-          setErrors((said) => [...said, `${files[i].name}: ${reason}`]);
-          if (props.on_reject) emit("reject", { name: files[i].name, reason });
-        }
-      }
+      const stayed = await uploadAll(node.id, files, {
+        sending: (_, i, p) => setBusy((b) => b.map((x, j) => (j === i ? { ...x, progress: p } : x))),
+        stored: (ref) => done.push(ref),
+        refused: (file, reason) => {
+          setErrors((said) => [...said, `${file.name}: ${reason}`]);
+          if (props.on_reject) emit("reject", { name: file.name, reason });
+        },
+      });
       setBusy([]);
-      if (done.length && props.on_upload) emit("upload", done);
+      if (stayed && done.length && props.on_upload) emit("upload", done);
       if (inputRef.current) inputRef.current.value = "";
     },
     [multiple, maxFiles, node.id, props.on_upload, props.on_reject, emit],
@@ -179,11 +217,11 @@ export const FileUpload: Renderer = ({ node, props, emit }) => {
       <input
         ref={inputRef}
         type="file"
-        className="sr-only"
+        className="hidden"
         accept={accept ? accept.join(",") : undefined}
         multiple={multiple}
         disabled={disabled}
-        onChange={(e) => e.target.files && void take(e.target.files)}
+        onChange={(e) => void take(Array.from(e.target.files ?? []))}
       />
       {zone ? (
         <button
@@ -198,7 +236,7 @@ export const FileUpload: Renderer = ({ node, props, emit }) => {
           onDrop={(e) => {
             e.preventDefault();
             setOver(false);
-            if (!disabled) void take(e.dataTransfer.files);
+            if (!disabled) void take(droppedFiles(e.dataTransfer));
           }}
           className={cn(
             "flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed px-4 py-6 text-sm transition-colors",

@@ -291,8 +291,10 @@ async def turn(s: Session[Any], plan: Plan) -> None:
     await s.turn.take(asyncio.current_task())
     if plan.visit is not None and plan.visit != s.visit:
         # The page it was meant for has been left.
+        s.files.not_sent(plan.files)
         return
     if not s.still_offers(plan):
+        s.files.not_sent(plan.files)
         return
     token = context.bind(s)
     began = context.on_visit(s.visit)
@@ -499,10 +501,17 @@ async def _receive_upload(
 
     Frames are taken off the pipe on the loop and each write goes to a
     thread, so an upload that stalls holds a queue, never a thread.
+
+    A file is for the page it was chosen on, which the tab names. When that
+    is left, before or on the way, it is not taken and nothing of it is kept.
     """
     payload = msg.payload if isinstance(msg.payload, dict) else {}
+    page = payload.get("page")
+    origin = s.files.origin(msg.node, page if isinstance(page, str) else None)
     writer = None
     try:
+        if s.files.left(origin):
+            raise Reject("the page was left", key="file_interrupted")
         if pipe is None or msg.size is None:
             raise Reject("an upload needs a size")
         field = payload.get("field")
@@ -517,19 +526,26 @@ async def _receive_upload(
             max_bytes=max_bytes,
             accept=accept,
             node=msg.node,
+            origin=origin,
         )
         while True:
             chunk = await pipe.get()
+            if s.files.left(origin):
+                raise Reject("the page was left", key="file_interrupted")
             if chunk is None:
                 break
             await asyncio.to_thread(writer.write, chunk)
         ref = await asyncio.to_thread(writer.finish)
+        if s.files.left(origin):
+            s.files.remove(ref.id)
+            raise Reject("the page was left", key="file_interrupted")
     except Reject as exc:
         if writer is not None:
             writer.abort()
         # In the theme's words where the refusal is one of the framework's.
         said = s.text(exc.key, **(exc.vars or {})) if exc.key else exc.reason
-        conn.say(Reply(request=msg.request, error=said))
+        left = "left" if s.files.left(origin) else None
+        conn.say(Reply(request=msg.request, error=said, payload=left))
         return
     except asyncio.CancelledError:
         if writer is not None:

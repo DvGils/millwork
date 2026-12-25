@@ -35,7 +35,7 @@ from starlette.datastructures import QueryParams
 from millwork import context, marks, offers, outline, work
 from millwork.chat import ChatTurn, Thread, UIMessage
 from millwork.connection import REPLACED, Connection, End, Pipe
-from millwork.files import FileRef, Reject, SessionFiles, content_to_file
+from millwork.files import FileRef, Origin, Reject, SessionFiles, content_to_file
 from millwork.forms import (
     START,
     Issue,
@@ -129,6 +129,8 @@ class Plan:
     that was drawn. None for one that tells of a value, which is heard
     whatever the page has become since."""
     more: dict[str, Any] = field(default_factory=dict)
+    files: dict[str, Origin] = field(default_factory=dict)
+    """The uploads the handler is given, with where each was begun."""
 
 
 def _drawn(tree: Tree, node_id: str) -> bool:
@@ -599,7 +601,11 @@ class Session[S]:
         return pack(
             self.outbox.seq,
             Mount(
-                root=tree.root, nodes=tree.nodes, title=self._title_shown, marks=self._marks_sent
+                root=tree.root,
+                nodes=tree.nodes,
+                title=self._title_shown,
+                path=self.path,
+                marks=self._marks_sent,
             ),
         )
 
@@ -1932,13 +1938,19 @@ class Session[S]:
         else:
             self._failure = None
         self.tree = tree
-        self.files.drop_unsent(tree.nodes)
+        self.files.drop_unsent()
         self._title_shown = self._title(tree)
         # The marks of this page go with it: the ones the tab had were the
         # last page's.
         self._marks_sent = [] if self._failure else marks.now(self._marks, self._spot)[0]
         self.post(
-            Mount(root=tree.root, nodes=tree.nodes, title=self._title_shown, marks=self._marks_sent)
+            Mount(
+                root=tree.root,
+                nodes=tree.nodes,
+                title=self._title_shown,
+                path=self.path,
+                marks=self._marks_sent,
+            )
         )
         if self._failure is None:
             self._after_drawing()
@@ -2015,7 +2027,7 @@ class Session[S]:
         ops = diff(self.tree, tree)
         self._check_keyless(self.tree, tree)
         self.tree = tree
-        self.files.drop_unsent(tree.nodes)
+        self.files.drop_unsent()
         self._typed = None
         if ops:
             self.post(Patch(ops=ops))
@@ -2391,6 +2403,7 @@ class Session[S]:
             self._unheard(event, str(refused))
             return None
 
+        given: dict[str, Origin] = {}
         if event.name == "upload" and isinstance(component, FileUpload):
             # The tab echoes the upload route's answers; the session's own records are
             # the truth, and only files uploaded for this node count.
@@ -2404,6 +2417,7 @@ class Session[S]:
             ][: component.max_files if component.multiple else 1]
             if not payload:
                 return None
+            given = self.files.sent(*(ref.id for ref in payload))
 
         form: str | None = None
         if event.name == "submit" and isinstance(component, Form):
@@ -2414,7 +2428,7 @@ class Session[S]:
                     "form_issues", node=event.node, issues=[i.model_dump() for i in issues]
                 )
                 return None
-            self._files_sent(draft)
+            given = self._files_sent(draft)
             payload = instance
 
         return Plan(
@@ -2431,6 +2445,7 @@ class Session[S]:
             offered=(self.tree, self._runs_drawn)
             if _asks_for_something(component, event.name)
             else None,
+            files=given,
         )
 
     def still_offers(self, plan: Plan) -> bool:
@@ -2586,16 +2601,16 @@ class Session[S]:
 
         return lookup
 
-    def _files_sent(self, draft: Any) -> None:
+    def _files_sent(self, draft: Any) -> dict[str, Origin]:
         """The files in a draft that goes to a handler are the app's now."""
         if isinstance(draft, FileRef):
-            self.files.sent(draft.id)
-        elif isinstance(draft, dict):
-            for value in draft.values():
-                self._files_sent(value)
-        elif isinstance(draft, list):
-            for value in draft:
-                self._files_sent(value)
+            return self.files.sent(draft.id)
+        inside = draft.values() if isinstance(draft, dict) else draft
+        given: dict[str, Origin] = {}
+        if isinstance(draft, dict | list):
+            for value in inside:
+                given.update(self._files_sent(value))
+        return given
 
     # --------------------------------------------------------- requests
 
@@ -2673,10 +2688,13 @@ class Session[S]:
         """What an upload for this node may be: ``(accept, max_bytes)``. Raises ``Reject``."""
         from millwork.forms import field_spec, file_fields
 
-        component = self.tree.components.get(node_id) if self.tree is not None else None
+        if self.tree is None:
+            # Another page is being opened.
+            raise Reject("no page to upload to", key="file_interrupted")
+        component = self.tree.components.get(node_id)
         accept: list[str] | None
         max_mb: int | None
-        if self.tree is not None and offers.veiled(self.tree, node_id) is not None:
+        if offers.veiled(self.tree, node_id) is not None:
             # Closed or hidden, it shows no way to send a file.
             raise Reject("no upload component for this node")
         if isinstance(component, FileUpload) and not component.disabled:
@@ -2689,7 +2707,7 @@ class Session[S]:
             pointer = re.sub(r"/\d+(?=/|$)", "", field or "")
             # The form as it was drawn: with what ``overrides`` set for the
             # field, and without a field that ``fields`` left out.
-            drawn = self.tree.nodes[node_id].props.get("schema") if self.tree else None
+            drawn = self.tree.nodes[node_id].props.get("schema")
             schema = drawn if isinstance(drawn, dict) else field_spec(component.model)
             spec = file_fields(schema).get(pointer)
             if spec is None:

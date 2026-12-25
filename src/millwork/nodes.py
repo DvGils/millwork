@@ -440,6 +440,23 @@ class Tree:
             and self._line(other.id) == line
         ]
 
+    def stays(self, node_id: str) -> bool:
+        """Whether a node is in a part that goes with every page: the header,
+        a sidebar or an assistant. The tab keeps what it holds of one from
+        page to page, by the same rule, in ``startOver`` of its
+        ``store.ts``."""
+        at: str | None = node_id if node_id in self.nodes else None
+        root = self.nodes.get(self.root)
+        while at is not None:
+            if self.nodes[at].type in ("Sidebar", "Assistant"):
+                return True
+            above = self.above.get(at)
+            if root is not None and above == root.id and root.type == "Page":
+                # The page body is its children. A slot is the frame around it.
+                return at not in root.children
+            at = above
+        return False
+
     def _line(self, node_id: str) -> list[str]:
         """The key or the type of a node, and of everything it sits in."""
         line = []

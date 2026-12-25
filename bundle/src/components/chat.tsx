@@ -11,7 +11,7 @@ import { icon } from "../icons";
 import { safeUrl } from "../lib";
 import { fileType, runsNothing } from "../ws";
 import { rest, sent, useLiveReply } from "../replies";
-import { notTaken, upload, useFileUrl } from "./files";
+import { notTaken, upload, uploadAll, useFileUrl } from "./files";
 import { seenRunning, type Part, type UIMessage } from "../stream";
 import { Markdown, type Images } from "./markdown";
 import { CopyButton } from "./copy";
@@ -636,7 +636,7 @@ function Composer({
   // What the chat's tools may do, under the same limits as the paperclip.
   const api = useMemo<ChatApi>(
     () => ({
-      upload: (file: File) => upload(node, file, () => undefined) as Promise<ChatFile>,
+      upload: (file: File) => upload(node, file) as Promise<ChatFile>,
       send: (t: string, attached: ChatFile[] = []) => {
         if (disabled || busy) return;
         onSend(t.trim(), attached as FileRefWire[], command);
@@ -655,15 +655,13 @@ function Composer({
     const said = past.length ? [notTaken(past, most)] : [];
     setUploading(true);
     setError(said.join("; ") || null);
-    for (const file of all.slice(0, room)) {
-      try {
-        const ref = (await upload(node, file, () => undefined)) as FileRefWire;
-        setFiles((f) => [...f, ref]);
-      } catch (e) {
-        said.push(`${file.name}: ${(e as Error).message}`);
+    await uploadAll(node, all.slice(0, room), {
+      stored: (ref) => setFiles((f) => [...f, ref]),
+      refused: (file, reason) => {
+        said.push(`${file.name}: ${reason}`);
         setError(said.join("; "));
-      }
-    }
+      },
+    });
     setUploading(false);
     if (inputRef.current) inputRef.current.value = "";
   };
@@ -713,7 +711,7 @@ function Composer({
         ) : null}
         {attachments && attachments.paperclip !== false ? (
           <>
-            <input ref={inputRef} type="file" className="sr-only" multiple disabled={disabled || uploading} accept={attachments.accept?.join(",")} capture={attachments.capture ?? undefined} onChange={(e) => e.target.files && void take(e.target.files)} />
+            <input ref={inputRef} type="file" className="hidden" multiple disabled={disabled || uploading} accept={attachments.accept?.join(",")} capture={attachments.capture ?? undefined} onChange={(e) => e.target.files && void take(e.target.files)} />
             <Button type="button" variant="ghost" size="icon-sm" aria-label={t("attach")} disabled={disabled || uploading} onClick={() => inputRef.current?.click()}>
               {Clip ? <Clip /> : null}
             </Button>
