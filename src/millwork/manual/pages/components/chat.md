@@ -13,8 +13,9 @@ attachments and commands, and a streamed reply from Python. It needs a
 `on_message` handler that gets a `mw.ChatTurn` and replies through it.
 The chat fills whatever height it is given, so give it one with `cls`
 inside a card. `attachments=ui.Accept(...)` says what a person may attach,
-of which types, how many and how large. Without it the composer takes no
-files. `max_chars` caps a message and `max_messages` the thread, as the
+of which types, how many and how large. They choose files with the
+paperclip or drop them anywhere on the chat. Without `attachments` the
+composer takes no files. `max_chars` caps a message and `max_messages` the thread, as the
 section below says. `tools=[...]` puts your own buttons in the composer.
 The section below and the [Custom](/components/custom) page show what goes there.
 

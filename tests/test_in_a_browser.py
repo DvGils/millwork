@@ -5,6 +5,7 @@ what is typed is seen here."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import threading
@@ -3799,6 +3800,11 @@ class Papers(BaseModel):
     scans: list[mw.FileRef] = Field(default_factory=list, json_schema_extra={"max_files": 2})
 
 
+# A picture of one pixel.
+PIXEL = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
 # Files given to the nth place of the page that takes files: dropped on its
 # zone, or chosen in the dialog its button opens.
 GIVE = """((nth, names, dropped) => {
@@ -4104,6 +4110,133 @@ async def test_a_place_that_takes_files_is_one_stop_for_the_keyboard() -> None:
             "Attach",
             "Last",
         ]
+
+
+async def test_files_dropped_on_a_chat_are_attached(tmp_path: Path, held: threading.Event) -> None:
+    app = mw.App("dropped", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+
+    async def answer(s: mw.Session[Taken], turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            s.state.uploaded += [f.name for f in turn.files]
+            await reply.text("Here is the plan.")
+            await reply.image(s.files.add(PIXEL, name="plan.png"))
+            await reply.component(ui.FileUpload(key="more", label="One more", on_upload=more))
+
+    def more(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [f"{r.name} for more" for r in refs]
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.Chat(
+                key="c", on_message=answer, attachments=ui.Accept(max_files=2), cls="h-[30rem]"
+            ),
+            ui.Chat(
+                key="own",
+                on_message=answer,
+                attachments=ui.Accept(paperclip=False),
+                cls="h-[10rem]",
+            ),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+            max_width="60rem",
+        )
+
+    a, b, c = (tmp_path / f"{n}.txt" for n in "abc")
+    for file in (a, b, c):
+        file.write_text("words")
+    chat = "[data-node='root/c'] > div"
+    offers = "document.querySelectorAll('[data-drop]').length"
+    attached = (
+        "[...document.querySelectorAll(\"[data-node='root/c'] [data-slot=badge]\")]"
+        ".map((b) => b.textContent.trim())"
+    )
+    async with Page(app) as page:
+        # Carried over the chat, the chat offers to take it, and not once it
+        # is carried on.
+        await page.carry(chat, [a], let_go=False)
+        assert await shows(page, "Drop to attach", chat)
+        await page.carry(".uploaded", [a], let_go=False)
+        await page.rest()
+        assert await page.read(offers) == 0
+        # Let go, it goes where the paperclip puts it. While it is on its
+        # way another is not taken, and the browser does not open it either.
+        await page.carry(chat, [a])
+        assert await page.read(offers) == 0
+        await page.carry(chat, [c], let_go=False)
+        assert await page.read(offers) == 0
+        await page.tab.call(
+            "Input.dispatchDragEvent",
+            type="drop",
+            x=(await page.middle(chat))[0],
+            y=(await page.middle(chat))[1],
+            data={"items": [], "files": [str(c)], "dragOperationsMask": 1},
+        )
+        held.set()
+        assert await shows(page, "a.txt", "[data-node='root/c'] [data-slot=badge]")
+        assert await page.read(attached) == ["a.txt"]
+        # The limits are those of the paperclip.
+        await page.carry(chat, [b, c])
+        assert await shows(page, "c.txt: no more than 2 files", chat)
+        assert await turns(page, f"{attached}.join() === 'a.txt,b.txt'")
+        await page.press("Send")
+        assert await shows(page, "a.txt, b.txt", ".uploaded")
+        # An upload inside a message has what is dropped on it for itself.
+        assert await shows(page, "One more", chat)
+        await page.rest()
+        zone = f"{chat} button.border-dashed"
+        await page.read(f"document.querySelector({json.dumps(zone)}).scrollIntoView()")
+        await page.carry(zone, [c], let_go=False)
+        assert await page.read(offers) == 0
+        await page.carry(zone, [c])
+        assert await shows(page, "c.txt for more", ".uploaded")
+        await page.rest()
+        assert await page.read(attached) == []
+        # Nor is a picture of the chat's own one to attach.
+        picture = f"{chat} img"
+        await page.read(f"document.querySelector({json.dumps(picture)}).scrollIntoView()")
+        await page.read(
+            "window.offered = 0; new MutationObserver(() => { offered += "
+            + offers
+            + "; }).observe(document.body, { childList: true, subtree: true })"
+        )
+        await page.drag(picture, await page.middle(f"{chat} textarea"))
+        assert await page.read("window.offered") == 0 and await page.read(attached) == []
+        # Without a paperclip the composer takes no files of its own.
+        await page.carry("[data-node='root/own'] > div", [a], let_go=False)
+        assert await page.read(offers) == 0
+
+
+async def test_a_file_dropped_on_a_dialog_of_a_message_is_not_attached(tmp_path: Path) -> None:
+    app = mw.App("dialog", public=None, files=mw.Files(tmp_path / "files"))
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            await reply.component(ui.Dialog("Sign here.", key="d", open=True, title="Contract"))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Chat(
+                key="c",
+                on_message=answer,
+                suggestions=["Go on"],
+                attachments=ui.Accept(),
+                cls="h-[30rem]",
+            )
+        )
+
+    file = tmp_path / "a.txt"
+    file.write_text("words")
+    chat = "[data-node='root/c'] > div"
+    async with Page(app) as page:
+        # Before the dialog is there, the chat offers to take it.
+        await page.carry(chat, [file], let_go=False)
+        assert await shows(page, "Drop to attach", chat)
+        await page.press("Go on")
+        assert await shows(page, "Contract", "[role=dialog]")
+        await page.rest()
+        await page.carry("[role=dialog]", [file], let_go=False)
+        assert await page.read("document.querySelectorAll('[data-drop]').length") == 0
 
 
 async def test_a_reply_draws_the_apps_own_pictures_and_links_to_any_other() -> None:

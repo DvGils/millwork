@@ -139,6 +139,7 @@ STRINGS: dict[str, str] = {
     "type_message": "Type a message",
     "drop_file": "Drop a file or click to choose",
     "drop_files": "Drop files or click to choose",
+    "drop_attach": "Drop to attach",
     # Why an upload was refused. The tab puts the file's name and a colon in
     # front, so these start in lower case and end without a full stop.
     "file_too_large": "the file is larger than {mb} MB",

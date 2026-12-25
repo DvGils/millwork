@@ -43,8 +43,9 @@ class Action(BaseModel):
 class Accept(BaseModel):
     """What the composer takes: the extensions, how many per message, how large.
     ``capture`` opens the camera or the microphone straight away on a phone;
-    ``paperclip=False`` hides the attach button while uploads from the chat's
-    ``tools`` still go by these limits."""
+    ``paperclip=False`` hides the attach button, and files dropped on the chat
+    are not taken, while uploads from the chat's ``tools`` still go by these
+    limits."""
 
     model_config = ConfigDict(extra="forbid")
 

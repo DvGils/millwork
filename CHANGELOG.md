@@ -165,6 +165,8 @@ minor versions, and a release says so here when it did.
   `fields`, or a key in the first two that no field has, is a warning, with
   the name that was likely meant. It changed nothing on the page and said
   nothing.
+- Files can be dropped on a `ui.Chat` that takes attachments. They go where
+  the paperclip puts them, by the same limits.
 - `mw.Reject` and `mw.Thread` can be imported from the package itself.
 - Packages updated: lucide-react 1.86, recharts 3.11.3 and Vite 8.4.1 in
   the bundle.
