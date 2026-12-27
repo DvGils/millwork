@@ -5,7 +5,7 @@ import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
 import { Count, grouped, limitOf, PasswordInput } from "./inputs";
-import { optionLabel } from "./option-label";
+import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { t } from "../theme";
 import { onStatus } from "../ws";
@@ -717,11 +717,13 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
       return <Switch id={id} checked={Boolean(value)} disabled={ctx.disabled} onCheckedChange={(c) => set(Boolean(c))} />;
     case "checkbox":
       return <Checkbox id={id} checked={Boolean(value)} disabled={ctx.disabled} onCheckedChange={(c) => set(Boolean(c))} />;
-    case "select":
+    case "select": {
+      // An empty text is nothing chosen, unless it is one of the choices.
+      const blank = blankChosen(value, f.options ?? []);
       return (
-        <Select<string | number | boolean> value={value === undefined || value === "" ? null : (value as string | number | boolean | null)} disabled={ctx.disabled} items={(f.options ?? []).map((o) => ({ value: o.value, label: optionLabel(o, "size-4", true) }))} onValueChange={(v) => set(v)}>
-          <SelectTrigger id={id} className="w-full" aria-invalid={invalid || undefined}>
-            <SelectValue placeholder={f.placeholder ?? t("choose")} />
+        <Select<string | number | boolean> value={value === undefined || (value === "" && !blank) ? null : (value as string | number | boolean | null)} disabled={ctx.disabled} items={(f.options ?? []).map((o) => ({ value: o.value, label: optionLabel(o, "size-4", true) }))} onValueChange={(v) => set(v)}>
+          <SelectTrigger id={id} className="w-full" aria-invalid={invalid || undefined} {...(blank ? CHOSEN : undefined)}>
+            <SelectValue placeholder={blank ? undefined : (f.placeholder ?? t("choose"))} />
           </SelectTrigger>
           <SelectContent>
             {grouped(f.options ?? []).map((bucket, i) => (
@@ -737,6 +739,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
           </SelectContent>
         </Select>
       );
+    }
     case "radio":
       return (
         <RadioGroup value={value as string | null} disabled={ctx.disabled} onValueChange={(v) => set(v)}>

@@ -215,7 +215,7 @@ export const Sidebar: Renderer = ({ props, children }) => (
 const groupLabel = "h-8 px-2 text-xs font-medium tracking-wider text-sidebar-foreground/70 uppercase";
 // The links of a group stand in from the label, along a rail, so what
 // belongs to the group reads as one block.
-const groupLinks = "ml-3 flex flex-col gap-0.5 border-l border-sidebar-border pl-2";
+const groupLinks = "ml-3 flex w-auto flex-col gap-0.5 border-l border-sidebar-border pl-2";
 
 export const SidebarGroup: Renderer = ({ props, children, emit }) => {
   const controlled = has(props, "open");

@@ -11,7 +11,7 @@ import type { Renderer } from "../render";
 import { cn } from "cn";
 import { has, inRange, placed } from "../lib";
 import { icon } from "../icons";
-import { optionLabel } from "./option-label";
+import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { typedOption } from "./typed-option";
 import { answerDue, caughtUp, type Told } from "../owned";
 import { t } from "../theme";
@@ -234,6 +234,7 @@ export const Select: Renderer = ({ props, emit }) => {
   // The chosen option as the trigger shows it, cut with three dots where
   // the trigger has no room for all of it.
   const labels = items.map((o) => ({ value: o.value, label: optionLabel(o, "size-4", true) }));
+  const blank = blankChosen(current, items);
   const Clear = icon("x");
   const clearable = Boolean(props.clearable) && current !== null && !props.disabled;
   const clear = () => {
@@ -267,6 +268,7 @@ export const Select: Renderer = ({ props, emit }) => {
     >
       <SelectTrigger
         {...said}
+        {...(blank ? CHOSEN : undefined)}
         className={cn("w-full", clearable && "pr-8", props.cls as string)}
         onKeyDownCapture={() => {
           // Until the key has been dealt with, which is within this task.
@@ -274,7 +276,7 @@ export const Select: Renderer = ({ props, emit }) => {
           setTimeout(() => (keyed.current = false), 0);
         }}
       >
-        <SelectValue placeholder={props.placeholder ? String(props.placeholder) : undefined} />
+        <SelectValue placeholder={props.placeholder && !blank ? String(props.placeholder) : undefined} />
       </SelectTrigger>
       <SelectContent>
         {grouped(items).map((bucket, i) => (
@@ -396,10 +398,11 @@ export const Textarea: Renderer = ({ node, props, emit }) => {
   // classes that place the field among its neighbours, and the field keeps
   // the rest, so a class does with a count what it does without one.
   const { box, rest } = placed(props.cls);
+  const rows = typeof props.rows === "number" ? props.rows : 3;
   const field = (
     <UiTextarea
       value={current}
-      rows={typeof props.rows === "number" ? props.rows : 3}
+      rows={rows}
       maxLength={max}
       spellCheck={typeof props.spellcheck === "boolean" ? props.spellcheck : undefined}
       placeholder={props.placeholder ? String(props.placeholder) : undefined}
@@ -411,7 +414,10 @@ export const Textarea: Renderer = ({ node, props, emit }) => {
       onBlur={onBlur}
       // In the box the field takes the height there is, for a box that was
       // given more than the field asks for.
-      className={cn(props.autosize ? "field-sizing-content" : "resize-y", counted ? cn("grow", rest) : (props.cls as string))}
+      // A field that grows with its text opens as high as its `rows`, which
+      // a browser that sizes it by its content does not go by itself.
+      style={props.autosize ? ({ "--rows": rows } as React.CSSProperties) : undefined}
+      className={cn(props.autosize ? "field-sizing-content min-h-[min(60dvh,max(4rem,calc(var(--rows)*1lh+1rem+2px)))]" : "resize-y", counted ? cn("grow", rest) : (props.cls as string))}
       onChange={(e) => {
         const next = e.target.value;
         setDraft(next);

@@ -109,6 +109,33 @@ minor versions, and a release says so here when it did.
   that says so. It was "not a valid .docx".
 - A `ui.FileUpload` and the paperclip of a chat are one stop each for the
   keyboard. A hidden field in front of them was another, without a name.
+- A row of a `ui.Sortable`, of a `ui.Table` with `on_move` or of a custom
+  component with `useRowDrag` stays in the hand when someone else changes
+  the list it is dragged in. The drag ended without a word. It still ends
+  when the row itself is gone.
+- The keyboard no longer jumps to a row of a `ui.Sortable` long after a
+  handler turned its move down, when someone else moved it there. It is
+  also left alone when the person has gone on to another field before a
+  slow handler was done.
+- Quick presses of Alt with an arrow on a row of a `ui.Sortable` all count.
+  About half of them were lost. A handler can get several of them as one
+  move. A key that is held down moves the row on until it comes up.
+- With `handle=False` a row of a `ui.Sortable` that is pressed as a whole,
+  such as a `ui.Card` with `on_click`, can be dragged. A press that moves
+  carries it and opens nothing.
+- An option whose value is an empty text, as in `("", "Nobody")`, is shown
+  when it is the one chosen. The select of a form said "Choose", and so did
+  a `ui.Select` its `placeholder`. In a `ui.ToggleGroup` and in the
+  `toggle` widget of a form such an option could not be chosen at all.
+- `ui.Textarea(autosize=True)` opens as high as its `rows`, which are 3 when
+  nothing is said. It opened at two lines, whatever they were.
+- The links in a `ui.SidebarGroup(collapsible=False)` stay inside the
+  sidebar's margin. They were 12 pixels too wide.
+- A handler that returns what `app.spawn` gave it, as in
+  `lambda s, _: app.spawn(work())`, is done at once. It waited for the
+  work, and the session took no other press meanwhile. The same goes for
+  the connect and the close hook of a page and for a startup hook, where
+  work without an end kept the page or the app from opening.
 - `justify="around"` and `justify="evenly"` of a `ui.Row` and a `ui.Stack`
   are drawn, and so are `tone="accent"` of a `ui.Text` and `accent` and
   `muted` of a `ui.Stat`. They did nothing.
@@ -165,6 +192,9 @@ minor versions, and a release says so here when it did.
   `fields`, or a key in the first two that no field has, is a warning, with
   the name that was likely meant. It changed nothing on the page and said
   nothing.
+- A row of a `ui.Sortable` that is held at the side of a board wider than
+  the page scrolls it sideways, so a card gets to a column that is out of
+  sight.
 - Files can be dropped on a `ui.Chat` that takes attachments. They go where
   the paperclip puts them, by the same limits.
 - `mw.Reject` and `mw.Thread` can be imported from the package itself.
