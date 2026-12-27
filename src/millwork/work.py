@@ -63,6 +63,17 @@ async def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     return result
 
 
+async def _handle(s: Session[Any], fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+    """Call a handler or a hook of a page. What it returns is awaited, which
+    is how an ``async`` one runs, but for work it started with ``app.spawn``:
+    that is the app's and goes on by itself, also when
+    ``lambda s, _: app.spawn(work())`` returns it."""
+    s._code_runs()
+    result = fn(*args, **kwargs)
+    if inspect.isawaitable(result) and not s.app._spawned(result):
+        await result
+
+
 async def _run(s: Session[Any], fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Call code of the app for a session: a handler, a hook of a page, a
     chat's reply, the handler of a request. Each is counted as it begins."""
@@ -194,7 +205,7 @@ async def _run_connect(s: Session[Any]) -> None:
         return
     token = context.bind(s)
     try:
-        await _run(s, s.page.on_connect, s, **s.params)
+        await _handle(s, s.page.on_connect, s, **s.params)
     finally:
         context.unbind(token)
 
@@ -208,7 +219,7 @@ async def close_page(s: Session[Any]) -> None:
         return
     try:
         async with asyncio.timeout(CLOSE_LIMIT_SECONDS):
-            await _run(s, page.on_close, s)
+            await _handle(s, page.on_close, s)
     except TimeoutError:
         log.error(
             "close hook of %s took over %g s for session %s and was stopped",
@@ -318,7 +329,7 @@ async def turn(s: Session[Any], plan: Plan) -> None:
         _lent.set(0.0)
         started = time.monotonic()
         try:
-            await _run(s, plan.handler, *plan.args)
+            await _handle(s, plan.handler, *plan.args)
         finally:
             s._handler_held(plan, time.monotonic() - started - _lent.get())
         if plan.event is not None:

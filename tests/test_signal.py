@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 import millwork as mw
 from millwork import context, ui
+from millwork.protocol import Event
 from millwork.testing import TestApp
 
 
@@ -184,6 +185,56 @@ async def test_work_spawned_for_the_app_runs_until_the_app_stops() -> None:
     assert task is not None and not task.done()
     await t.shutdown()
     assert task.cancelled()
+
+
+async def test_a_handler_does_not_wait_for_the_work_it_leaves_to_the_app() -> None:
+    app = mw.App("later", public=None)
+    going, done = asyncio.Event(), asyncio.Event()
+    said: list[str] = []
+
+    async def work() -> None:
+        await going.wait()
+        said.append("worked")
+        done.set()
+
+    async def look_up() -> None:
+        said.append("looked up")
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            # What a lambda makes is also what it returns.
+            ui.Button("Spawn", key="spawn", on_click=lambda s, _: app.spawn(work())),
+            ui.Button("Wait", key="wait", on_click=lambda s, _: look_up()),
+            ui.Button("Other", key="other", on_click=lambda s, _: said.append("pressed")),
+        )
+
+    async with TestApp(app).open("/") as page:
+        for key in ("spawn", "wait", "other"):
+            page.session.event(Event(node=page.find(key).id, name="click"))
+        async with asyncio.timeout(5):
+            while "pressed" not in said:  # noqa: ASYNC110
+                await asyncio.sleep(0.005)
+        # A coroutine that it returns is the handler's own, and is waited for.
+        assert said == ["looked up", "pressed"]
+        going.set()
+        await asyncio.wait_for(done.wait(), 5)
+
+
+async def test_a_hook_does_not_wait_for_the_work_it_leaves_to_the_app() -> None:
+    app = mw.App("hooks", public=None)
+    app.on_startup(lambda: app.spawn(asyncio.Event().wait()))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("here"))
+
+    home.connect(lambda s: app.spawn(asyncio.Event().wait()))
+    # Served for real, where a hook that waits keeps the app from starting.
+    async with asyncio.timeout(5), app._lifespan(app.asgi):
+        assert app.ready
+    async with asyncio.timeout(5), TestApp(app).open("/") as page:
+        assert "here" in page.text()
 
 
 async def test_spawned_work_has_stopped_when_the_shutdown_hooks_run() -> None:
