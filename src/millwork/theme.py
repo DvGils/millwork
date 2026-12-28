@@ -139,6 +139,7 @@ STRINGS: dict[str, str] = {
     "type_message": "Type a message",
     "drop_file": "Drop a file or click to choose",
     "drop_files": "Drop files or click to choose",
+    "drop_attach": "Drop to attach",
     # Why an upload was refused. The tab puts the file's name and a colon in
     # front, so these start in lower case and end without a full stop.
     "file_too_large": "the file is larger than {mb} MB",
@@ -146,6 +147,9 @@ STRINGS: dict[str, str] = {
     "file_too_many_one": "no more than one file",
     "file_empty": "the file is empty",
     "file_not_valid": "the file is not a valid .{ext}",
+    "file_locked": "the file may be locked with a password",
+    "file_unreadable": "the file could not be read",
+    "file_folder": "a folder cannot be uploaded",
     "file_not_text": "the file is not text",
     "file_not_accepted": "this type of file is not accepted; expected {expected}",
     "file_failed": "the upload failed",

@@ -154,6 +154,9 @@ interface Held {
   scroller: Element;
   scroll0: number;
   frame: number;
+  // What was pressed, which has the pointer for as long as the row is held.
+  by: HTMLElement;
+  pointer: number;
 }
 
 // Rows of one parent, dragged by a grip into another order, or moved a
@@ -246,43 +249,76 @@ export function useRowDrag({ keys, onMove, disabled = false, inset, list: theirs
     stand(moved(from, at, to), onMove(key, to));
   };
 
-  // The rows changed under a row that is held, or the page put them back
-  // in the order they had: the row is let go where it was. What it was
-  // measured against is no longer what is drawn.
-  const drawnAs = mine ? order.join("\n") : given;
-  useEffect(() => () => end(false), [drawnAs]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const down = (key: string, e: PointerEvent<HTMLButtonElement>) => {
-    const parent = list.current;
-    if (disabled || e.button !== 0 || !parent || held.current) return;
-    const els = Array.from(parent.children).filter((el): el is HTMLElement => el instanceof HTMLElement && el.dataset.mwRow !== undefined);
+  // What a row is held against: the rows as they are drawn now, with the
+  // row still in its place. Null when it is not among them.
+  const measure = (key: string) => {
+    const all = Array.from(list.current?.children ?? []);
+    const els = all.filter((el): el is HTMLElement => el instanceof HTMLElement && el.dataset.mwRow !== undefined);
     const from = els.findIndex((el) => el.dataset.mwRow === key);
-    if (from < 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const scroller = scrollerOf(parent);
+    if (from < 0) return null;
     const spans = els.map((el) => {
       const r = el.getBoundingClientRect();
       return { top: r.top, height: r.height };
     });
+    const gap = spans.length > 1 ? Math.max(0, spans[1].top - (spans[0].top + spans[0].height)) : 0;
+    return { from, to: from, low: from, high: from, touched: new Set<HTMLElement>(), els, spans, gap, order };
+  };
+
+  // The rows changed under a row that is held, for what someone else did
+  // say. It stays in the hand, where the pointer has it, and is held
+  // against the rows as they are now. One that is gone is let go.
+  const drawnAs = mine ? order.join("\n") : given;
+  useLayoutEffect(() => {
+    const d = held.current;
+    if (!d) return;
+    const moved = [d.els[d.from], ...d.touched];
+    for (const el of moved) {
+      el.style.transition = "none";
+      el.style.transform = "";
+    }
+    const now = measure(d.key);
+    for (const el of moved) el.style.transition = "";
+    if (!now) {
+      end(false);
+      return;
+    }
+    const y0 = d.y0 + now.spans[now.from].top - d.spans[d.from].top;
+    Object.assign(d, now, { y0, scroll0: d.scroller.scrollTop });
+    // A row that the page put elsewhere was out of it for a moment, and lost
+    // the pointer by that.
+    if (!d.by.hasPointerCapture(d.pointer)) {
+      try {
+        d.by.setPointerCapture(d.pointer);
+      } catch {
+        // The button came up in that moment.
+        end(false);
+        return;
+      }
+    }
+    place();
+  }, [drawnAs]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => end(false), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const down = (key: string, e: PointerEvent<HTMLButtonElement>) => {
+    const parent = list.current;
+    if (disabled || e.button !== 0 || !parent || held.current) return;
+    const now = measure(key);
+    if (!now) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const scroller = scrollerOf(parent);
     held.current = {
       key,
-      from,
-      to: from,
-      low: from,
-      high: from,
-      touched: new Set(),
-      els,
-      spans,
-      gap: spans.length > 1 ? Math.max(0, spans[1].top - (spans[0].top + spans[0].height)) : 0,
-      order,
+      ...now,
       y0: e.clientY,
       y: e.clientY,
       scroller,
       scroll0: scroller.scrollTop,
       frame: requestAnimationFrame(scroll),
+      by: e.currentTarget,
+      pointer: e.pointerId,
     };
-    els[from].setAttribute("data-mw-dragged", "");
+    now.els[now.from].setAttribute("data-mw-dragged", "");
   };
 
   const keyed = (key: string, e: KeyboardEvent<HTMLButtonElement>) => {
@@ -328,7 +364,9 @@ export function useRowDrag({ keys, onMove, disabled = false, inset, list: theirs
           live.current.end(true);
         },
         onPointerCancel: () => live.current.end(false),
-        onLostPointerCapture: () => live.current.end(false),
+        onLostPointerCapture: (e) => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) live.current.end(false);
+        },
         onKeyDown: (e) => live.current.keyed(key, e),
       };
       grips.current.set(key, made);

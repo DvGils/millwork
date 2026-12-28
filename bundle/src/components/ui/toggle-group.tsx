@@ -18,6 +18,12 @@ const ToggleGroupContext = React.createContext<
   orientation: "horizontal",
 })
 
+// An item whose value is an empty text, as in ("", "All"), has no value to
+// the toggles, which make one up for it. So it goes by another name inside.
+const BLANK = "\u0000"
+const inside = (value: string) => (value === "" ? BLANK : value)
+const outside = (value: string) => (value === BLANK ? "" : value)
+
 function ToggleGroup({
   className,
   variant,
@@ -25,8 +31,10 @@ function ToggleGroup({
   spacing = 2,
   orientation = "horizontal",
   children,
+  value,
+  onValueChange,
   ...props
-}: ToggleGroupPrimitive.Props &
+}: Omit<ToggleGroupPrimitive.Props<string>, "defaultValue"> &
   VariantProps<typeof toggleVariants> & {
     spacing?: number
     orientation?: "horizontal" | "vertical"
@@ -43,6 +51,8 @@ function ToggleGroup({
         "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-[min(var(--radius-md),10px)] data-vertical:flex-col data-vertical:items-stretch",
         className
       )}
+      value={value?.map(inside)}
+      onValueChange={(next, details) => onValueChange?.(next.map(outside), details)}
       {...props}
     >
       <ToggleGroupContext.Provider
@@ -59,8 +69,9 @@ function ToggleGroupItem({
   children,
   variant = "default",
   size = "default",
+  value,
   ...props
-}: TogglePrimitive.Props & VariantProps<typeof toggleVariants>) {
+}: TogglePrimitive.Props<string> & VariantProps<typeof toggleVariants>) {
   const context = React.useContext(ToggleGroupContext)
 
   return (
@@ -77,6 +88,7 @@ function ToggleGroupItem({
         }),
         className
       )}
+      value={value === undefined ? undefined : inside(value)}
       {...props}
     >
       {children}

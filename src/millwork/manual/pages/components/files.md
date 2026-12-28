@@ -13,7 +13,13 @@ The bytes live for as long as the session does and travel to the browser
 over the session's own socket, so a file has no URL and needs no signing.
 A file that someone chose in a form or attached in a chat and never sent
 is the exception. It goes when its form or chat is no longer on the
-page.
+page, or when they go to another page. One in the header, a sidebar or an
+assistant stays, as those go with every page.
+
+`ref.name` is the name the file had, with a `_` for what a name cannot
+hold on some system, such as `/` and `:`. It is still a person's text, and
+can hold a quote, a `$` or a `;`, so an app passes it to a command or a
+statement as a value of its own. The file at `ref.path` goes by the id.
 
 ## FileUpload
 <!-- keywords: upload, dropzone, attach, drag and drop -->
@@ -31,6 +37,14 @@ zone without `multiple` takes the first of the files dropped on it in
 the same way. A file field of a form and the attachments of a chat
 message name the files past their own `max_files` as well.
 
+An upload belongs to the page it was chosen on. It stops when the person
+goes to another page before it is done, and nothing of it is kept. The
+same page with another query is no other page. A dialog that opens for one
+record after another is on one page all the while, so an upload in it takes
+the record in its key, as in `key=f"files-{order.id}"`. A file that is
+still on its way as the dialog goes on to the next record is then given to
+no handler, where it would have been put with that next record.
+
 A session holds 200 MB of files unless the app says otherwise, and a
 file may be 50 MB by default, so ten large files do not fit in one
 session.
@@ -39,7 +53,8 @@ room a session has. [App options](/running/app-options) shows it.
 
 A file has to start as what its extension says. A PDF, a picture or an
 Office file starts the way its format does, and a text file such as a
-`.csv` starts with text. Text is taken in any encoding, so the app
+`.csv` starts with text. An Office file with a password is refused, with a
+reason that says so. Text is taken in any encoding, so the app
 decodes `ref.path.read_bytes()` the way the file was saved. A
 spreadsheet's CSV export is often `cp1252`.
 

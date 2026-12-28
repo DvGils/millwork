@@ -133,6 +133,39 @@ describe("ws request layer", () => {
     expect(s.json().at(-1).msg.type).toBe("cancel");
   });
 
+  it("a file the browser cannot read is given up on, and the session is told", async () => {
+    const s = last();
+    // The first bytes come, and the rest cannot be read any more.
+    const whole = new Blob([new Uint8Array(256 * 1024 + 5)]);
+    const body = {
+      size: whole.size,
+      slice: (from: number, to: number) => (from === 0 ? whole.slice(from, to) : { arrayBuffer: () => Promise.reject(new Error("NotReadableError")) }),
+    } as unknown as Blob;
+    const p = ws.request("n", "upload", { name: "f" }, { body });
+    await expect(p).rejects.toThrow("file_unreadable");
+    const [asked, cancelled] = s.json().slice(-2).map((m) => m.msg);
+    expect(cancelled).toEqual({ type: "cancel", request: asked.request });
+  });
+
+  it("the page on the screen is the last one that was drawn", async () => {
+    const s = last();
+    s.text(20, { type: "command", name: "navigate", args: { path: "/orders/1?tab=2" } });
+    s.text(21, { type: "mount", root: "root", nodes: {}, title: null });
+    expect(ws.drawnPage()).toBe("/orders/1");
+    // The session is on the next one, and the tab has yet to draw it.
+    s.text(22, { type: "command", name: "navigate", args: { path: "/orders/2" } });
+    expect(ws.drawnPage()).toBe("/orders/1");
+    s.text(23, { type: "mount", root: "root", nodes: {}, title: null });
+    expect(ws.drawnPage()).toBe("/orders/2");
+    // A page that comes without the way to it says where it is.
+    s.text(24, { type: "mount", root: "root", nodes: {}, title: null, path: "/orders/3?tab=2" });
+    expect(ws.drawnPage()).toBe("/orders/3");
+    // A refusal carries its word for the tab.
+    const p = ws.request("n", "upload", { name: "f" });
+    s.text(0, { type: "reply", request: s.json().at(-1).msg.request, payload: "left", error: "interrupted" });
+    await expect(p).rejects.toMatchObject({ message: "interrupted", cause: "left" });
+  });
+
   it("emit before the session message is queued and flushed after it, not dropped", async () => {
     const s2 = await reconnect();
     ws.emit("n", "click", 1);

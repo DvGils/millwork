@@ -5,16 +5,21 @@ what is typed is seen here."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 import pytest
 from pydantic import BaseModel, Field
 
 import millwork as mw
 from millwork import ui
+from millwork.files import FileWriter
+from millwork.nodes import Tone
 from millwork.shot import _SETTLE, STILL, ShotError, _served, _Tab, find_browser, find_browsers
 from millwork.theme import Theme
 
@@ -208,6 +213,25 @@ class Page:
             clickCount=1,
         )
         await self.rest()
+
+    async def choose(self, nth: int, files: list[Path]) -> None:
+        """Choose files from the disk for the nth place that takes them, as
+        the dialog of the system does."""
+        page = await self.tab.call("DOM.getDocument")
+        found = await self.tab.call(
+            "DOM.querySelectorAll", nodeId=page["root"]["nodeId"], selector="input[type=file]"
+        )
+        await self.tab.call(
+            "DOM.setFileInputFiles", nodeId=found["nodeIds"][nth], files=[str(f) for f in files]
+        )
+
+    async def carry(self, selector: str, files: list[Path], *, let_go: bool = True) -> None:
+        """Carry files from the disk to the middle of what ``selector``
+        finds, and let go of them there."""
+        x, y = await self.middle(selector)
+        data = {"items": [], "files": [str(f) for f in files], "dragOperationsMask": 1}
+        for kind in ("dragEnter", "dragOver", "dragOver", *(["drop"] if let_go else [])):
+            await self.tab.call("Input.dispatchDragEvent", type=kind, x=x, y=y, data=data)
 
     async def key(self, name: str, code: int, *, alt: bool = False, shift: bool = False) -> None:
         """Press a key that types nothing, such as Escape, where the keyboard is."""
@@ -928,6 +952,15 @@ async def shows(page: Page, words: str, within: str = "body") -> bool:
     read = f"document.querySelector({json.dumps(within)})?.textContent ?? ''"
     for _ in range(100):
         if words in await page.read(read):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def turns(page: Page, script: str) -> bool:
+    """Whether what the script asks comes to be so, given a few seconds."""
+    for _ in range(100):
+        if await page.read(script):
             return True
         await asyncio.sleep(0.05)
     return False
@@ -2191,6 +2224,441 @@ async def test_a_list_that_keeps_its_order_or_takes_no_rows_and_a_finger_on_a_ro
         assert (await page.read(ROWS))["plain"] == ["p2", "p3", "p1"]
 
 
+class Board:
+    """Lists that everyone who has the page open shares, and a test that
+    changes them for someone else."""
+
+    def __init__(self, card: Callable[[str], ui.Component] | None = None, **lists: str) -> None:
+        self.lists = {name: list(keys) for name, keys in lists.items()}
+        self.changed = mw.Signal()
+        self.moves: list[ui.Move] = []
+        self.opened: list[str] = []
+        self.full: set[str] = set()
+        # Whether a handler may go on. One that may not is at work meanwhile.
+        self.go = asyncio.Event()
+        self.go.set()
+        self.card = card or (lambda key: ui.Card(ui.Text(key), key=key))
+
+    async def moved(self, s: mw.Session, move: ui.Move) -> None:
+        self.moves.append(move)
+        await self.go.wait()
+        if move.target in self.full and move.source != move.target:
+            return
+        self.lists[move.source].remove(move.key)
+        self.lists[move.target].insert(move.to, move.key)
+        self.changed.fire()
+
+    def rows(self, name: str, **how: Any) -> ui.Component:
+        cards = [self.card(key) for key in self.lists[name]]
+        return ui.Sortable(*cards, key=name, group="g", on_move=self.moved, **how)
+
+    def app(self, draw: Callable[[], ui.Component]) -> mw.App:
+        app = mw.App("board", public=None)
+
+        @app.page("/")
+        def home(s: mw.Session) -> ui.Component:
+            return draw()
+
+        @home.connect
+        def follow(s: mw.Session) -> None:
+            s.follow(self.changed)
+
+        return app
+
+    async def comes_to(self, page: Page, **lists: str) -> bool:
+        """Whether the page comes to show these rows in these lists."""
+        for _ in range(100):
+            now = await page.read(ROWS)
+            if all("".join(now[name]) == keys for name, keys in lists.items()):
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+
+async def test_the_keyboard_stays_where_the_person_put_it_after_a_move() -> None:
+    board = Board(todo="abc", done="xy")
+    board.full = {"done"}
+    app = board.app(
+        lambda: ui.Page(
+            ui.Input(placeholder="Type here"),
+            ui.Grid(board.rows("todo"), board.rows("done"), columns=2),
+        )
+    )
+    typing = "document.activeElement.placeholder ?? ''"
+    async with Page(app) as page:
+        await wide(page)
+        for by in ("drag", "keyboard"):
+            # The move is refused, and the person goes on to type. Then
+            # someone else puts the row where it was refused.
+            if by == "drag":
+                await page.drag(grip("c"), await page.middle('[data-sortable-row$="/x"]'))
+            else:
+                await page.read(f"document.querySelector({json.dumps(grip('c'))}).focus()")
+                await page.key("ArrowDown", 40, alt=True)
+            assert board.lists["done"] == ["x", "y"]
+            await page.click("input")
+            board.lists = {"todo": ["a", "b"], "done": ["c", "x", "y"]}
+            board.changed.fire()
+            assert await board.comes_to(page, todo="ab", done="cxy")
+            await page.rest()
+            assert await page.read(typing) == "Type here", by
+            board.lists = {"todo": ["a", "b", "c"], "done": ["x", "y"]}
+            board.changed.fire()
+            assert await board.comes_to(page, todo="abc", done="xy")
+        assert len(board.moves) == 2
+
+
+async def test_a_key_that_is_held_down_moves_a_row_as_far_as_it_was_pressed() -> None:
+    board = Board(todo="1234", doing="56", done="78")
+    app = board.app(lambda: ui.Page(ui.Grid(*[board.rows(n) for n in board.lists], columns=3)))
+    held = "document.activeElement.closest('[data-sortable-row]')?.dataset.sortableRow ?? ''"
+
+    async def press(
+        times: int, name: str = "ArrowDown", code: int = 40, *, held_down: bool = False
+    ) -> None:
+        # One after another as fast as they go, none of them waited for.
+        key = {"key": name, "code": name, "windowsVirtualKeyCode": code, "modifiers": ALT}
+        for n in range(times):
+            again = held_down and n > 0
+            await page.tab.call("Input.dispatchKeyEvent", type="keyDown", autoRepeat=again, **key)
+            if not held_down or n == times - 1:
+                await page.tab.call("Input.dispatchKeyEvent", type="keyUp", **key)
+
+    async with Page(app) as page:
+        await wide(page)
+        await page.read(f"document.querySelector({json.dumps(grip('1'))}).focus()")
+        await press(2)
+        assert await board.comes_to(page, todo="2314")
+        await page.rest()
+        assert (await page.read(held)).endswith("todo/1")
+        # On past the end of its list and through the next one.
+        await press(4)
+        assert await board.comes_to(page, todo="234", doing="561", done="78")
+        await page.rest()
+        assert (await page.read(held)).endswith("doing/1")
+        # Into the next list and two places back up, in one go.
+        await press(1)
+        await press(2, "ArrowUp", 38)
+        assert await board.comes_to(page, todo="234", doing="516", done="78")
+        await press(1)
+        assert await board.comes_to(page, doing="561")
+        await page.rest()
+        # A row that is refused goes no further, however far it was sent.
+        board.full = {"done"}
+        board.go.clear()
+        asked = len(board.moves)
+        await press(3)
+        board.go.set()
+        await asyncio.sleep(0.5)
+        assert board.lists["done"] == ["7", "8"] and board.lists["doing"][-1] == "1"
+        assert len(board.moves) == asked + 1
+        # A key that is held down is not saved up for a handler that takes
+        # its time: the row stops with the key.
+        await press(1, "ArrowUp", 38)
+        assert await board.comes_to(page, doing="516")
+        await page.rest()
+        board.go.clear()
+        await press(9, "ArrowUp", 38, held_down=True)
+        board.go.set()
+        assert await board.comes_to(page, doing="156")
+        await asyncio.sleep(0.5)
+        assert board.lists["doing"] == ["1", "5", "6"] and board.lists["todo"] == ["2", "3", "4"]
+
+
+async def test_a_held_row_stays_in_the_hand_when_someone_else_changes_its_list() -> None:
+    board = Board(todo="abc", done="xy")
+    table = [{"id": n, "name": f"row {n}"} for n in "pqrs"]
+
+    def reorder(s: mw.Session, move: ui.RowMove) -> None:
+        row = next(r for r in table if r["id"] == move.key)
+        table.remove(row)
+        table.insert(move.to, row)
+        board.changed.fire()
+
+    app = board.app(
+        lambda: ui.Page(
+            ui.Grid(board.rows("todo"), board.rows("done"), columns=2),
+            ui.Table(rows=list(table), key="table", on_move=reorder),
+        )
+    )
+    names = "[...document.querySelectorAll('tbody tr')].map((r) => r.textContent.trim().slice(-1))"
+    dragged = "document.querySelector('[data-mw-dragged]')"
+    async with Page(app) as page:
+        await wide(page)
+        x, y = await page.middle('[data-sortable-row$="/x"]')
+        await page.drag(grip("a"), (x, y), let_go=False)
+        # A row in front of it, one behind it, and another one is gone.
+        board.lists["todo"] = ["n", "a", "c", "m"]
+        board.changed.fire()
+        assert await board.comes_to(page, todo="ncm")
+        assert await page.read(COPIES) == 1
+        await page.let_go((x, y))
+        assert await board.comes_to(page, todo="ncm", done="axy")
+        # It goes back to the place it has by now when it is put back there.
+        x, y = await page.middle('[data-sortable-row$="/m"]')
+        await page.drag(grip("m"), (x, y + 8), let_go=False)
+        board.lists["todo"].insert(0, "o")
+        board.changed.fire()
+        assert await board.comes_to(page, todo="onc")
+        x, y = await page.middle('[data-sortable-row$="/c"]')
+        await page.tab.call(
+            "Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y + 60, button="left", buttons=1
+        )
+        await page.let_go((x, y + 60))
+        assert await board.comes_to(page, todo="oncm") and len(board.moves) == 1
+        # One that someone else took is let go.
+        await page.drag(grip("c"), (x, y), let_go=False)
+        board.lists["todo"].remove("c")
+        board.changed.fire()
+        assert await turns(page, f"{COPIES} === 0") and await board.comes_to(page, todo="onm")
+        await page.let_go((x, y))
+
+        # The rows of a table, which make room for the one that is held.
+        def table_grip(n: int) -> str:
+            return f"tbody tr:nth-child({n}) .mw-row-grip"
+
+        high = await page.read("document.querySelector('tbody tr').getBoundingClientRect().height")
+        x, y = await page.middle(table_grip(2))
+        await page.drag(table_grip(2), (x, y + high + 4), let_go=False)
+        top = await page.read(f"{dragged}.getBoundingClientRect().top")
+        table.insert(0, {"id": "o", "name": "row o"})
+        board.changed.fire()
+        assert await turns(page, f"{names}.length === 5")
+        assert await page.read(f"{dragged}.textContent.trim().slice(-1)") == "q"
+        assert abs(await page.read(f"{dragged}.getBoundingClientRect().top") - top) < 2
+        await page.let_go((x, y + high + 4))
+        assert await turns(page, f"{names}.join('') === 'opqrs'")
+        assert await page.read(f"{dragged} === null")
+        # Someone else moves a row past the one that is held.
+        x, y = await page.middle(table_grip(3))
+        await page.drag(table_grip(3), (x, y + 4), let_go=False)
+        table.insert(0, table.pop())
+        board.changed.fire()
+        assert await turns(page, f"{names}.join('') === 'sopqr'")
+        await page.tab.call(
+            "Input.dispatchMouseEvent",
+            type="mouseMoved",
+            x=x,
+            y=y + 2 * high + 4,
+            button="left",
+            buttons=1,
+        )
+        assert await page.read(f"{dragged}.textContent.trim().slice(-1)") == "q"
+        await page.let_go((x, y + 2 * high + 4))
+        assert await turns(page, f"{names}.join('') === 'soprq'")
+        x, y = await page.middle(table_grip(3))
+        await page.drag(table_grip(3), (x, y + high + 4), let_go=False)
+        table[:] = [r for r in table if r["id"] != "p"]
+        board.changed.fire()
+        assert await turns(page, f"{names}.join('') === 'sorq'")
+        assert await page.read(f"{dragged} === null")
+        await page.let_go((x, y + high + 4))
+        assert [r["id"] for r in table] == list("sorq")
+
+
+async def test_a_card_that_opens_is_dragged_by_all_of_it() -> None:
+    opened: list[str] = []
+
+    def card(key: str) -> ui.Component:
+        def opens(s: mw.Session, _: object) -> None:
+            opened.append(key)
+
+        return ui.Card(ui.Text(key), ui.Button(f"Star {key}"), key=key, on_click=opens)
+
+    board = Board(card, todo="abc")
+    app = board.app(lambda: ui.Page(board.rows("todo", handle=False)))
+    row = '[data-sortable-row$="/{}"] p'
+    async with Page(app) as page:
+        await wide(page)
+        # A press that moves carries the card, and opens nothing, also when
+        # the card is put back where it was.
+        x, y = await page.middle('[data-sortable-row$="/c"]')
+        await page.drag(row.format("a"), (x, y + 20))
+        assert await board.comes_to(page, todo="bca")
+        x, y = await page.middle(row.format("b"))
+        await page.drag(row.format("b"), (x + 30, y + 4))
+        assert board.lists["todo"] == ["b", "c", "a"] and opened == []
+        # Nor when Escape has put it back before the button comes up.
+        await page.drag(row.format("b"), (x + 30, y), let_go=False)
+        await page.key("Escape", 27)
+        await page.let_go((x + 30, y))
+        assert opened == []
+        # One that does not is the card's, and one on its button the button's.
+        await page.click(row.format("c"))
+        assert opened == ["c"]
+        x, y = await page.middle('[data-sortable-row$="/a"]')
+        await page.drag('[data-sortable-row$="/b"] button', (x, y))
+        assert board.lists["todo"] == ["b", "c", "a"] and opened == ["c"]
+
+
+async def test_a_board_wider_than_the_page_scrolls_under_a_held_row() -> None:
+    board = Board(**{f"l{n}": f"{n}" for n in range(6)})
+    app = board.app(
+        lambda: ui.Page(
+            ui.Row(
+                *(
+                    ui.Stack(
+                        board.rows(name, empty="None"), cls="w-72 shrink-0 snap-start", key=name
+                    )
+                    for name in board.lists
+                ),
+                wrap=False,
+                gap=3,
+                # It comes to rest at a column, as a board on a phone does.
+                cls="strip h-64 overflow-x-auto snap-x snap-mandatory",
+            )
+        )
+    )
+    at = "document.querySelector('.strip').scrollLeft"
+    async with Page(app) as page:
+        size = {"width": 390, "height": 700, "deviceScaleFactor": 1, "mobile": False}
+        await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
+        await page.rest()
+        # Held at the right, the columns come by, and the row goes into one.
+        _, y = await page.middle('[data-sortable$="/l0"]')
+        await page.drag(grip("0"), (375, y), let_go=False)
+        assert await turns(page, f"{at} > 900")
+        await page.tab.call(
+            "Input.dispatchMouseEvent", type="mouseMoved", x=200, y=y, button="left", buttons=1
+        )
+        await page.rest()
+        still = await page.read(at)
+        assert await page.read(COPIES) == 1
+        await page.let_go((200, y))
+        assert board.moves[-1].key == "0" and board.moves[-1].target in ("l3", "l4", "l5")
+        assert await page.read(at) > 600 and still > 900
+        assert await page.read("document.querySelector('.strip').style.scrollSnapType") == ""
+        # A grip lies at the edge of what scrolls. Carried down along that
+        # edge, as a hand does that drifts a little, the row stays in its
+        # column, and carried on to the side it does not.
+        await page.read("document.querySelector('.strip').scrollTo({ left: 1200 })")
+        await page.rest()
+        before = await page.read(at)
+        key = board.lists["l4"][-1]
+        x, y = await page.middle(grip(key))
+        assert x < 24 + 48
+        await page.drag(grip(key), (x - 14, y + 90), let_go=False)
+        await asyncio.sleep(0.4)
+        assert await page.read(at) == before
+        for to in (x - 14, 16, 6):
+            await page.tab.call(
+                "Input.dispatchMouseEvent", type="mouseMoved", x=to, y=y, button="left", buttons=1
+            )
+        assert await turns(page, f"{at} < {before - 200}")
+        await page.key("Escape", 27)
+        await page.let_go((8, y))
+
+
+async def test_a_board_scrolls_above_a_list_and_a_late_refusal_is_the_end_of_a_move() -> None:
+    # The first column is long and the others are short, so what the row is
+    # nearest to in them is the list under the board.
+    board = Board(l0="abcde", l1="f", l2="g", l3="h", under="xy")
+    app = board.app(
+        lambda: ui.Page(
+            ui.Row(
+                *(
+                    ui.Stack(board.rows(name), cls="w-72 shrink-0", key=name)
+                    for name in board.lists
+                    if name != "under"
+                ),
+                wrap=False,
+                align="start",
+                cls="strip overflow-x-auto",
+            ),
+            ui.Input(placeholder="Type here"),
+            board.rows("under"),
+        )
+    )
+    async with Page(app) as page:
+        size = {"width": 390, "height": 700, "deviceScaleFactor": 1, "mobile": False}
+        await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
+        await page.rest()
+        _, y = await page.middle(grip("d"))
+        await page.drag(grip("d"), (350, y), let_go=False)
+        assert await turns(page, "document.querySelector('.strip').scrollLeft > 200")
+        await page.key("Escape", 27)
+        await page.let_go((350, y))
+        await page.read("document.querySelector('.strip').scrollTo({ left: 0 })")
+        # A move that is refused after longer than the row is waited for: the
+        # row is back by then, and the move is over once the refusal is there.
+        await page.read(
+            "(() => { const real = window.setTimeout; window.setTimeout ="
+            " (f, ms, ...more) => real(f, ms === 8000 ? 200 : ms, ...more); })()"
+        )
+        board.full = {"under"}
+        board.go.clear()
+        await page.drag(grip("a"), await page.middle('[data-sortable-row$="/y"]'))
+        assert await turns(page, f"{COPIES} === 0")
+        board.go.set()
+        await asyncio.sleep(0.3)
+        await page.read("document.activeElement.blur()")
+        board.lists["l0"].remove("a")
+        board.lists["under"].append("a")
+        board.changed.fire()
+        assert await board.comes_to(page, under="xya")
+        await page.rest()
+        assert await page.read("document.activeElement === document.body")
+
+
+async def test_a_list_beside_a_board_leaves_the_board_where_it_is() -> None:
+    board = Board(backlog="ab", **{f"l{n}": f"{n}" for n in range(5)}, done="z")
+    side = "w-40 shrink-0"
+
+    def column(name: str) -> ui.Component:
+        return ui.Stack(board.rows(name, empty="None"), cls=f"{side} pt-2", key=name)
+
+    app = board.app(
+        lambda: ui.Page(
+            ui.Row(
+                column("backlog"),
+                ui.Row(
+                    *(column(name) for name in board.lists if name.startswith("l")),
+                    wrap=False,
+                    cls="strip min-w-0 grow h-64 overflow-x-auto",
+                    key="strip",
+                ),
+                column("done"),
+                wrap=False,
+                align="start",
+            )
+        )
+    )
+    at = "document.querySelector('.strip').scrollLeft"
+
+    async def carry(x: float, y: float) -> None:
+        await page.tab.call(
+            "Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y, button="left", buttons=1
+        )
+
+    async with Page(app) as page:
+        size = {"width": 800, "height": 500, "deviceScaleFactor": 1, "mobile": False}
+        await page.tab.call("Emulation.setDeviceMetricsOverride", **size)
+        await page.rest()
+        await page.read("document.querySelector('.strip').scrollTo({ left: 200 })")
+        await page.rest()
+        # Picked up in the list beside it, and carried over its near side.
+        x, y = await page.middle(grip("a"))
+        await page.drag(grip("a"), (x, y + 12), let_go=False)
+        await asyncio.sleep(0.4)
+        assert await page.read(at) == 200
+        left, right = await page.read(
+            "(() => { const r = document.querySelector('.strip').getBoundingClientRect();"
+            " return [r.left, r.right]; })()"
+        )
+        await carry(left + 20, y)
+        await asyncio.sleep(0.3)
+        assert await page.read(at) == 200
+        # On over the board and into the list on its other side, which is
+        # where it is let go and not in a column that lies hidden there.
+        await carry((left + right) / 2, y)
+        x, y = await page.middle('[data-sortable$="/done"]')
+        await carry(x, y)
+        await asyncio.sleep(0.3)
+        assert await page.read(at) < 260
+        await page.let_go((x, y))
+        assert await board.comes_to(page, backlog="b") and "a" in board.lists["done"]
+
+
 async def test_no_page_of_the_manual_makes_the_window_scroll() -> None:
     """A page scrolls in its own body, under the header. Something on it
     that is placed from outside that body, an element hidden for a screen
@@ -2596,6 +3064,158 @@ async def test_a_table_that_fills_scrolls_in_the_room_left_and_cuts_a_long_colum
         await page.rest()
         summary = "document.querySelector(\"[data-node$='/t']\").lastElementChild.textContent"
         assert f"{count // 2} of {count} rows" in await page.read(summary)
+
+
+async def test_a_form_that_was_not_heard_can_be_sent_again() -> None:
+    class Desk(BaseModel):
+        closed: bool = False
+        saved: int = 0
+
+    class Name(BaseModel):
+        name: str = "Ada"
+
+    app = mw.App("late", state=Desk, public=None)
+
+    async def close(s: mw.Session[Desk], _: Any) -> None:
+        await asyncio.sleep(0.3)
+        s.state.closed = True
+
+    def reopen(s: mw.Session[Desk], _: Any) -> None:
+        s.state.closed = False
+
+    def save(s: mw.Session[Desk], doc: Name) -> None:
+        s.state.saved += 1
+
+    @app.page("/")
+    def home(s: mw.Session[Desk]) -> ui.Component:
+        return ui.Page(
+            ui.Button("Close", on_click=close),
+            ui.Button("Reopen", on_click=reopen),
+            ui.Form(Name, on_submit=save, disabled=s.state.closed, submit="Save", key="form"),
+            ui.Text(f"saved {s.state.saved}"),
+        )
+
+    async with Page(app) as page:
+        # The form is sent while the handler that closes it is at work.
+        await page.read(
+            "[...document.querySelectorAll('button')]"
+            ".filter((b) => ['Close', 'Save'].includes(b.textContent)).forEach((b) => b.click())"
+        )
+        await asyncio.sleep(0.5)
+        await page.rest()
+        assert await shows(page, "saved 0")
+        await page.press("Reopen")
+        await page.press("Save")
+        assert await shows(page, "saved 1")
+
+
+async def test_the_keyboard_waits_for_a_component_that_is_on_its_way(tmp_path: Any) -> None:
+    folder = tmp_path / "components"
+    folder.mkdir()
+    for name in ("Box", "Crate"):
+        (folder / f"{name}.jsx").write_text(
+            "export default ({ props, children }) =>"
+            " <div><button>{props.says}</button>{children}</div>;",
+            encoding="utf-8",
+        )
+
+    class Shown(BaseModel):
+        box: bool = False
+        crate: bool = False
+
+    app = mw.App("late", state=Shown, public=None, components=folder)
+
+    def show(what: str, name: str) -> Any:
+        def shown(s: mw.Session[Shown], _: Any) -> None:
+            setattr(s.state, what, True)
+            s.focus(name)
+
+        return shown
+
+    @app.page("/")
+    def home(s: mw.Session[Shown]) -> ui.Component:
+        return ui.Page(
+            ui.Button("Show the box", on_click=show("box", "box")),
+            ui.Button("Show the crate", on_click=show("crate", "inside")),
+            ui.Custom("Box", props={"says": "In the box"}, key="box") if s.state.box else None,
+            ui.Custom("Crate", ui.Input(key="inside"), props={"says": "In the crate"}, key="crate")
+            if s.state.crate
+            else None,
+        )
+
+    # What the page fetches for a component is held until it is let through.
+    hold = """(() => { const fetched = window.fetch; let let_go;
+      const held = new Promise((go) => (let_go = go)); window.letThrough = let_go;
+      window.fetch = (...asked) => String(asked[0]).includes("/components/")
+        ? held.then(() => fetched(...asked)) : fetched(...asked); })()"""
+    active = (
+        "(() => { const e = document.activeElement;"
+        " return (e.tagName === 'BUTTON' && e.textContent) || e.tagName; })()"
+    )
+
+    async def there(page: Page, says: str) -> None:
+        await page.read("letThrough()")
+        assert await shows(page, says)
+        await page.rest()
+
+    async with Page(app) as page:
+        await page.read(hold)
+        await page.press("Show the box")
+        assert await page.read(active) == "BODY"
+        await there(page, "In the box")
+        assert await page.read(active) == "In the box"
+
+    # A field that is held by such a component waits with it.
+    async with Page(app) as page:
+        await page.read(hold)
+        await page.press("Show the crate")
+        await there(page, "In the crate")
+        assert await page.read(active) == "INPUT"
+
+    # Someone who went on meanwhile keeps the keyboard where it is.
+    async with Page(app) as page:
+        await page.read(hold)
+        await page.press("Show the box")
+        await page.key("Tab", 9)
+        assert await page.read(active) == "Show the box"
+        await there(page, "In the box")
+        assert await page.read(active) == "Show the box"
+
+
+async def test_every_tone_and_every_way_to_set_out_children_is_drawn() -> None:
+    app = mw.App("looks", public=None)
+    tones = get_args(Tone)
+    made: dict[str, dict[str, ui.Component]] = {
+        "Text tone": {t: ui.Text("x", tone=t) for t in tones},
+        "Stat tone": {t: ui.Stat(label="x", value="1", tone=t) for t in tones},
+        "Icon tone": {t: ui.Icon("star", tone=t) for t in tones},
+        "Card tone": {t: ui.Card(ui.Text("x"), tone=t) for t in tones},
+        "Row justify": {j: ui.Row(ui.Text("x"), justify=j) for j in get_args(ui.Justify)},
+        "Stack justify": {j: ui.Stack(ui.Text("x"), justify=j) for j in get_args(ui.Justify)},
+        "Row align": {a: ui.Row(ui.Text("x"), align=a) for a in get_args(ui.Align)},
+        "Stack align": {a: ui.Stack(ui.Text("x"), align=a) for a in get_args(ui.Align)},
+    }
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            *(
+                ui.Stack(c, cls=f"look-{n}-{m}")
+                for n, looks in enumerate(made.values())
+                for m, c in enumerate(looks.values())
+            )
+        )
+
+    async with Page(app) as page:
+        for n, (what, looks) in enumerate(made.items()):
+            drawn = await page.read(
+                f"[...document.querySelectorAll('[class*=look-{n}-]')]"
+                '.map((e) => e.innerHTML.replace(/data-node="[^"]*"/g, \'\'))'
+            )
+            same: dict[str, list[str]] = {}
+            for value, html in zip(looks, drawn, strict=True):
+                same.setdefault(html, []).append(value)
+            assert [v for v in same.values() if len(v) > 1] == [], what
 
 
 async def test_a_forms_button_turns_when_its_submit_takes_a_moment() -> None:
@@ -3615,6 +4235,11 @@ class Papers(BaseModel):
     scans: list[mw.FileRef] = Field(default_factory=list, json_schema_extra={"max_files": 2})
 
 
+# A picture of one pixel.
+PIXEL = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
 # Files given to the nth place of the page that takes files: dropped on its
 # zone, or chosen in the dialog its button opens.
 GIVE = """((nth, names, dropped) => {
@@ -3712,6 +4337,341 @@ async def test_files_past_the_most_a_place_takes_are_named() -> None:
             "m.txt",
             "n.txt",
         ]
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """The bytes of an upload are not written until this is set."""
+    go = threading.Event()
+    write = FileWriter.write
+
+    def wait_and_write(self: FileWriter, chunk: bytes) -> None:
+        go.wait(20)
+        write(self, chunk)
+
+    monkeypatch.setattr(FileWriter, "write", wait_and_write)
+    yield go
+    go.set()
+
+
+async def test_a_file_that_cannot_be_read_is_named_and_the_next_goes_on(
+    tmp_path: Path, held: threading.Event
+) -> None:
+    app = mw.App("unreadable", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+
+    def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [r.name for r in refs]
+
+    def refused(s: mw.Session[Taken], said: ui.RejectedFile) -> None:
+        s.state.refused.append(f"{said.name}: {said.reason}")
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.FileUpload(multiple=True, on_upload=took, on_reject=refused, key="up"),
+            ui.Form(Papers, on_submit=lambda s, papers: None, key="papers"),
+            ui.Chat(
+                key="c",
+                on_message=lambda s, turn: None,
+                attachments=ui.Accept(),
+                cls="h-[16rem]",
+            ),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+            ui.Text(" | ".join(s.state.refused), cls="refused"),
+        )
+
+    folder = tmp_path / "Photos"
+    folder.mkdir()
+    async with Page(app) as page:
+        # The first of three is on its way while the second is deleted.
+        for nth, where in enumerate(("up", "papers", "c")):
+            files = [tmp_path / f"{where}-{n}.txt" for n in ("one", "gone", "two")]
+            for file in files:
+                file.write_text("words")
+            await page.choose(nth, files[: 2 if where == "papers" else 3])
+            busy = f"document.querySelectorAll('input[type=file]')[{nth}].disabled"
+            if where == "papers":
+                assert await shows(page, "papers-one.txt", "[data-node='root/papers']")
+            else:
+                assert await turns(page, busy)
+            files[1].unlink()
+        held.set()
+        assert await shows(page, "up-one.txt, up-two.txt", ".uploaded")
+        assert await shows(page, "up-gone.txt: the file could not be read", ".refused")
+        for where in ("up", "papers", "c"):
+            said = f"{where}-gone.txt: the file could not be read"
+            assert await shows(page, said, f"[data-node='root/{where}']")
+        assert await shows(page, "papers-one.txt5 B", "[data-node='root/papers']")
+        assert await shows(page, "c-two.txt", "[data-node='root/c']")
+        # A folder says what it is, and the zone takes the next file.
+        await page.carry("[data-node='root/up'] button", [folder])
+        assert await shows(page, "Photos: a folder cannot be uploaded", ".refused")
+        after = tmp_path / "after.txt"
+        after.write_text("words")
+        await page.carry("[data-node='root/up'] button", [after])
+        assert await shows(page, "up-two.txt, after.txt", ".uploaded")
+
+
+async def test_an_upload_does_not_follow_to_another_page(
+    tmp_path: Path, held: threading.Event
+) -> None:
+    app = mw.App("orders", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+    sessions: list[mw.Session[Taken]] = []
+
+    def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [f"{r.name} on {s.path}" for r in refs]
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        sessions.append(s)
+        return ui.Page(ui.Link(label="First", href="/orders/1"))
+
+    @app.page("/orders/{n:int}")
+    def order(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.Text(f"Order {s.params['n']} {s.query.get('tab', '')}", cls="order"),
+            # In a card, which is the part that is drawn anew on another page.
+            ui.Card(ui.FileUpload(multiple=True, on_upload=took, key="up"), key="card"),
+            ui.Link(label="Second", href="/orders/2"),
+            ui.Link(label="Tab", href=f"/orders/{s.params['n']}?tab=log"),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+        )
+
+    files = [tmp_path / "a.txt", tmp_path / "b.txt"]
+    for file in files:
+        file.write_text("words")
+    zone = "[data-node='root/card/up']"
+    async with Page(app) as page:
+        await page.click("a", "First")
+        await page.choose(0, files)
+        assert await shows(page, "a.txt", zone)
+        await page.click("a", "Second")
+        assert await shows(page, "Order 2", ".order")
+        held.set()
+        # Neither the one that was on its way nor the one behind it is for
+        # the second order, whose own upload is taken.
+        await page.choose(0, files[1:])
+        assert await shows(page, "b.txt on /orders/2", ".uploaded")
+        assert await page.read("document.querySelector('.uploaded').textContent") == (
+            "b.txt on /orders/2"
+        )
+        assert [f.name for f in sessions[-1].files.all()] == ["b.txt"]
+        # On the same page with another query it goes on.
+        held.clear()
+        await page.choose(0, files)
+        assert await shows(page, "a.txt", zone)
+        await page.click("a", "Tab")
+        assert await shows(page, "Order 2 log", ".order")
+        held.set()
+        assert await shows(page, "a.txt on /orders/2?tab=log, b.txt on", ".uploaded")
+
+
+async def test_a_tab_loaded_again_on_the_way_to_a_page_knows_where_it_is(tmp_path: Path) -> None:
+    app = mw.App("slow", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+    asked, ready = threading.Event(), threading.Event()
+    sessions: list[mw.Session[Taken]] = []
+
+    def took(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [f"{r.name} on {s.path}" for r in refs]
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        sessions.append(s)
+        return ui.Page(ui.Link(label="Orders", href="/orders"), ui.Text("Home", cls="name"))
+
+    @app.page("/orders")
+    def orders(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.Text("Orders", cls="name"),
+            ui.FileUpload(on_upload=took, key="up"),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+        )
+
+    @orders.connect
+    async def opened(s: mw.Session[Taken]) -> None:
+        asked.set()
+        await asyncio.to_thread(ready.wait, 20)
+
+    file = tmp_path / "a.txt"
+    file.write_text("words")
+    async with Page(app) as page:
+        await page.read("document.querySelector('a').click()")
+        assert await asyncio.to_thread(asked.wait, 10)
+        before = sessions[-1].conn
+        await page.tab.call("Page.reload")
+        async with asyncio.timeout(10):
+            while sessions[-1].conn in (None, before):  # noqa: ASYNC110
+                await asyncio.sleep(0.02)
+        ready.set()
+        assert await shows(page, "Orders", ".name")
+        assert await page.read("location.pathname") == "/orders"
+        await page.choose(0, [file])
+        assert await shows(page, "a.txt on /orders", ".uploaded")
+        # The page before it is the one Back goes to.
+        await page.read("history.back()")
+        assert await shows(page, "Home", ".name")
+
+
+async def test_a_place_that_takes_files_is_one_stop_for_the_keyboard() -> None:
+    app = mw.App("stops", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.FileUpload(on_upload=lambda s, refs: None, key="up"),
+            ui.Chat(
+                key="c",
+                on_message=lambda s, turn: None,
+                attachments=ui.Accept(),
+                cls="h-[16rem]",
+            ),
+            ui.Link(label="Last", href="/"),
+        )
+
+    async with Page(app) as page:
+        stops: list[str] = []
+        while "Last" not in stops and len(stops) < 10:
+            await page.key("Tab", 9)
+            stops.append(
+                await page.read(
+                    "(document.activeElement.ariaLabel || document.activeElement.placeholder"
+                    " || document.activeElement.textContent).trim()"
+                )
+            )
+        assert stops == [
+            "Drop a file or click to choose",
+            "Messages",
+            "Type a message",
+            "Attach",
+            "Last",
+        ]
+
+
+async def test_files_dropped_on_a_chat_are_attached(tmp_path: Path, held: threading.Event) -> None:
+    app = mw.App("dropped", state=Taken, public=None, files=mw.Files(tmp_path / "files"))
+
+    async def answer(s: mw.Session[Taken], turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            s.state.uploaded += [f.name for f in turn.files]
+            await reply.text("Here is the plan.")
+            await reply.image(s.files.add(PIXEL, name="plan.png"))
+            await reply.component(ui.FileUpload(key="more", label="One more", on_upload=more))
+
+    def more(s: mw.Session[Taken], refs: list[mw.FileRef]) -> None:
+        s.state.uploaded += [f"{r.name} for more" for r in refs]
+
+    @app.page("/")
+    def home(s: mw.Session[Taken]) -> ui.Component:
+        return ui.Page(
+            ui.Chat(
+                key="c", on_message=answer, attachments=ui.Accept(max_files=2), cls="h-[30rem]"
+            ),
+            ui.Chat(
+                key="own",
+                on_message=answer,
+                attachments=ui.Accept(paperclip=False),
+                cls="h-[10rem]",
+            ),
+            ui.Text(", ".join(s.state.uploaded), cls="uploaded"),
+            max_width="60rem",
+        )
+
+    a, b, c = (tmp_path / f"{n}.txt" for n in "abc")
+    for file in (a, b, c):
+        file.write_text("words")
+    chat = "[data-node='root/c'] > div"
+    offers = "document.querySelectorAll('[data-drop]').length"
+    attached = (
+        "[...document.querySelectorAll(\"[data-node='root/c'] [data-slot=badge]\")]"
+        ".map((b) => b.textContent.trim())"
+    )
+    async with Page(app) as page:
+        # Carried over the chat, the chat offers to take it, and not once it
+        # is carried on.
+        await page.carry(chat, [a], let_go=False)
+        assert await shows(page, "Drop to attach", chat)
+        await page.carry(".uploaded", [a], let_go=False)
+        await page.rest()
+        assert await page.read(offers) == 0
+        # Let go, it goes where the paperclip puts it. While it is on its
+        # way another is not taken, and the browser does not open it either.
+        await page.carry(chat, [a])
+        assert await page.read(offers) == 0
+        await page.carry(chat, [c], let_go=False)
+        assert await page.read(offers) == 0
+        await page.tab.call(
+            "Input.dispatchDragEvent",
+            type="drop",
+            x=(await page.middle(chat))[0],
+            y=(await page.middle(chat))[1],
+            data={"items": [], "files": [str(c)], "dragOperationsMask": 1},
+        )
+        held.set()
+        assert await shows(page, "a.txt", "[data-node='root/c'] [data-slot=badge]")
+        assert await page.read(attached) == ["a.txt"]
+        # The limits are those of the paperclip.
+        await page.carry(chat, [b, c])
+        assert await shows(page, "c.txt: no more than 2 files", chat)
+        assert await turns(page, f"{attached}.join() === 'a.txt,b.txt'")
+        await page.press("Send")
+        assert await shows(page, "a.txt, b.txt", ".uploaded")
+        # An upload inside a message has what is dropped on it for itself.
+        assert await shows(page, "One more", chat)
+        await page.rest()
+        zone = f"{chat} button.border-dashed"
+        await page.read(f"document.querySelector({json.dumps(zone)}).scrollIntoView()")
+        await page.carry(zone, [c], let_go=False)
+        assert await page.read(offers) == 0
+        await page.carry(zone, [c])
+        assert await shows(page, "c.txt for more", ".uploaded")
+        await page.rest()
+        assert await page.read(attached) == []
+        # Nor is a picture of the chat's own one to attach.
+        picture = f"{chat} img"
+        await page.read(f"document.querySelector({json.dumps(picture)}).scrollIntoView()")
+        await page.read(
+            "window.offered = 0; new MutationObserver(() => { offered += "
+            + offers
+            + "; }).observe(document.body, { childList: true, subtree: true })"
+        )
+        await page.drag(picture, await page.middle(f"{chat} textarea"))
+        assert await page.read("window.offered") == 0 and await page.read(attached) == []
+        # Without a paperclip the composer takes no files of its own.
+        await page.carry("[data-node='root/own'] > div", [a], let_go=False)
+        assert await page.read(offers) == 0
+
+
+async def test_a_file_dropped_on_a_dialog_of_a_message_is_not_attached(tmp_path: Path) -> None:
+    app = mw.App("dialog", public=None, files=mw.Files(tmp_path / "files"))
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            await reply.component(ui.Dialog("Sign here.", key="d", open=True, title="Contract"))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Chat(
+                key="c",
+                on_message=answer,
+                suggestions=["Go on"],
+                attachments=ui.Accept(),
+                cls="h-[30rem]",
+            )
+        )
+
+    file = tmp_path / "a.txt"
+    file.write_text("words")
+    chat = "[data-node='root/c'] > div"
+    async with Page(app) as page:
+        # Before the dialog is there, the chat offers to take it.
+        await page.carry(chat, [file], let_go=False)
+        assert await shows(page, "Drop to attach", chat)
+        await page.press("Go on")
+        assert await shows(page, "Contract", "[role=dialog]")
+        await page.rest()
+        await page.carry("[role=dialog]", [file], let_go=False)
+        assert await page.read("document.querySelectorAll('[data-drop]').length") == 0
 
 
 async def test_a_reply_draws_the_apps_own_pictures_and_links_to_any_other() -> None:
@@ -4560,6 +5520,7 @@ async def test_a_row_on_a_phone_wraps_when_it_is_full_and_only_then() -> None:
             return ui.Row(ui.Button("Approve all"), ui.Button("Request changes"), key=key, **more)
 
         narrow = "w-72"
+        few = (ui.Button("A"), ui.Button("B"))
         return ui.Page(
             # A field gives way before the row wraps, wherever it stands.
             ui.Stack(
@@ -4583,6 +5544,19 @@ async def test_a_row_on_a_phone_wraps_when_it_is_full_and_only_then() -> None:
                 pair("column", cls="flex-col"),
                 ui.Row(ui.Input(), ui.Input(), wrap=True, key="on"),
                 cls="w-56",
+            ),
+            # What a row in it needs counts as well when that row stays on one
+            # line, by itself and in a stack, and not when it clips.
+            ui.Stack(
+                ui.Row(ui.Text("One"), ui.Row(*few, wrap=False), key="fits"),
+                ui.Row(ui.Text("One"), pair("kept", wrap=False), key="around"),
+                ui.Row(ui.Text("One"), ui.Stack(pair("deep", wrap=False)), key="deeper"),
+                ui.Row(
+                    ui.Text("One"),
+                    pair("cut", wrap=False, cls="min-w-0 overflow-hidden"),
+                    key="clips",
+                ),
+                cls="w-72",
             ),
             ui.Tabs(
                 ui.Tab(ui.Text("One"), id="a", label="First"),
@@ -4624,9 +5598,10 @@ async def test_a_row_on_a_phone_wraps_when_it_is_full_and_only_then() -> None:
         full = "document.querySelectorAll('[data-full]').length"
         assert await page.read(full) == 0 and await lines("start", 1) == 1
         await widen(360)
-        for key in ("card", "select", "box", "pulled", "bleed", "scrolls", "off", "strip"):
+        one = ("card", "select", "box", "pulled", "bleed", "scrolls", "off", "strip")
+        for key in (*one, "fits", "clips", "kept", "deep"):
             assert await lines(key, 1) == 1, key
-        for key in ("start", "end", "column", "on", "full"):
+        for key in ("start", "end", "column", "on", "full", "around", "deeper"):
             assert await lines(key, 2) == 2, key
         # One that was in a closed tab when it was drawn.
         second = "[...document.querySelectorAll('[role=tab]')][1]"
@@ -4655,6 +5630,120 @@ async def test_a_row_on_a_phone_wraps_when_it_is_full_and_only_then() -> None:
         assert await lines("asked", 2) == 2
         await widen(1280)
         assert await page.read(full) == 0 and await lines("start", 1) == 1
+
+
+async def test_a_choice_whose_value_is_an_empty_text_is_a_choice() -> None:
+    class Pick(BaseModel):
+        owner: str = ""
+        team: str = "a"
+        topic: str = ""
+
+    class Seen(BaseModel):
+        view: str | None = "a"
+
+    app = mw.App("choices", state=Seen, public=None)
+    choices = [("", "Nobody"), ("a", "Ada")]
+    sent: list[Pick] = []
+
+    def look(s: mw.Session[Seen], view: str | None) -> None:
+        s.state.view = view
+
+    @app.page("/")
+    def home(s: mw.Session[Seen]) -> ui.Component:
+        return ui.Page(
+            ui.Form(
+                Pick,
+                key="f",
+                submit="Save",
+                on_submit=lambda s, pick: sent.append(pick),
+                overrides={
+                    "/owner": {"choices": choices},
+                    "/team": {"choices": choices, "widget": "toggle"},
+                    # An empty text that is none of the choices is none chosen.
+                    "/topic": {"choices": [("a", "Ada")]},
+                },
+            ),
+            ui.Select(options=choices, value="", placeholder="Whose", key="chosen"),
+            ui.Select(options=choices, placeholder="Whose", key="open"),
+            ui.ToggleGroup(options=choices, value=s.state.view, on_change=look, key="view"),
+        )
+
+    # What each select says, and whether it says it as its placeholder.
+    said = (
+        "[...document.querySelectorAll('[data-slot=select-trigger]')].map((e) =>"
+        " [e.querySelector('[data-slot=select-value]').textContent,"
+        " e.hasAttribute('data-placeholder')])"
+    )
+    pressed = (
+        "[...document.querySelectorAll('[data-slot=toggle-group-item]')]"
+        ".map((e) => e.ariaPressed === 'true')"
+    )
+    async with Page(app) as page:
+        assert await page.read(said) == [
+            ["Nobody", False],
+            ["Choose", True],
+            ["Nobody", False],
+            ["Whose", True],
+        ]
+        assert await page.read(pressed) == [False, True, False, True]
+        for group in ("f", "view"):
+            await page.click(f"[data-node='root/{group}'] [data-slot=toggle-group-item]", "Nobody")
+        assert await turns(page, f"{pressed}.join() === 'true,false,true,false'")
+        await page.press("Save")
+        assert sent == [Pick(owner="", team="", topic="")]
+
+
+async def test_a_text_field_that_grows_opens_as_high_as_its_rows() -> None:
+    app = mw.App("areas", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            *(
+                ui.Textarea(rows=rows, autosize=grows, key=f"{rows}-{grows}")
+                for rows in (1, 6, 100)
+                for grows in (False, True)
+            ),
+            ui.Textarea(rows=6, autosize=True, cls="min-h-28", key="own"),
+        )
+
+    async with Page(app) as page:
+        high = "[...document.querySelectorAll('textarea')].map((e) => e.offsetHeight)"
+        plain, grown = (await page.read(high))[:-1][::2], (await page.read(high))[:-1][1::2]
+        assert plain == grown and plain[0] < plain[1] < plain[2] <= 0.6 * WINDOW["height"] + 1
+        # A height that the app gives it goes before that.
+        assert (await page.read(high))[-1] == 112
+        await page.read("document.querySelectorAll('textarea')[3].focus()")
+        await page.tab.call("Input.insertText", text="line\n" * 9)
+        await page.rest()
+        assert (await page.read(high))[3] > grown[1]
+
+
+async def test_the_links_of_a_group_that_does_not_fold_stay_inside_it() -> None:
+    app = mw.App("sides", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Sidebar(
+                *(
+                    ui.SidebarGroup(
+                        ui.Link(label="Inbox", href="/", active=True, key="inbox"),
+                        label=label,
+                        collapsible=folds,
+                        key=label,
+                    )
+                    for label, folds in (("Fixed", False), ("Folds", True))
+                )
+            )
+        )
+
+    async with Page(app) as page:
+        fixed, folds = await page.read(
+            "[...document.querySelectorAll('a')].filter((a) => a.textContent.includes('Inbox'))"
+            ".map((a) => { const r = a.getBoundingClientRect(); return [r.left, r.right]; })"
+        )
+        assert fixed == folds
 
 
 async def test_a_slider_has_one_thumb_and_goes_back_when_the_page_keeps_its_value() -> None:

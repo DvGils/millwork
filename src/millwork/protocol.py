@@ -36,6 +36,9 @@ class Mount(Wire):
     root: str
     nodes: dict[str, Node]
     title: str | None = None
+    # Where the page is, with its query. A tab that comes back is given the
+    # page the session is on by then, and may have missed how it got there.
+    path: str | None = None
     # The highlights on the page, which a tab that is given a page has
     # none of yet.
     marks: list[dict[str, Any]] = Field(default_factory=list)
@@ -138,7 +141,10 @@ class Head(Wire):
 
 class Reply(Wire):
     """The end of a request: what it produced, or why it failed. Unnumbered: a
-    request lives within one socket connection and is never replayed."""
+    request lives within one socket connection and is never replayed.
+
+    With an error, the payload can be a word for the tab about it: ``left``
+    for an upload whose page the session is not on any more."""
 
     type: Literal["reply"] = "reply"
     request: str

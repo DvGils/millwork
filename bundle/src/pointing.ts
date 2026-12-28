@@ -48,6 +48,59 @@ export function focusNode(id: string, field?: string): boolean {
   return false;
 }
 
+// The nodes that are on the page and draw nothing yet, by their ids:
+// components of the app's own whose code is on its way.
+export const coming = new Set<string>();
+
+// Whether what a node draws, or what it is drawn in, is on its way.
+function onItsWay(id: string): boolean {
+  for (const other of coming) {
+    if (other === id || other.startsWith(`${id}/`) || id.startsWith(`${other}/`)) return true;
+  }
+  return false;
+}
+
+let waiting: (() => void) | null = null;
+
+// The keyboard is not put anywhere any more that it was to go to once that
+// is drawn: the page is another one, or it is asked for elsewhere.
+export function dropFocus() {
+  waiting?.();
+  waiting = null;
+}
+
+// Put the keyboard in a node after two frames: the drawing that came just
+// before is on the page by then, a dialog it opened included. Where a
+// component is still on its way it waits for that, for as long as the
+// person does nothing. Someone who has begun to type or to press by then
+// is not taken away from it.
+export function focusOnceDrawn(id: string, field?: string) {
+  dropFocus();
+  let over = false;
+  const stop = () => {
+    over = true;
+    document.removeEventListener("keydown", stop, true);
+    document.removeEventListener("pointerdown", stop, true);
+  };
+  waiting = stop;
+  const look = (first: boolean) => {
+    if (over) return;
+    if (focusNode(id, field)) {
+      stop();
+    } else if (onItsWay(id)) {
+      if (first) {
+        document.addEventListener("keydown", stop, true);
+        document.addEventListener("pointerdown", stop, true);
+      }
+      requestAnimationFrame(() => look(false));
+    } else {
+      stop();
+      console.warn("millwork: nothing in", id, field ?? "", "takes the keyboard");
+    }
+  };
+  requestAnimationFrame(() => requestAnimationFrame(() => look(true)));
+}
+
 export interface Box {
   left: number;
   top: number;

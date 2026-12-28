@@ -610,8 +610,14 @@ A row is dragged by the grip down its left edge, which sits inside
 whatever the row is, within the border of a card. On the keyboard the
 grip takes Alt with the up or the down arrow, which moves the row a
 place at a time. `handle=False` leaves the grip out and makes the row itself the
-thing to drag, for rows with little in them to press. On a touch screen
-such a row is held by resting a finger on it for a moment.
+thing to drag, for rows with little in them to press. A row that is
+pressed as a whole, such as a card with `on_click`, is one of those, since
+a press that moves is a drag. On a touch screen such a row is held by
+resting a finger on it for a moment.
+
+A row held near an edge scrolls what it is in, which is the page, a list
+that scrolls, or a board that is wider than the page. When someone else
+changes the list meanwhile, the row stays in the hand.
 
 ### Across lists
 

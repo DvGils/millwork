@@ -26,6 +26,21 @@ function placeOf(row: HTMLElement): HTMLElement | null {
   return at;
 }
 
+// How much more than its box a thing needs for a row inside it that stays on
+// one line, however deep in stacks that row sits. One that wraps by itself
+// is measured by itself, and what clips or scrolls needs no more than it has.
+function missing(el: HTMLElement): number {
+  const style = getComputedStyle(el);
+  if (!el.matches("[data-box]") || style.display !== "flex" || style.overflowX !== "visible") return 0;
+  if (!style.flexDirection.startsWith("row")) {
+    const inside = things(el).filter((at): at is HTMLElement => at instanceof HTMLElement && !at.matches(".mw-row-auto"));
+    return Math.max(0, ...inside.map(missing));
+  }
+  if (style.flexWrap !== "nowrap") return 0;
+  const edges = el.offsetWidth - el.clientWidth + px(style.paddingLeft) + px(style.paddingRight);
+  return Math.max(0, taken(el).width + edges - el.getBoundingClientRect().width);
+}
+
 // How much of a line the things in a row take, each with its margins. From
 // end to end, since what does not fit sticks out on the left as well in a
 // row that starts from its end or its middle. A row among them can need
@@ -40,7 +55,7 @@ function taken(row: HTMLElement): { width: number; count: number } {
     const box = el.getBoundingClientRect();
     // Not what lies outside the line: a select keeps a hidden input beside it.
     if (!box.width || own.position === "absolute" || own.position === "fixed") continue;
-    if (el instanceof HTMLElement && el.matches(".mw-row-auto")) more += Math.max(0, taken(el).width - box.width);
+    if (el instanceof HTMLElement) more += missing(el);
     from = Math.min(from, box.left - px(own.marginLeft));
     to = Math.max(to, box.right + px(own.marginRight));
     count += 1;

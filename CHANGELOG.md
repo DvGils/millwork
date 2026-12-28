@@ -69,9 +69,83 @@ minor versions, and a release says so here when it did.
   anew, for a test that reads the `reason` of `/_mw/auth/login`.
 - **`page.select` in a test raises for a key that no row has.** The handler
   ran with an empty list.
+- **A press is checked again when its turn comes.** One that waits behind
+  another handler is dropped when that handler has disabled or hidden its
+  button, taken it off the page or gone to another page. The second click
+  of a double click on a slow button ran the handler again, so an order was
+  paid twice and a button that creates something and opens it created two.
+  A handler that asks a question asks it once. Two quick presses on a
+  button that stays as it is still both count.
+- **An upload belongs to the page it was chosen on.** It stops when the
+  person goes to another page before it is done, and nothing of it is
+  kept. It went on, and when the next page had an upload by the same key,
+  that page's `on_upload` got the file, so one for the first order was put
+  with the second. The same page with another query is no other page, and
+  the header, a sidebar and an assistant go with every page and keep their
+  uploads.
+- **A `FileRef` has the name the file had.** `R&D's plan, v2.txt` became
+  `R_D_s plan_ v2.txt`, and a name in Hindi or Thai lost its vowel signs.
+  Only what a name cannot hold on one system or another is a `_` now, such
+  as `/` and `:`, and characters nobody sees. So a name can hold a quote, a
+  `$` or a `;`, for an app that puts one in a command or a statement.
+  `ref.path` is as plain as it was.
 
 ### Bug fixes
 
+- A file that the browser cannot read is refused with a reason, and the
+  next one is sent. A folder dropped on a `ui.FileUpload` left it disabled
+  for good, and a file that was deleted or may not be opened did so too, in
+  the file field of a form and in a chat, where nothing could be sent any
+  more.
+- A file that `on_upload` was never told of, because the page was left just
+  before, no longer stays in the session and counts against its storage.
+  Neither does one that was chosen in a form or a chat and still on its
+  way as the page was left.
+- A tab that is loaded again while a page is being opened, or while a
+  handler goes to another page, has the address of the page it shows. It
+  kept the one it came from.
+- An empty `.zip` is taken. It was refused as not valid.
+- A Word, Excel or PowerPoint file with a password is refused with a reason
+  that says so. It was "not a valid .docx".
+- A `ui.FileUpload` and the paperclip of a chat are one stop each for the
+  keyboard. A hidden field in front of them was another, without a name.
+- A row of a `ui.Sortable`, of a `ui.Table` with `on_move` or of a custom
+  component with `useRowDrag` stays in the hand when someone else changes
+  the list it is dragged in. The drag ended without a word. It still ends
+  when the row itself is gone.
+- The keyboard no longer jumps to a row of a `ui.Sortable` long after a
+  handler turned its move down, when someone else moved it there. It is
+  also left alone when the person has gone on to another field before a
+  slow handler was done.
+- Quick presses of Alt with an arrow on a row of a `ui.Sortable` all count.
+  About half of them were lost. A handler can get several of them as one
+  move. A key that is held down moves the row on until it comes up.
+- With `handle=False` a row of a `ui.Sortable` that is pressed as a whole,
+  such as a `ui.Card` with `on_click`, can be dragged. A press that moves
+  carries it and opens nothing.
+- An option whose value is an empty text, as in `("", "Nobody")`, is shown
+  when it is the one chosen. The select of a form said "Choose", and so did
+  a `ui.Select` its `placeholder`. In a `ui.ToggleGroup` and in the
+  `toggle` widget of a form such an option could not be chosen at all.
+- `ui.Textarea(autosize=True)` opens as high as its `rows`, which are 3 when
+  nothing is said. It opened at two lines, whatever they were.
+- The links in a `ui.SidebarGroup(collapsible=False)` stay inside the
+  sidebar's margin. They were 12 pixels too wide.
+- A handler that returns what `app.spawn` gave it, as in
+  `lambda s, _: app.spawn(work())`, is done at once. It waited for the
+  work, and the session took no other press meanwhile. The same goes for
+  the connect and the close hook of a page and for a startup hook, where
+  work without an end kept the page or the app from opening.
+- `justify="around"` and `justify="evenly"` of a `ui.Row` and a `ui.Stack`
+  are drawn, and so are `tone="accent"` of a `ui.Text` and `accent` and
+  `muted` of a `ui.Stat`. They did nothing.
+- `s.focus` waits for a custom component that is still loading. The
+  keyboard was put nowhere on the first load of a page. Someone who has
+  begun to type or to press by then is left where they are.
+- A button with `loading=True` takes no press that was already on its way
+  when it began to turn.
+- A form that was disabled while its submit was on its way can be sent
+  again once it is enabled. Its button stayed grey.
 - What is wrong with a custom component is said with the component's name,
   and a mistake in its syntax with the line.
 - A custom component can be a `memo` or a `forwardRef`. It was said to have
@@ -118,12 +192,19 @@ minor versions, and a release says so here when it did.
   `fields`, or a key in the first two that no field has, is a warning, with
   the name that was likely meant. It changed nothing on the page and said
   nothing.
+- A row of a `ui.Sortable` that is held at the side of a board wider than
+  the page scrolls it sideways, so a card gets to a column that is out of
+  sight.
+- Files can be dropped on a `ui.Chat` that takes attachments. They go where
+  the paperclip puts them, by the same limits.
 - `mw.Reject` and `mw.Thread` can be imported from the package itself.
 - Packages updated: lucide-react 1.86, recharts 3.11.3 and Vite 8.4.1 in
   the bundle.
 
 ### The manual
 
+- State and handlers says what becomes of a second press while the first
+  is at work.
 - A new page, What stays the same, says what an app can build on from one
   release to the next, how a change to it is announced, and what may change
   at any time.

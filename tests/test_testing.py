@@ -136,10 +136,10 @@ async def test_a_test_sees_one_drawing_for_what_happened_before_it_settles(
     async with TestApp(make_app(tmp_path)).open("/") as page:
         assert page.session.answers_at_once is False
         before = len(page.patches)
-        for _ in range(3):
-            page.session.event(Event(node="root/more", name="click"))
+        for keys in ([1], [1, 2], [2]):
+            page.session.event(Event(node="root/rows", name="select", payload=keys))
         await page.settle()
-        assert page.find("count").props["content"] == "count 3"
+        assert page.state.selected == [2]
         assert len(page.patches) == before + 1
 
 

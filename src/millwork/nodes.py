@@ -411,6 +411,66 @@ class Tree:
                 return part.key
         return None
 
+    def now_at(self, node_id: str, before: Tree) -> str | None:
+        """Where a node of an earlier drawing of this page is now, or None
+        when it is gone.
+
+        A component without a key has its id from its place, so it gets
+        another one when a list in front of it grows or shrinks. It is told
+        from the others by what it says, by its key or its type and those of
+        all it sits in, and by which one it is where there are several.
+        Where their number has changed they cannot be told apart, and what
+        is at the same place is taken for it."""
+        for by_words in (True, False):
+            then = before._alike(before, node_id, by_words)
+            now = self._alike(before, node_id, by_words)
+            if len(then) == len(now):
+                return now[then.index(node_id)]
+        return node_id if node_id in self.nodes else None
+
+    def _alike(self, of: Tree, node_id: str, by_words: bool) -> list[str]:
+        """The nodes here that cannot be told from a node of another tree
+        but by their place."""
+        wanted, line = of.nodes[node_id], of._line(node_id)
+        return [
+            other.id
+            for other in self.nodes.values()
+            if other.type == wanted.type
+            and (not by_words or _words(other) == _words(wanted))
+            and self._line(other.id) == line
+        ]
+
+    def stays(self, node_id: str) -> bool:
+        """Whether a node is in a part that goes with every page: the header,
+        a sidebar or an assistant. The tab keeps what it holds of one from
+        page to page, by the same rule, in ``startOver`` of its
+        ``store.ts``."""
+        at: str | None = node_id if node_id in self.nodes else None
+        root = self.nodes.get(self.root)
+        while at is not None:
+            if self.nodes[at].type in ("Sidebar", "Assistant"):
+                return True
+            above = self.above.get(at)
+            if root is not None and above == root.id and root.type == "Page":
+                # The page body is its children. A slot is the frame around it.
+                return at not in root.children
+            at = above
+        return False
+
+    def _line(self, node_id: str) -> list[str]:
+        """The key or the type of a node, and of everything it sits in."""
+        line = []
+        at: str | None = node_id
+        while at is not None:
+            line.append(self.components[at].key or self.nodes[at].type)
+            at = self.above.get(at)
+        return line
+
+
+def _words(node: Node) -> tuple[Any, ...]:
+    """What a component says on the page, where it says one thing."""
+    return tuple(node.props.get(name) for name in ("label", "title", "placeholder"))
+
 
 def _flatten(children: Any) -> list[Any]:
     """Lists and tuples among children are spliced in, so a helper may return a list."""

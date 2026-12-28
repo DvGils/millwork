@@ -5,6 +5,15 @@ import type { ReactNode } from "react";
 import { cn } from "cn";
 import { icon } from "../icons";
 
+// Whether the option that is chosen is one whose value is an empty text, as
+// in ("", "Nobody"). To the select that is nothing chosen, so it would show
+// its placeholder, or the option in the placeholder's color. `CHOSEN` goes
+// on its trigger to say otherwise.
+export function blankChosen(value: unknown, options: { value: unknown }[]): boolean {
+  return value === "" && options.some((o) => o.value === "");
+}
+export const CHOSEN = { "data-placeholder": undefined };
+
 export function optionLabel(
   o: { value: string | number | boolean; label?: string | null; icon?: string | null },
   size = "size-4",

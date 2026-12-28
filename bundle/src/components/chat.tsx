@@ -3,7 +3,7 @@
 // shadcn's chat components.
 
 import { locale, t } from "../theme";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
 import type { Renderer } from "../render";
 import { Render } from "../render";
 import { cn } from "cn";
@@ -11,7 +11,7 @@ import { icon } from "../icons";
 import { safeUrl } from "../lib";
 import { fileType, runsNothing } from "../ws";
 import { rest, sent, useLiveReply } from "../replies";
-import { notTaken, upload, useFileUrl } from "./files";
+import { droppedFiles, notTaken, upload, uploadAll, useFileUrl } from "./files";
 import { seenRunning, type Part, type UIMessage } from "../stream";
 import { Markdown, type Images } from "./markdown";
 import { CopyButton } from "./copy";
@@ -106,6 +106,60 @@ interface FileRefWire {
   mime: string;
 }
 
+// ------------------------------------------------------- files dropped on it
+
+type Take = (files: File[]) => void;
+
+// Whether what is being dragged was picked up on this page. A picture in a
+// reply is dragged as a file too, and is not one to attach. The end of a
+// drag is not told of when what was dragged has gone meanwhile, and the
+// pointer moves again only after it.
+let ownDrag = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("dragstart", () => (ownDrag = true));
+  for (const end of ["dragend", "pointermove"]) window.addEventListener(end, () => (ownDrag = false));
+}
+
+// Files dropped anywhere on a chat go where its paperclip puts them. `take`
+// holds what takes them, or null while nothing can be attached.
+function useDroppedFiles(take: RefObject<Take | null>) {
+  const [over, setOver] = useState(false);
+  // An upload in one of the messages has what is over it, and a dialog that
+  // a message opened is no part of the chat, though React says so.
+  const mine = (e: DragEvent) =>
+    !e.defaultPrevented && !ownDrag && e.dataTransfer.types.includes("Files") && e.currentTarget.contains(e.target as globalThis.Node);
+  const on = {
+    onDragOver: (e: DragEvent) => {
+      if (!mine(e)) return setOver(false);
+      e.preventDefault();
+      if (!take.current) e.dataTransfer.dropEffect = "none";
+      setOver(take.current !== null);
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setOver(false);
+    },
+    onDrop: (e: DragEvent) => {
+      setOver(false);
+      if (!mine(e)) return;
+      // Kept from the browser in any case, which would open the file in
+      // place of the app.
+      e.preventDefault();
+      take.current?.(droppedFiles(e.dataTransfer));
+    },
+  };
+  return { over, on };
+}
+
+function DropHere() {
+  const Clip = icon("paperclip");
+  return (
+    <div data-drop="" className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-primary bg-background/85 text-sm font-medium">
+      {Clip ? <Clip className="size-5 text-muted-foreground" /> : null}
+      {t("drop_attach")}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------- the component
 
 export const Chat: Renderer = ({ node, props, emit }) => {
@@ -146,6 +200,11 @@ export const Chat: Renderer = ({ node, props, emit }) => {
     sent(node.id);
   };
 
+  const take = useRef<Take | null>(null);
+  const dropped = useDroppedFiles(take);
+  const attachments = (props.attachments as Accept | null) ?? null;
+  const clip = attachments !== null && attachments.paperclip !== false;
+
   const tools: Tools = {
     copy: props.copyable !== false,
     feedback: Boolean(props.on_feedback),
@@ -172,7 +231,7 @@ export const Chat: Renderer = ({ node, props, emit }) => {
   };
 
   return (
-    <div className={cn("mw-fill flex max-h-dvh min-h-0 grow flex-col", props.cls as string)}>
+    <div className={cn("mw-fill relative flex max-h-dvh min-h-0 grow flex-col", props.cls as string)} {...(clip ? dropped.on : undefined)}>
       <MessageScrollerProvider autoScroll defaultScrollPosition="end">
         <MessageScroller className="min-h-0 grow">
           <MessageScrollerViewport className="px-3">
@@ -221,13 +280,15 @@ export const Chat: Renderer = ({ node, props, emit }) => {
         disabled={Boolean(props.disabled) || !props.on_message}
         placeholder={props.placeholder ? String(props.placeholder) : t("type_message")}
         maxChars={typeof props.max_chars === "number" ? props.max_chars : undefined}
-        attachments={(props.attachments as Accept | null) ?? null}
+        attachments={attachments}
+        takes={take}
         commands={Array.isArray(props.commands) ? (props.commands as Command[]) : []}
         tools={Array.isArray(props.tools) ? (props.tools as unknown[]) : []}
         onSend={sendMessage}
         onStop={() => emit("stop")}
         canStop={Boolean(props.on_stop) || busy}
       />
+      {clip && dropped.over ? <DropHere /> : null}
     </div>
   );
 };
@@ -595,6 +656,7 @@ function Composer({
   placeholder,
   maxChars,
   attachments,
+  takes,
   commands,
   tools,
   onSend,
@@ -607,6 +669,8 @@ function Composer({
   placeholder: string;
   maxChars?: number;
   attachments: Accept | null;
+  /** Filled in with what takes files, for as long as some can be attached. */
+  takes: RefObject<Take | null>;
   commands: Command[];
   tools: unknown[];
   onSend: (text: string, files: FileRefWire[], command: string | null) => void;
@@ -636,7 +700,7 @@ function Composer({
   // What the chat's tools may do, under the same limits as the paperclip.
   const api = useMemo<ChatApi>(
     () => ({
-      upload: (file: File) => upload(node, file, () => undefined) as Promise<ChatFile>,
+      upload: (file: File) => upload(node, file) as Promise<ChatFile>,
       send: (t: string, attached: ChatFile[] = []) => {
         if (disabled || busy) return;
         onSend(t.trim(), attached as FileRefWire[], command);
@@ -646,27 +710,29 @@ function Composer({
     [node, disabled, busy, onSend, command],
   );
 
-  const take = async (list: FileList) => {
+  const take = async (all: File[]) => {
+    if (!all.length) return;
     // A message takes so many files, the ones it already holds among them.
     const most = attachments?.max_files ?? 5;
-    const all = Array.from(list);
     const room = Math.max(0, most - files.length);
     const past = all.slice(room);
     const said = past.length ? [notTaken(past, most)] : [];
     setUploading(true);
     setError(said.join("; ") || null);
-    for (const file of all.slice(0, room)) {
-      try {
-        const ref = (await upload(node, file, () => undefined)) as FileRefWire;
-        setFiles((f) => [...f, ref]);
-      } catch (e) {
-        said.push(`${file.name}: ${(e as Error).message}`);
+    await uploadAll(node, all.slice(0, room), {
+      stored: (ref) => setFiles((f) => [...f, ref]),
+      refused: (file, reason) => {
+        said.push(`${file.name}: ${reason}`);
         setError(said.join("; "));
-      }
-    }
+      },
+    });
     setUploading(false);
     if (inputRef.current) inputRef.current.value = "";
   };
+  const closed = disabled || uploading;
+  useLayoutEffect(() => {
+    takes.current = closed ? null : (files) => void take(files);
+  });
 
   return (
     <div className="relative flex flex-col gap-2 rounded-xl border bg-card p-2">
@@ -713,8 +779,8 @@ function Composer({
         ) : null}
         {attachments && attachments.paperclip !== false ? (
           <>
-            <input ref={inputRef} type="file" className="sr-only" multiple disabled={disabled || uploading} accept={attachments.accept?.join(",")} capture={attachments.capture ?? undefined} onChange={(e) => e.target.files && void take(e.target.files)} />
-            <Button type="button" variant="ghost" size="icon-sm" aria-label={t("attach")} disabled={disabled || uploading} onClick={() => inputRef.current?.click()}>
+            <input ref={inputRef} type="file" className="hidden" multiple disabled={closed} accept={attachments.accept?.join(",")} capture={attachments.capture ?? undefined} onChange={(e) => void take(Array.from(e.target.files ?? []))} />
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t("attach")} disabled={closed} onClick={() => inputRef.current?.click()}>
               {Clip ? <Clip /> : null}
             </Button>
           </>

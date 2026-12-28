@@ -783,6 +783,12 @@ class App:
             started_by._tasks_started += 1
         return self.background.start(coro, what, context=context.of_nobody())
 
+    def _spawned(self, result: object) -> bool:
+        """Whether what a function of the app's returned is work it started
+        with ``spawn``, as ``lambda: app.spawn(work())`` does. That goes on by
+        itself, and nobody waits for it."""
+        return isinstance(result, asyncio.Task) and self.background.owns(result)
+
     def on_shutdown(self, fn: Callable[[], Any]) -> Callable[[], Any]:
         """Decorator: runs once when the server stops."""
         self._shutdown.append(fn)
@@ -814,7 +820,9 @@ class App:
         if removed:
             log.info("swept %d stale file directories", removed)
         for fn in self._startup:
-            await _maybe_await(fn())
+            result = fn()
+            if not self._spawned(result):
+                await _maybe_await(result)
         self.component_versions = self._component_hashes()
         self.background.start(self._keep_files(), "files kept")
         if self.debug and (self._theme_path is not None or self._stylesheet_file()):

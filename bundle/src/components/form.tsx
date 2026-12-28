@@ -5,11 +5,11 @@ import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
 import { Count, grouped, limitOf, PasswordInput } from "./inputs";
-import { optionLabel } from "./option-label";
+import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { t } from "../theme";
 import { onStatus } from "../ws";
-import { formatSize, notTaken, upload, type FileRef } from "./files";
+import { formatSize, notTaken, uploadAll, type FileRef } from "./files";
 import { DatePickerControl, MultiSelectControl } from "./choices";
 import { ColorPickerControl } from "./color";
 import { gridColumns } from "./surfaces";
@@ -271,8 +271,17 @@ export const Form: Renderer = ({ node, props, emit }) => {
       setSubmitting(false);
       if (d.issues.length === 0) setDirty(false);
     };
+    // The page did not take the submit: it is not answered, and what was
+    // filled in can be sent again.
+    const onUnheard = (e: Event) => {
+      if ((e as CustomEvent<{ node: string }>).detail.node === node.id) setSubmitting(false);
+    };
     window.addEventListener("mw:form-issues", onIssues);
-    return () => window.removeEventListener("mw:form-issues", onIssues);
+    window.addEventListener("mw:unheard", onUnheard);
+    return () => {
+      window.removeEventListener("mw:form-issues", onIssues);
+      window.removeEventListener("mw:unheard", onUnheard);
+    };
   }, [node.id]);
 
   // An issue for a place with no field of its own, one tag of a list of
@@ -622,18 +631,19 @@ function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSp
     const past = all.slice(limit);
     setErrors(past.length ? [notTaken(past, most)] : []);
     const done: FileRef[] = [];
-    for (const file of all.slice(0, limit)) {
-      setBusy(file.name);
-      try {
-        done.push(await upload(ctx.node, file, () => undefined, pointer));
-      } catch (e) {
-        const line = `${file.name}: ${(e as Error).message}`;
-        setErrors((said) => [...said, line]);
-      }
-    }
+    const stayed = await uploadAll(
+      ctx.node,
+      all.slice(0, limit),
+      {
+        sending: (file) => setBusy(file.name),
+        stored: (ref) => done.push(ref),
+        refused: (file, reason) => setErrors((said) => [...said, `${file.name}: ${reason}`]),
+      },
+      pointer,
+    );
     setBusy(null);
     if (inputRef.current) inputRef.current.value = "";
-    if (done.length) set(multiple ? [...files, ...done] : done[0]);
+    if (stayed && done.length) set(multiple ? [...files, ...done] : done[0]);
   };
   const remove = (ref: FileRef) => set(multiple ? files.filter((x) => x.id !== ref.id) : null);
   const canAdd = !ctx.disabled && busy === null && (multiple ? files.length < (f.max_files ?? 10) : files.length === 0);
@@ -707,11 +717,13 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
       return <Switch id={id} checked={Boolean(value)} disabled={ctx.disabled} onCheckedChange={(c) => set(Boolean(c))} />;
     case "checkbox":
       return <Checkbox id={id} checked={Boolean(value)} disabled={ctx.disabled} onCheckedChange={(c) => set(Boolean(c))} />;
-    case "select":
+    case "select": {
+      // An empty text is nothing chosen, unless it is one of the choices.
+      const blank = blankChosen(value, f.options ?? []);
       return (
-        <Select<string | number | boolean> value={value === undefined || value === "" ? null : (value as string | number | boolean | null)} disabled={ctx.disabled} items={(f.options ?? []).map((o) => ({ value: o.value, label: optionLabel(o, "size-4", true) }))} onValueChange={(v) => set(v)}>
-          <SelectTrigger id={id} className="w-full" aria-invalid={invalid || undefined}>
-            <SelectValue placeholder={f.placeholder ?? t("choose")} />
+        <Select<string | number | boolean> value={value === undefined || (value === "" && !blank) ? null : (value as string | number | boolean | null)} disabled={ctx.disabled} items={(f.options ?? []).map((o) => ({ value: o.value, label: optionLabel(o, "size-4", true) }))} onValueChange={(v) => set(v)}>
+          <SelectTrigger id={id} className="w-full" aria-invalid={invalid || undefined} {...(blank ? CHOSEN : undefined)}>
+            <SelectValue placeholder={blank ? undefined : (f.placeholder ?? t("choose"))} />
           </SelectTrigger>
           <SelectContent>
             {grouped(f.options ?? []).map((bucket, i) => (
@@ -727,6 +739,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
           </SelectContent>
         </Select>
       );
+    }
     case "radio":
       return (
         <RadioGroup value={value as string | null} disabled={ctx.disabled} onValueChange={(v) => set(v)}>

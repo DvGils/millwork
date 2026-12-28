@@ -12,7 +12,7 @@ import { invalidate, syncVersions } from "./custom";
 import { ensureTailwindRuntime, needsRuntime, runtimeLoaded } from "./tailwind-runtime";
 import { markdownLoaded, needsMarkdown, preloadMarkdown } from "./components/markdown";
 import { keepScrollInHistory, restoreScroll, scrollFromHistory, watchScroll } from "./scroll";
-import { focusNode } from "./pointing";
+import { dropFocus, focusOnceDrawn } from "./pointing";
 import { marks, parseMarks } from "./marks";
 import { feed, forgetReplies } from "./replies";
 import type { Chunk } from "./stream";
@@ -27,7 +27,7 @@ interface Boot {
 }
 
 type ServerMessage =
-  | { type: "mount"; root: string; nodes: Record<string, Node>; title: string | null; marks?: unknown }
+  | { type: "mount"; root: string; nodes: Record<string, Node>; title: string | null; path?: string | null; marks?: unknown }
   | { type: "patch"; ops: PatchOp[] }
   | { type: "stream"; node: string; chunk: Record<string, unknown> }
   | { type: "command"; name: string; args: Record<string, unknown> }
@@ -281,16 +281,21 @@ export function request(node: string, name: string, payload: unknown = null, opt
     }
     sayFirst();
     sendNow(msg);
-    if (opts.body) void stream(id, opts.body, opts.onProgress, () => settled);
+    // The browser cannot read every file it hands over: a folder, one this
+    // person may not open, one that was moved or changed after it was chosen.
+    if (opts.body) stream(id, opts.body, opts.onProgress, () => settled).catch(() => giveUp(id, t("file_unreadable")));
   }) as Ongoing<unknown>;
-  promise.cancel = () => {
-    const p = pending.get(id);
-    if (!p) return;
-    pending.delete(id);
-    if (socket && socket.readyState === WebSocket.OPEN) sendNow({ type: "cancel", request: id });
-    p.reject(new Error("cancelled"));
-  };
+  promise.cancel = () => giveUp(id, "cancelled");
   return promise;
+}
+
+// Stop waiting for an answer, and tell the session to stop working on it.
+function giveUp(id: string, why: string) {
+  const p = pending.get(id);
+  if (!p) return;
+  pending.delete(id);
+  if (socket && socket.readyState === WebSocket.OPEN) sendNow({ type: "cancel", request: id });
+  p.reject(new Error(why));
 }
 
 // The body in frames, holding back while the socket's buffer is full so a big
@@ -326,9 +331,9 @@ function rejectPending(why: string) {
 // frame that is pointed at them, the bytes of a session file are a page of
 // this app, so only these are opened and any other file is saved.
 const RUNS_NOTHING = /^(application\/pdf|text\/(plain|markdown)|image\/(png|jpeg|gif|webp|avif|bmp)|audio\/[\w.-]+|video\/[\w.-]+)$/;
-const bare = (mime: string) => mime.split(";")[0].trim().toLowerCase();
+const bareType = (mime: string) => mime.split(";")[0].trim().toLowerCase();
 export function runsNothing(mime: string | undefined): boolean {
-  return RUNS_NOTHING.test(bare(mime ?? ""));
+  return RUNS_NOTHING.test(bareType(mime ?? ""));
 }
 
 // The type the server gave with the bytes of a file, once they are here. It
@@ -361,7 +366,7 @@ export function fileUrl(id: string): Promise<string> {
     },
     onChunk: (data) => parts.push(data.slice()),
   }).then(() => {
-    const type = bare(mime);
+    const type = bareType(mime);
     fileTypes.set(id, type);
     // The address is a page of this app to whoever opens it, by a link or
     // by hand. So the bytes keep their type only when nothing in them runs,
@@ -405,6 +410,13 @@ let pendingHash: string | null = null;
 // Whether the page that is put here next is another one than the tab is
 // on, as the navigation before it said.
 let anotherPage = false;
+// The page that is on the screen, by its address without the query. The
+// session can be on the next one already, and so can `boot.path`.
+let drawn = "";
+export function drawnPage(): string {
+  return drawn;
+}
+const bare = (path: string) => path.split(/[?#]/, 1)[0];
 let pendingScroll: number | null = null;
 let poppedScroll: number | null = null;
 export function navigate(path: string) {
@@ -515,6 +527,9 @@ function apply(m: ServerMessage) {
       break;
     }
     case "mount": {
+      // Another page than the tab knew of: the session went on to it while
+      // the tab was away, or was on its way there as the tab was loaded.
+      if (m.path && !samePath(bare(m.path), bare(boot.path))) command("navigate", { path: m.path });
       const loading = gaveUp ? null : stillLoading(m.nodes);
       if (loading) {
         parked = [m];
@@ -526,8 +541,12 @@ function apply(m: ServerMessage) {
         });
         break;
       }
+      // The keyboard may still wait for something on the page that goes.
+      // Where this page wants it is said behind the page itself.
+      dropFocus();
       store.mount(m.root, m.nodes, m.title, anotherPage);
       anotherPage = false;
+      drawn = bare(boot.path);
       // A page brings its marks. The ones there were are the last page's.
       marks.set(parseMarks(m.marks));
       const hash = pendingHash ?? (window.location.hash ? window.location.hash.slice(1) : null);
@@ -566,7 +585,7 @@ function apply(m: ServerMessage) {
       const p = pending.get(m.request);
       if (!p) break;
       pending.delete(m.request);
-      if (m.error) p.reject(new Error(m.error));
+      if (m.error) p.reject(new Error(m.error, { cause: m.payload }));
       else p.resolve(m.payload);
       break;
     }
@@ -600,7 +619,6 @@ function command(name: string, args: Record<string, unknown>) {
       const path = String(args.path);
       // Another page, and not the one it is on with another query: what
       // the browser keeps of the page body ends with the page.
-      const bare = (p: string) => p.split(/[?#]/, 1)[0];
       anotherPage = !samePath(bare(boot.path), bare(path));
       boot.path = path;
       storeSession();
@@ -704,6 +722,9 @@ function command(name: string, args: Record<string, unknown>) {
     case "form_issues":
       window.dispatchEvent(new CustomEvent("mw:form-issues", { detail: { node: String(args.node), issues: args.issues ?? [] } }));
       break;
+    case "unheard":
+      window.dispatchEvent(new CustomEvent("mw:unheard", { detail: { node: String(args.node) } }));
+      break;
     case "moved":
       window.dispatchEvent(new CustomEvent("mw:moved", { detail: { node: String(args.node) } }));
       break;
@@ -716,18 +737,9 @@ function command(name: string, args: Record<string, unknown>) {
     case "marks":
       marks.set(parseMarks(args.list));
       break;
-    case "focus": {
-      // After two frames: the drawing that came just before is on the page
-      // by then, a dialog it opened included.
-      const id = String(args.id);
-      const field = typeof args.field === "string" ? args.field : undefined;
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          if (!focusNode(id, field)) console.warn("millwork: nothing in", id, field ?? "", "takes the keyboard");
-        }),
-      );
+    case "focus":
+      focusOnceDrawn(String(args.id), typeof args.field === "string" ? args.field : undefined);
       break;
-    }
     default:
       console.warn("millwork: unknown command", name, args);
   }
