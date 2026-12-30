@@ -22,6 +22,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
+import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -29,6 +30,7 @@ import { ownPress } from "../press";
 import { emitHeard } from "../ws";
 import { type Grip, RowGrip, useRowDrag } from "../lent";
 import { type Way, fieldText, neighbor, same, typed } from "../cell-edit";
+import { NumberField } from "./number-field";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -93,11 +95,11 @@ function filterKind(c: Column, rows: Record<string, unknown>[]): FilterKind {
 function FilterCell({ kind, value, onChange }: { kind: FilterKind; value: unknown; onChange: (v: unknown) => void }) {
   if (kind.kind === "number") {
     const [min, max] = (Array.isArray(value) ? value : [null, null]) as [number | null, number | null];
-    const num = (s: string) => (s === "" ? null : Number(s));
+    const num = (v: number | string | null) => (typeof v === "number" ? v : null);
     return (
       <div className="flex items-center gap-1">
-        <Input type="number" value={min ?? ""} onChange={(e) => onChange([num(e.target.value), max])} placeholder={t("min")} className="h-7 w-16 px-1.5 text-xs" />
-        <Input type="number" value={max ?? ""} onChange={(e) => onChange([min, num(e.target.value)])} placeholder={t("max")} className="h-7 w-16 px-1.5 text-xs" />
+        <NumberField value={min} onNumber={(v) => onChange([num(v), max])} placeholder={t("min")} className="h-7 w-16 px-1.5 text-xs" />
+        <NumberField value={max} onNumber={(v) => onChange([min, num(v)])} placeholder={t("max")} className="h-7 w-16 px-1.5 text-xs" />
       </div>
     );
   }
@@ -231,13 +233,18 @@ type Leave = Way | "stay" | "blur";
 type Left = "placed" | "left" | "wrong";
 // `open` a cell, with the character that was typed to open it or nothing;
 // `close` its field with the text in it, or nothing to leave the cell as it
-// was; `set` a cell that has no field, a yes or no.
-type CellAct = (what: "open" | "close" | "set", name: string, col: string, payload: unknown, how?: Leave) => Left;
+// was; `type` says what is in it by now; `set` a cell that has no field, a yes
+// or no.
+type CellAct = (what: "open" | "type" | "close" | "set", name: string, col: string, payload: unknown, how?: Leave) => Left;
 type Opened = { name: string; col: string; initial: string | null };
+
+// How long a person takes to see that the keyboard is on another row, in
+// milliseconds.
+const SEES_WITHIN = 1000;
 
 // The field of the one cell that is open. It lies over the cell, as big as
 // the cell, so typing in it changes no column's width.
-function CellField({ start, typedOver, label, close }: { start: string; typedOver: boolean; label: string; close: (text: string | null, how: Leave) => Left }) {
+function CellField({ start, typedOver, label, type, close }: { start: string; typedOver: boolean; label: string; type: (text: string) => void; close: (text: string | null, how: Leave) => Left }) {
   const [draft, setDraft] = useState(start);
   // What the field held when it opened. The row may be given another
   // value while it is open, and the field is as it was against this one.
@@ -279,6 +286,7 @@ function CellField({ start, typedOver, label, close }: { start: string; typedOve
       }}
       onChange={(e) => {
         setDraft(e.currentTarget.value);
+        type(e.currentTarget.value);
         setWrong(false);
       }}
       onBlur={() => leave(draft, "blur")}
@@ -453,6 +461,7 @@ const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, co
                     start={open.initial ?? fieldText(value, format, locale())}
                     typedOver={open.initial !== null}
                     label={label}
+                    type={(text) => cell("type", part, c.key, text)}
                     close={(text, how) => cell("close", part, c.key, text, how)}
                   />
                 ) : null}
@@ -553,7 +562,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
   );
   const [filters, setFilters] = useState<Record<string, unknown>>({});
   const [globalFilter, setGlobalFilter] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [turnedTo, setPageIndex] = useState(0);
+  // The cell that is open, of those that are typed over.
+  const [opened, setOpened] = useState<Opened | null>(null);
+  // What is in its field, once something was typed there.
+  const typing = useRef<string | null>(null);
   // What kind of filter each column gets is read off every row, so it is only
   // worked out for a table that shows filters.
   const filtered = Boolean(props.filters);
@@ -696,15 +709,20 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // A rows patch (a task updating a column) must not bounce the reader to page
   // 1; a page that no longer exists falls back to the last one.
   const pageCount = pageSize ? Math.max(1, Math.ceil(shown.length / pageSize)) : 1;
+  // A row with an open cell can go to another page while someone types in it,
+  // as others come before it. The table goes along, so that the field stays.
+  const openedOn = pageSize && opened ? shown.findIndex((e) => e.id === opened.name) : -1;
+  const pageIndex = openedOn >= 0 ? Math.floor(openedOn / pageSize!) : turnedTo;
   useEffect(() => {
-    if (pageIndex >= pageCount) setPageIndex(pageCount - 1);
-  }, [pageIndex, pageCount]);
+    if (pageIndex !== turnedTo || pageIndex >= pageCount) setPageIndex(Math.min(pageIndex, pageCount - 1));
+  }, [pageIndex, turnedTo, pageCount]);
   const given = useMemo(
     () => (pageSize ? shown.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize) : shown),
     [shown, pageSize, pageIndex],
   );
 
   const body = useRef<HTMLTableSectionElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const headRow = useRef<HTMLTableRowElement>(null);
   // How tall the header that stays over the rows is, filters and all.
   const [head, setHead] = useState(0);
@@ -790,7 +808,6 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // typed and not yet answered by the page, a row's cells by column.
   const editable = Boolean(props.on_edit);
   const typedCols = useMemo(() => (editable ? visible.filter((c) => c.editable).map((c) => c.key) : NONE), [editable, visible]);
-  const [opened, setOpened] = useState<Opened | null>(null);
   const [stopCell, setStopCell] = useState<{ name: string; col: string } | null>(null);
   const [sent, setSent] = useState<Map<string, Record<string, unknown>>>(() => new Map());
   // The last word sent of each cell, so an answer to an older one does
@@ -800,6 +817,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
   const aimedCell = useRef<{ name: string; col: string } | null>(null);
   const cellAt = (at: number, col: string) => rowAt(at)?.querySelector<HTMLElement>(`[data-cell][data-col="${CSS.escape(col)}"]`);
   const goTo = (to: { name: string; col: string }) => {
+    movedAt.current = -Infinity;
     setStopCell(to);
     aimedCell.current = to;
     const at = names.indexOf(to.name);
@@ -817,21 +835,34 @@ export const Table: Renderer = ({ node, props, emit }) => {
     el.focus();
   });
   // A row that went away with its cell open takes the field with it, and
-  // so does one that a long table no longer draws. A row the page took
-  // away takes the keyboard off the page with its field as well: the cell
-  // in its place gets the keyboard, or the last one.
+  // so does one that a long table no longer draws. For a row the page took
+  // away the keyboard is on the table then, and on none of its cells: what
+  // the person is still typing was for that row and for no other.
+  // A new row is given its key as it is stored, which is while the next cell
+  // of it is typed in: it is the row in the same place, by a name that was
+  // not there before. The field goes on in it, with what is in it so far.
   const openedAt = useRef(-1);
-  useEffect(() => {
+  const before = useRef<Set<string>>(new Set());
+  const renamed = (at: number): string | null => (names[at] !== undefined && !before.current.has(names[at]) ? names[at] : null);
+  useLayoutEffect(() => {
     if (!opened) return;
     const at = names.indexOf(opened.name);
     if (at >= view.first && at < view.last) {
       openedAt.current = at;
       return;
     }
+    const again = at < 0 ? renamed(openedAt.current) : null;
+    if (again !== null) {
+      setStopCell({ name: again, col: opened.col });
+      setOpened({ name: again, col: opened.col, initial: typing.current });
+      return;
+    }
     setOpened(null);
+    if (at >= 0) return;
+    onCell.current = null;
     const lost = !document.activeElement || document.activeElement === document.body;
-    const to = Math.min(openedAt.current, names.length - 1);
-    if (at < 0 && lost && to >= 0 && typedCols.includes(opened.col)) goTo({ name: names[to], col: opened.col });
+    if (lost) root.current?.focus({ preventScroll: true });
+    toast.add({ title: t("row_gone"), type: "warning" });
   });
   // The cell the keyboard is on, and its place. A row that goes while the
   // keyboard is on one of its cells would take the keyboard off the page
@@ -840,6 +871,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // keyboard, or the last one. A row that a long table no longer draws is
   // left alone, or the table would scroll back to it.
   const onCell = useRef<{ name: string; col: string; at: number } | null>(null);
+  // When the keyboard was last put on another row that way, and whether the
+  // person was told. What is typed right behind it was meant for the row that
+  // went, up to where the typing stops.
+  const movedAt = useRef(-Infinity);
+  const told = useRef(false);
   useLayoutEffect(() => {
     const was = onCell.current;
     if (!was || opened || aimedCell.current) return;
@@ -849,8 +885,17 @@ export const Table: Renderer = ({ node, props, emit }) => {
     onCell.current = null;
     if (at >= 0 && (at < view.first || at >= view.last)) return;
     const to = at >= 0 ? at : Math.min(was.at, names.length - 1);
-    if (to >= view.first && to < view.last) cellAt(to, was.col)?.focus();
+    if (to >= view.first && to < view.last) {
+      cellAt(to, was.col)?.focus();
+      if (at < 0 && renamed(to) === null) {
+        movedAt.current = performance.now();
+        told.current = false;
+      }
+    }
   });
+  useLayoutEffect(() => {
+    before.current = new Set(entries.map((e) => e.id));
+  }, [entries]);
   const tell = (entry: Entry, name: string, col: string, value: unknown) => {
     const id = `${name}\n${col}`;
     const mine = (said.current.get(id) ?? 0) + 1;
@@ -881,7 +926,12 @@ export const Table: Renderer = ({ node, props, emit }) => {
       setOpened(null);
       return "left";
     }
+    if (what === "type") {
+      typing.current = String(payload);
+      return "left";
+    }
     if (what === "open") {
+      typing.current = typeof payload === "string" ? payload : null;
       setStopCell({ name, col });
       setOpened({ name, col, initial: typeof payload === "string" ? payload : null });
       return "left";
@@ -936,6 +986,13 @@ export const Table: Renderer = ({ node, props, emit }) => {
       if (!to) return;
       e.preventDefault();
       goTo({ name: names[to[0]], col: typedCols[to[1]] });
+      return;
+    }
+    if (performance.now() - movedAt.current < SEES_WITHIN && (e.key.length === 1 || e.key === "Enter" || e.key === "Backspace" || e.key === "Delete")) {
+      e.preventDefault();
+      movedAt.current = performance.now();
+      if (!told.current) toast.add({ title: t("row_gone"), type: "warning" });
+      told.current = true;
       return;
     }
     if (e.key === "Enter" || e.key === "F2") {
@@ -1062,9 +1119,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
         <Input value={globalFilter} onChange={(e) => setGlobalFilter(e.target.value)} placeholder={t("search")} className="max-w-xs" />
       ) : null}
       <div
+        ref={root}
+        tabIndex={editable ? -1 : undefined}
         // One that fills is as high as its rows, up to what the column it is
         // in has left, and scrolls from there.
-        className={cn("mw-scroll overflow-auto rounded-lg border", props.height || props.fill ? "min-h-0" : undefined)}
+        className={cn("mw-scroll overflow-auto rounded-lg border outline-none", props.height || props.fill ? "min-h-0" : undefined)}
         style={props.height ? { maxHeight: typeof props.height === "number" ? `${props.height}px` : String(props.height) } : undefined}
       >
         {/* The box above is the one scroller, both ways, so the header sticks to

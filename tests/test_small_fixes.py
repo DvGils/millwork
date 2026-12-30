@@ -316,8 +316,8 @@ async def test_events_are_handled_in_the_order_they_came_in(
         assert order == ["typed new", "save"]
         # The same for what a tab says about its tabs: the last word stands.
         asked = 0
-        s.event(Event(node=tabs, name="show", payload="c"))
-        s.event(Event(node=tabs, name="show", payload="b"))
+        s.event(Event(node=tabs, name="@show", payload="c"))
+        s.event(Event(node=tabs, name="@show", payload="b"))
         await page.settle()
         assert s._showing == {tabs: "b"}
 

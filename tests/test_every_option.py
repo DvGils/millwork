@@ -28,6 +28,7 @@ ELSEWHERE = {
     **{f"{c}.clear_on_submit": "what Enter leaves behind" for c in ("Input", "Textarea")},
     **{f"Download.{o}": "the file that is saved" for o in ("filename", "content", "mime")},
     **{f"FileUpload.{o}": "which files are taken" for o in ("max_files", "max_size_mb")},
+    "NumberInput.step": "how far an arrow key goes",
     "Floating.resizable": "whether its edges can be pulled",
     "Split.collapsible": "whether a pane can be pulled shut",
     "Tab.id": "what the tab is known by",

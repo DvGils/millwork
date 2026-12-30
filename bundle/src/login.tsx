@@ -39,6 +39,15 @@ export function Login({ boot }: { boot: LoginBoot }) {
   const empty = !(boot.nodes?.[boot.root]?.children.length);
   // Why the last sign-in was refused, until another is tried.
   const [refused, setRefused] = useState(boot.error ?? null);
+  // A page the browser kept as it was still has the name and the password in
+  // it that were typed there, for whoever goes back to it.
+  useEffect(() => {
+    const kept = (e: PageTransitionEvent) => {
+      if (e.persisted) window.location.reload();
+    };
+    window.addEventListener("pageshow", kept);
+    return () => window.removeEventListener("pageshow", kept);
+  }, []);
   useEffect(() => {
     const clear = () => setRefused(null);
     window.addEventListener(ATTEMPT, clear);

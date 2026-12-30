@@ -274,6 +274,11 @@ Tab says it and goes on to the next cell, and Escape leaves the cell as
 it was. Tab goes on from a yes or no as well, so a row can be filled in
 with Tab alone.
 
+A blank row at the end is a way to add one. The next cell of it is often
+typed in before the first one is stored, so a blank row has a key of its
+own, a new one each time, and `on_edit` knows a stored row by the key it
+had as well.
+
 Each row has a key that tells it from the others, and a cell that is
 typed over is one line. A press on a cell opens it, so `on_edit` does
 not go with `on_row_click` or `selection="row"`, where a press is on the

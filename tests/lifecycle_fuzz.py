@@ -988,7 +988,7 @@ class Tab:
             elif self.told.get(node_id) != self.on[node_id]:
                 self.told[node_id] = self.on[node_id]
                 self.say(
-                    {"type": "event", "node": node_id, "name": "show", "payload": self.on[node_id]}
+                    {"type": "event", "node": node_id, "name": "@show", "payload": self.on[node_id]}
                 )
 
     def in_view(self, node_id: str) -> bool:
@@ -1533,7 +1533,7 @@ async def perform(sim: Sim, action: tuple[Any, ...]) -> bool:
         node = tabs[action[2] % len(tabs)]
         world.note("act:lie", tab=tab.label, node=node, open=action[3])
         tab.lied = True
-        tab.say({"type": "event", "node": node, "name": "show", "payload": action[3]})
+        tab.say({"type": "event", "node": node, "name": "@show", "payload": action[3]})
     elif kind == "navigate":
         world.note("act:navigate", tab=tab.label, path=action[2])
         tab.say({"type": "navigate", "path": action[2]})
@@ -1569,7 +1569,7 @@ async def perform(sim: Sim, action: tuple[Any, ...]) -> bool:
         what = "touched" if action[3] else "timed out"
         world.note("act:touch", tab=tab.label, node=mark["id"], what=what)
         payload = {"n": mark["n"], "what": what}
-        tab.say({"type": "event", "node": mark["id"], "name": "mark", "payload": payload})
+        tab.say({"type": "event", "node": mark["id"], "name": "@mark", "payload": payload})
     elif kind == "answer":
         handlers = [h for h in sim.handlers(tab) if "@ask" in h[0] and h[1] == "click"]
         wanted = "/ok" if action[2] else "/cancel"

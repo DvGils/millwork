@@ -6,7 +6,7 @@ import { Slot } from "../render";
 import { useStatus } from "../ws";
 import { HiddenAbove, useHiddenAbove } from "../veil";
 import { t } from "../theme";
-import { store, useMounts, useNode } from "../store";
+import { store, useAnew, useMounts, useNode } from "../store";
 import { has, linkLook } from "../lib";
 import { FieldAround } from "./in-field";
 import { anchorProps, InSidebar } from "./anchor";
@@ -56,8 +56,24 @@ export const Tabs: Renderer = ({ node, props, emit }) => {
   const status = useStatus();
   const mounts = useMounts();
   const track = Boolean(props.track) && !controlled;
+  // Another session knows nothing of the choice that was told to the one
+  // before it, so the tabs go back to where they start. They are pressed for
+  // that, since what is in them stays as it is, and it is no news to anyone.
+  const anew = useAnew();
+  const seen = useRef(anew);
+  const quiet = useRef(false);
   useEffect(() => {
-    if (track && status === "open") emit("show", open);
+    if (seen.current === anew) return;
+    seen.current = anew;
+    if (controlled || !props.on_change || open === first) return;
+    quiet.current = true;
+    const to = tabs.find((id) => String(store.get(id)?.props.id) === first);
+    if (to) strip.current?.querySelector<HTMLElement>(`[data-node="${CSS.escape(to)}"]`)?.click();
+    quiet.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anew]);
+  useEffect(() => {
+    if (track && status === "open") emit("@show", open);
     // `emit` is made anew at every render and always speaks for this node.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track, open, status, mounts]);
@@ -93,7 +109,7 @@ export const Tabs: Renderer = ({ node, props, emit }) => {
         // Also when the tabs move on by themselves, from a tab that was
         // removed or disabled to the first one that can be chosen.
         setOpen(String(v));
-        if (props.on_change) emit("change", v);
+        if (props.on_change && !quiet.current) emit("change", v);
       }}
       // In a row, or in a column that centers what is in it, the tabs would
       // be as wide as their strip. Held to the width there is, the strip

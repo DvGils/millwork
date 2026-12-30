@@ -314,3 +314,72 @@ async def test_a_sidebar_that_starts_closed_can_be_opened() -> None:
         assert await turns(page, f"{state} === 'expanded'")
         # Nothing of it is kept outside the page.
         assert await page.read("document.cookie") == ""
+
+
+async def test_a_sidebar_at_the_right_is_beside_the_page() -> None:
+    app = mw.App("right", public=None, components=None)
+
+    @app.page("/{how}")
+    def home(s: mw.Session) -> ui.Component:
+        how: Any = s.params["how"]
+        side = ui.Sidebar(ui.Text("Side"), side="right", collapsible=how)
+        return ui.Page(side, ui.Card(ui.Text("Body")))
+
+    async with Page(app) as page:
+        for how in ("offcanvas", "none"):
+            await page.go(f"/{how}")
+            every = "[...document.querySelectorAll('p, span, div')]"
+            box = every + ".findLast((e) => {}).getBoundingClientRect()"
+            body = await page.read(box.format("e.dataset.slot === 'card'") + ".right")
+            side = await page.read(box.format("e.textContent === 'Side'") + ".left")
+            assert 0 < body < side
+
+
+async def test_nobody_goes_back_to_a_page_of_someone_else() -> None:
+    async def allow(username: str, password: str) -> bool:
+        return True
+
+    app = mw.App(
+        "desk",
+        public=None,
+        components=None,
+        secret="s" * 32,
+        auth=auth.Auth(
+            [auth.Password(allow)], on_login=lambda i: auth.User(id=i.subject, name=i.subject)
+        ),
+    )
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        assert s.user is not None
+        return ui.Page(ui.Text(f"This is {s.user.name}."), header=ui.Header(title="Desk"))
+
+    async def sign_in(name: str) -> None:
+        assert await turns(page, "!!document.querySelector('input[type=password]')")
+        for field in ("input:not([type=password]):not([type=hidden])", "input[type=password]"):
+            await page.read(f"void document.querySelector('{field}').focus()")
+            await page.tab.call("Input.insertText", text=name)
+        await page.read(
+            "void setTimeout(() => document.querySelector('button[type=submit]').click())"
+        )
+        assert await turns(page, f"{TEXT}.includes('This is {name}.')")
+
+    header = "document.querySelector('header').innerText"
+    async with Page(app) as page:
+        await sign_in("ada")
+        await page.read("document.querySelector('header [aria-haspopup=menu]').click()")
+        await page.rest()
+        await page.read(
+            "void setTimeout(() => [...document.querySelectorAll('[role=menuitem]')]"
+            ".find((e) => e.textContent.includes('Sign out')).click())"
+        )
+        assert await turns(page, "location.pathname === '/_mw/login'")
+        await sign_in("bob")
+        assert "bob" in await page.read(header)
+        for _ in range(3):
+            await page.read("void history.back()")
+            await asyncio.sleep(0.5)
+            # Whatever there is behind it, it is Bob's or nobody's.
+            assert await turns(page, f"!{TEXT}.includes('ada')")
+            typed = "[...document.querySelectorAll('input')].map((e) => e.value).join('')"
+            assert "ada" not in await page.read(typed)

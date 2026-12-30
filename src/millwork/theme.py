@@ -101,6 +101,8 @@ _PATH = re.compile(r"^/(?!/)[A-Za-z0-9._~/-]+$")
 STRINGS: dict[str, str] = {
     "loading": "Loading…",
     "reconnecting": "Reconnecting…",
+    "not_through": "The connection was gone for too long. What you did last may not have come "
+    "through.",
     "session_ended": "This session has ended.",
     "reload": "Reload",
     "other_tab": "This page was opened in another tab.",
@@ -153,11 +155,15 @@ STRINGS: dict[str, str] = {
     "file_not_text": "the file is not text",
     "file_not_accepted": "this type of file is not accepted; expected {expected}",
     "file_failed": "the upload failed",
+    "row_gone": "The row you were typing in is no longer here.",
+    "file_gone": "{name} is no longer there. Choose it again.",
     "file_interrupted": "the upload was interrupted",
     "disconnected": "the connection was lost",
     "file_quota": "the session's file quota is used up",
     "file_space": "the server's file space is used up",
-    "form_changed": "This form has changed too often since it was opened. Load the page again.",
+    "form_changed": "This form has changed since you began. Load the page again.",
+    "form_again": "This form was opened anew and may have changed. What you filled in is still "
+    "here. Look it over and save again.",
     "issue_required": "This is required.",
     "issue_too_short": "At least {n} characters.",
     "issue_too_long": "At most {n} characters.",

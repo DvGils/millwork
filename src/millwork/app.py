@@ -1213,6 +1213,10 @@ class App:
 
     def _html(self, page: str, nonce: str, status: int = 200) -> HTMLResponse:
         headers = {}
+        if self.auth is not None:
+            # A page names who is signed in, and the next person at the same
+            # browser can go back to it.
+            headers["Cache-Control"] = "no-store"
         if self.csp:
             styles, fonts = self.theme.font_sources()
             headers["Content-Security-Policy"] = self.csp.format(

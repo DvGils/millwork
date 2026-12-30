@@ -237,7 +237,12 @@ place for a secret. In a list, a row keeps the hidden values of the row of
 none. A form that is drawn with another `initial` while a person is
 editing it leaves their draft as it is, and the draft is still checked
 against what it was made from. The server keeps the last 16 of a form's
-starts for that.
+starts for that. A draft from before those, or from a session that ended
+while the tab was away, is laid over the form as it is now, and the person
+is asked to look it over and save again. When both sides changed the same
+list it cannot be, and the person is asked to load the page again.
+
+A draft is in the tab, and a reload of the page loses it.
 
 A model that holds itself, such as a folder with a list of folders,
 cannot be a form, since a form is drawn whole. `ui.Form` refuses it and
@@ -254,6 +259,23 @@ of `(pointer, message)` pairs. The form shows each at its field and keeps
 the draft. An issue for a place that has no field of its own, such as
 one tag of a list of tags, is shown at the nearest field above it, and at
 the foot of the form when there is none.
+
+Two people can have the same record open, and the last one to save would
+undo what the other one changed. A hidden field with a version tells them
+apart. It comes back as it was when the draft was begun.
+
+```python
+class Member(BaseModel):
+    version: int = Field(0, json_schema_extra={"hidden": True})
+    name: str
+    city: str = ""
+
+
+def save(s: mw.Session, member: Member) -> None:
+    if member.version != db.version_of(s.params["id"]):
+        raise ui.FormIssues([("", "Someone else changed this meanwhile.")])
+    db.save(member.model_copy(update={"version": member.version + 1}))
+```
 
 A field in a row of a list has two pointers. An issue names one row, so
 it has the row's number, `/groups/1/values`. `labels` and `overrides`

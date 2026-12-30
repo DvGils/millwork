@@ -47,6 +47,9 @@ export function splice(list: unknown, edits: [number, number, unknown[]][]): unk
 // one page to the next: how a sidebar is folded, an assistant's window.
 const STAYS = new Set(["Sidebar", "Assistant"]);
 
+// The controls that hold a choice and nothing else.
+const CHOICES = new Set(["Accordion", "Checkbox", "CheckboxGroup", "ColorPicker", "Combobox", "DatePicker", "MultiSelect", "RadioGroup", "Select", "Slider", "Switch", "ToggleGroup"]);
+
 class Store {
   root: NodeId | null = null;
   title: string | null = null;
@@ -182,6 +185,20 @@ class Store {
     return count;
   }
 
+  // Another session draws this page now, and it begins with nothing it was
+  // told. What a person chose in a control that keeps its own choice was told
+  // to the one before it: a switch that says "only mine" would stand over
+  // everyone's rows. Those go back to where they start. A text that was typed
+  // is work to lose, and stays.
+  anew = 0;
+  startAnew() {
+    this.anew += 1;
+    this.reset([...this.nodes.keys()].filter((id) => {
+      const node = this.nodes.get(id)!;
+      return CHOICES.has(node.type) && Boolean(node.props.on_change) && !("value" in node.props) && !("checked" in node.props);
+    }));
+  }
+
   epoch(id: NodeId): number {
     return this.epochs.get(id) ?? 0;
   }
@@ -257,6 +274,16 @@ export function usePageOf(id: NodeId): number {
     (l) => store.subscribe(id, l),
     () => store.pageOf(id),
     () => store.pageOf(id),
+  );
+}
+
+// How often another session has taken over the page, for a component that
+// puts its own choice back without being drawn anew.
+export function useAnew(): number {
+  return useSyncExternalStore(
+    (l) => store.subscribeRoot(l),
+    () => store.anew,
+    () => store.anew,
   );
 }
 

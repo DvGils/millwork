@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 import millwork as mw
 from millwork import ui
+from millwork.theme import Theme
 
 pytestmark = needs_a_browser
 
@@ -238,3 +239,162 @@ async def test_a_press_on_the_chosen_day_is_a_yes_to_it() -> None:
         assert await turns(page, "!document.querySelector('[role=grid]')")
         assert said in ([], ["2026-03-04"])
         assert "4" in await page.read("document.querySelector('[data-node$=\"/day\"]').innerText")
+
+
+async def test_a_number_is_typed_the_way_the_app_writes_one() -> None:
+    class Reading(BaseModel):
+        amount: float = 0
+        cost: Decimal | None = None
+
+    # The browser is an English one, and the app is not.
+    app = mw.App("nl", public=None, components=None, theme=Theme(locale="nl"))
+    got: list[Any] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(Reading, on_submit=lambda s, v: got.append(v)),
+            ui.NumberInput(key="own", max=30, step=0.5, on_change=lambda s, v: got.append(v)),
+        )
+
+    own = "document.querySelector('[data-node$=\"/own\"] input')"
+    async with Page(app) as page:
+        await fill(page, "/amount", "1.234,5")
+        await fill(page, "/cost", "12.50")
+        await page.read("document.querySelector('form').requestSubmit()")
+        assert await turns(page, "true")
+        await page.rest()
+        assert got == [Reading(amount=1234.5, cost=Decimal("12.5"))]
+        got.clear()
+        await page.read(f"void {own}.focus()")
+        await page.tab.call("Input.insertText", text="1x5")
+        await page.key("Enter", 13)
+        # Nothing that is typed is left out, or it would be another number.
+        assert await page.read(f"[{own}.value, {own}.ariaInvalid]") == ["1x5", "true"]
+        assert got == []
+        await page.read(f"void {own}.select()")
+        await page.tab.call("Input.insertText", text="\u20ac 12,5")
+        await page.key("ArrowUp", 38)
+        assert await page.read(f"{own}.value") == "13"
+        await page.key("ArrowDown", 40)
+        await page.key("ArrowDown", 40)
+        assert await page.read(f"{own}.value") == "12"
+        await page.read(f"void {own}.select()")
+        await page.tab.call("Input.insertText", text="1.2.3")
+        await page.key("Enter", 13)
+        # No number is not nothing, and says so.
+        assert await page.read(f"{own}.ariaInvalid") == "true" and got == []
+        await page.read(f"void {own}.select()")
+        await page.tab.call("Input.insertText", text="7,25")
+        await page.key("Enter", 13)
+        await page.rest()
+        assert got == [7.25]
+
+
+async def test_what_someone_types_is_not_changed_under_their_hands() -> None:
+    app = mw.App("two", public=None, components=None)
+    changed = mw.Signal()
+    held: dict[str, Any] = {"text": "ten", "number": 10}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def store(name: str) -> Any:
+            return lambda s, value: held.update({name: value})
+
+        def send(s: mw.Session, value: str) -> None:
+            held["text"] = ""
+
+        return ui.Page(
+            ui.Input(value=held["text"], key="t", on_change=store("text"), on_submit=send),
+            ui.NumberInput(value=held["number"], key="n", on_change=store("number")),
+        )
+
+    home.connect(lambda s: s.follow(changed))
+
+    def field(key: str) -> str:
+        find = f'[data-node$="/{key}"]'
+        return f"document.querySelector('{find} input, input{find}')"
+
+    async with Page(app) as page:
+        for key, first, name, other, more, whole in (
+            ("t", "twen", "text", "nine", "ty", "twenty"),
+            ("n", "2", "number", 9, "1", 21),
+        ):
+            await page.read(f"void ({field(key)}.focus(), {field(key)}.select())")
+            await page.tab.call("Input.insertText", text=first)
+            await asyncio.sleep(0.5)
+            held[name] = other
+            changed.fire()
+            await page.rest()
+            await page.tab.call("Input.insertText", text=more)
+            assert await page.read(f"{field(key)}.value") == f"{first}{more}"
+            await page.read("document.activeElement.blur()")
+            for _ in range(100):
+                if held[name] == whole:
+                    break
+                await asyncio.sleep(0.02)
+            assert held[name] == whole
+        # Someone who only looked at it sees what there is.
+        await page.read(f"void {field('t')}.focus()")
+        held["text"] = "nine"
+        changed.fire()
+        assert await turns(page, f"{field('t')}.value === 'nine'")
+        # What a handler makes of a text that was sent off shows at once.
+        await page.tab.call("Input.insertText", text=" lives")
+        await page.key("Enter", 13)
+        assert await turns(page, f"{field('t')}.value === ''")
+
+
+async def test_a_new_range_begins_at_any_day() -> None:
+    app = mw.App("range", public=None, components=None)
+    got: list[Any] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        june = (dt.date(2026, 6, 1), dt.date(2026, 6, 30))
+        return ui.Page(
+            ui.DatePicker(range=True, default=june, on_change=lambda s, v: got.append(v))
+        )
+
+    async def day(n: int) -> None:
+        await page.read(
+            f"[...document.querySelectorAll('[role=gridcell] button')]"
+            f".find((b) => b.textContent.trim() === '{n}').click()"
+        )
+        await page.rest()
+
+    is_open = "!!document.querySelector('[role=grid]')"
+    async with Page(app) as page:
+        for days, comes_to in (((20, 10), (10, 20)), ((15, 15), (15, 15))):
+            await page.click("main button, [data-slot=popover-trigger]")
+            assert await turns(page, is_open)
+            await day(days[0])
+            assert await page.read(is_open)
+            await day(days[1])
+            assert await turns(page, f"!{is_open}")
+            assert [str(d)[-2:] for d in got.pop()] == [f"{n}" for n in comes_to] and not got
+
+
+async def test_a_change_counts_that_comes_before_the_next_drawing() -> None:
+    class Line(BaseModel):
+        name: str = ""
+
+    class Order(BaseModel):
+        lines: list[Line] = []
+
+    one = OneForm(lambda **on: ui.Form(Order, **on))
+    async with Page(one.app) as page:
+        # Two presses in one go, on the buttons as they were drawn before
+        # them, which is what a browser does with them that has much to do.
+        twice = (
+            "void ((b) => {{ b.click(); b.click(); }})("
+            "[...document.querySelectorAll('form button')].find((b) => {}))"
+        )
+        await page.read(twice.format("/^add/i.test(b.textContent)"))
+        await page.read(twice.format("/^add/i.test(b.textContent)"))
+        await page.rest()
+        assert len((await one.save(page)).lines) == 4
+        # The second press is on a row that has gone by then.
+        await page.read(twice.format("b.ariaLabel === 'Remove'"))
+        await page.rest()
+        assert len((await one.save(page)).lines) == 3

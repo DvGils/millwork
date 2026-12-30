@@ -4,10 +4,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
-import { Count, grouped, limitOf, PasswordInput } from "./inputs";
+import { Count, grouped, limitOf, PasswordInput, useUnheard } from "./inputs";
+import { NumberField } from "./number-field";
+import { numberOf, written } from "../cell-edit";
 import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
-import { t } from "../theme";
+import { locale, t } from "../theme";
 import { onTopOf, ROW } from "../draft";
 import { emitAsked, getSessionId, onStatus } from "../ws";
 import { formatSize, notTaken, uploadAll, type FileRef } from "./files";
@@ -105,6 +107,7 @@ interface Variant {
 interface Issue {
   pointer: string;
   message: string;
+  code?: string | null;
 }
 
 type Draft = Record<string, unknown>;
@@ -278,7 +281,10 @@ export const Form: Renderer = ({ node, props, emit }) => {
   // The draft as it is now, for what goes on beside the drawing: a file that
   // comes in, and a submit that waited for one.
   const held = useRef<Draft>(start);
-  const [dirty, setDirty] = useState(false);
+  // Whether there is something in it that was changed by hand and not saved.
+  // A change can come between a drawing of the page and what the form makes
+  // of that, so it is known at once and not by the next drawing.
+  const dirty = useRef(false);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -292,6 +298,8 @@ export const Form: Renderer = ({ node, props, emit }) => {
   // as the form has not opened anew since.
   const sent = useRef<Draft>(start);
   const accepted = useRef<Draft | null>(null);
+  // What the draft was begun from, as the form showed it.
+  const begun = useRef<Draft>(start);
   // What was accepted is the page's now, which opens the form with it: an id
   // that a new record got, say. What was changed by hand since stays on top.
   const goOn = () => {
@@ -302,24 +310,40 @@ export const Form: Renderer = ({ node, props, emit }) => {
     if (!draft) return false;
     held.current = draft;
     opened.current = { start: next[START], fields: shapes(schema.fields) };
+    begun.current = next;
     setDraft(held.current);
     return true;
   };
-  useEffect(() => {
-    if (dirty && goOn()) return;
+  // The session does not know any more what the draft was begun from: the tab
+  // was away for so long that it has another one, say. What was changed by
+  // hand is laid on the form as it is now, for the person to look over.
+  const beginAgain = () => {
+    const next = latest.current;
+    if (next[START] === opened.current.start) return false;
+    const draft = onTopOf(next, held.current, begun.current, false);
+    if (!draft) return false;
+    held.current = draft;
+    opened.current = { start: next[START], fields: shapes(schema.fields) };
+    begun.current = next;
+    setDraft(draft);
+    return true;
+  };
+  useLayoutEffect(() => {
+    if (dirty.current && goOn()) return;
     const was = opened.current;
     const fields = shapes(schema.fields);
     const again = start[START] === was.start;
-    if (!dirty && !again) {
+    if (!dirty.current && !again) {
       held.current = start;
       accepted.current = null;
     } else {
       // A field that takes something else now, another model's by the same
       // name say, begins with its own start, unless there is work to lose.
-      const stays = ([name]: [string, unknown]) => dirty || fields[name] === was.fields[name];
+      const stays = ([name]: [string, unknown]) => dirty.current || fields[name] === was.fields[name];
       held.current = { ...start, ...Object.fromEntries(Object.entries(held.current).filter(stays)) };
     }
-    opened.current = { start: dirty ? was.start : start[START], fields };
+    opened.current = { start: dirty.current ? was.start : start[START], fields };
+    if (!dirty.current || again) begun.current = start;
     setDraft(held.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start]);
@@ -363,29 +387,29 @@ export const Form: Renderer = ({ node, props, emit }) => {
 
   const settle = useRef(goOn);
   settle.current = goOn;
+  const renew = useRef(beginAgain);
+  renew.current = beginAgain;
   useEffect(() => {
     const onIssues = (e: Event) => {
       const d = (e as CustomEvent<{ node: string; issues: Issue[] }>).detail;
       if (d.node !== node.id) return;
-      setIssues(d.issues);
+      const again = d.issues.some((i) => i.code === "form_changed") && renew.current();
+      setIssues(again ? [{ pointer: "", message: t("form_again") }] : d.issues);
       setSubmitting(false);
       if (d.issues.length) return;
       accepted.current = sent.current;
-      if (edits.current === sentAt.current) setDirty(false);
+      if (edits.current === sentAt.current) dirty.current = false;
       settle.current();
     };
-    // The page did not take the submit: it is not answered, and what was
-    // filled in can be sent again.
-    const onUnheard = (e: Event) => {
-      if ((e as CustomEvent<{ node: string }>).detail.node === node.id) setSubmitting(false);
-    };
     window.addEventListener("mw:form-issues", onIssues);
-    window.addEventListener("mw:unheard", onUnheard);
     return () => {
       window.removeEventListener("mw:form-issues", onIssues);
-      window.removeEventListener("mw:unheard", onUnheard);
     };
   }, [node.id]);
+
+  // The page did not take the submit: it is not answered, and what was
+  // filled in can be sent again.
+  useUnheard(node.id, "submit", () => setSubmitting(false));
 
   // An issue for a place with no field of its own, one tag of a list of
   // tags or a field the form leaves out, is said at the nearest field above
@@ -417,7 +441,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
     held.current = setAt(held.current, pointer, next(getAt(held.current, pointer))) as Draft;
     edits.current += 1;
     setDraft(held.current);
-    setDirty(true);
+    dirty.current = true;
     // What was said of the places under this one was said of what it held
     // before: the rows of a list that has lost one, the fields of a variant
     // that was swapped for another.
@@ -432,7 +456,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
   const sending = useCallback((files: Promise<boolean>) => {
     const one: Promise<boolean> = files.finally(() => coming.current.delete(one));
     coming.current.add(one);
-    setDirty(true);
+    dirty.current = true;
   }, []);
   const here = useRef(true);
   useEffect(() => {
@@ -573,16 +597,24 @@ function Fields({ fields, base, schemaBase, ctx }: { fields: FieldSpec[]; base: 
 
 // A name for each row of a list that stays with it when a row above it goes,
 // so that what the tab knows of a row, a file on its way to it, goes along.
-function useRowNames(count: number): { names: number[]; drop: (i: number) => void } {
+// `drop` takes a row by its name, and says at which place it was.
+function useRowNames(count: number): { names: number[]; drop: (name: number) => number } {
   const names = useRef<number[]>([]);
   const next = useRef(0);
   while (names.current.length < count) names.current.push(next.current++);
   names.current.length = count;
-  return { names: names.current, drop: (i) => names.current.splice(i, 1) };
+  const drop = (name: number) => {
+    const at = names.current.indexOf(name);
+    if (at >= 0) names.current.splice(at, 1);
+    return at;
+  };
+  return { names: [...names.current], drop };
 }
 
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
 function ListField({ f, pointer, value, ctx }: { f: FieldSpec; pointer: string; value: unknown; ctx: Ctx }) {
-  const items = Array.isArray(value) ? (value as unknown[]) : [];
+  const items = listOf(value);
   const rows = useRowNames(items.length);
   const errors = ctx.issueFor(pointer);
   const Plus = icon("plus");
@@ -609,8 +641,9 @@ function ListField({ f, pointer, value, ctx }: { f: FieldSpec; pointer: string; 
                 size="icon-sm"
                 aria-label={t("remove")}
                 onClick={() => {
-                  rows.drop(i);
-                  ctx.update(pointer, items.filter((__, j) => j !== i));
+                  // By its name, since the list can have changed since it was drawn.
+                  const at = rows.drop(rows.names[i]!);
+                  if (at >= 0) ctx.change(pointer, (now) => listOf(now).filter((__, j) => j !== at));
                 }}
               >
                 {Trash ? <Trash /> : "×"}
@@ -619,7 +652,7 @@ function ListField({ f, pointer, value, ctx }: { f: FieldSpec; pointer: string; 
           </div>
         ))}
         {!ctx.disabled ? (
-          <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => ctx.update(pointer, [...items, itemDefault(f.item)])}>
+          <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => ctx.change(pointer, (now) => [...listOf(now), itemDefault(f.item)])}>
             {Plus ? <Plus /> : null}
             {f.item_label ? t("add_item", { item: f.item_label.toLowerCase(), Item: f.item_label }) : t("add")}
           </Button>
@@ -797,7 +830,7 @@ const refsIn = (value: unknown): FileRef[] => (Array.isArray(value) ? (value as 
 
 // A file field: uploads go to the form's node, named by the field's pointer, and the
 // draft keeps what the upload route answered; the server swaps that for its own record.
-function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSpec; id: string; value: unknown; set: (v: unknown) => void; ctx: Ctx; pointer: string; multiple: boolean }) {
+function FileControl({ f, id, value, ctx, pointer, multiple }: { f: FieldSpec; id: string; value: unknown; ctx: Ctx; pointer: string; multiple: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -844,7 +877,7 @@ function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSp
   const take = (list: FileList | null) => {
     if (list?.length && canAdd) ctx.sending(send(Array.from(list)));
   };
-  const remove = (ref: FileRef) => set(multiple ? files.filter((x) => x.id !== ref.id) : null);
+  const remove = (ref: FileRef) => ctx.change(pointer, (now) => (multiple ? refsIn(now).filter((x) => x.id !== ref.id) : null));
   return (
     <div className="flex flex-col gap-2">
       {files.map((ref) => (
@@ -878,14 +911,6 @@ function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSp
   );
 }
 
-// What is typed into a number field. A number with more digits than a
-// browser can hold goes as it was typed, for the server to read.
-export function readNumber(text: string): number | string | null {
-  if (text === "") return null;
-  const digits = text.replace(/e.*$/i, "").replace(/\D/g, "").replace(/^0+/, "");
-  return digits.length > 15 ? text : Number(text);
-}
-
 // A field of tags holds what was typed for as long as that says the tags it
 // has. A text made from the tags at every key would lose the comma, and with
 // it the way to a second one.
@@ -894,7 +919,7 @@ export function readTags(text: string, numbers: boolean): (string | number)[] {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)
-    .map((s) => (numbers && Number.isFinite(Number(s)) ? (readNumber(s) ?? s) : s));
+    .map((s) => (numbers ? (numberOf(s, "en-US") ?? s) : s));
 }
 
 function TagsInput({ value, numbers, onChange, ...props }: { value: unknown[]; numbers: boolean; onChange: (tags: unknown[]) => void } & Pick<React.ComponentProps<"input">, "id" | "disabled" | "placeholder" | "aria-invalid">) {
@@ -919,24 +944,22 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
   switch (f.widget) {
     case "file":
     case "files":
-      return <FileControl f={f} id={id} value={value} set={set} ctx={ctx} pointer={pointer} multiple={f.widget === "files"} />;
+      return <FileControl f={f} id={id} value={value} ctx={ctx} pointer={pointer} multiple={f.widget === "files"} />;
     case "textarea":
       return counted(f, id, str, <Textarea {...common} {...described(f, id)} value={str} rows={typeof f.rows === "number" ? f.rows : undefined} maxLength={f.max_length} placeholder={f.placeholder ?? undefined} readOnly={ctx.readOnly} onChange={(e) => set(e.target.value || (f.clearable ? null : ""))} />);
     case "password":
       return <PasswordInput {...common} value={str} placeholder={f.placeholder ?? undefined} onChange={(e) => set(e.target.value || (f.clearable ? null : ""))} />;
     case "number":
       return (
-        <Input
+        <NumberField
           {...common}
-          type="number"
-          // As a number it is held against what is typed as a number is, so
-          // "12.0" stays as it is on the way to 12.05.
-          value={typeof value === "number" ? value : str}
+          value={value}
           min={f.min}
           max={f.max}
-          step={f.step ?? (f.integer ? 1 : "any")}
+          step={f.step}
           placeholder={f.placeholder ?? undefined}
-          onChange={(e) => set(readNumber(e.target.value))}
+          readOnly={ctx.readOnly}
+          onNumber={set}
         />
       );
     case "slider": {
@@ -945,7 +968,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
       return (
         <div className="flex items-center gap-3">
           <Slider {...group} value={num} min={min} max={f.max ?? 100} step={f.step ?? 1} disabled={ctx.disabled} onValueChange={(v) => set(Array.isArray(v) ? Number(v[0]) : Number(v))} />
-          <span className="w-10 text-right text-sm tabular-nums text-muted-foreground">{num}</span>
+          <span className="w-10 text-right text-sm tabular-nums text-muted-foreground">{written(num, locale())}</span>
         </div>
       );
     }

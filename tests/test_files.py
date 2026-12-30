@@ -805,18 +805,18 @@ def test_chat_and_form_uploads_take_their_specs_from_the_node(tmp_path: Path) ->
         # No name: the file is still stored, under a placeholder name.
         form_ref = upload(ws, "root/f", None, b"hi", field="/extras")["payload"]
         assert form_ref["name"] == "file"
-        # A chat message only carries files uploaded for that chat.
+        # A chat message only carries files uploaded for that chat, and does
+        # not go without one it names.
         chat_ref = upload(ws, "root/chat", "b.txt", b"yo")["payload"]
-        send(
-            ws,
-            {
-                "type": "event",
-                "node": "root/chat",
-                "name": "message",
-                "payload": {"text": "", "files": [chat_ref, form_ref, {"id": "zz"}, "junk"]},
-            },
-        )
+        message = {"type": "event", "node": "root/chat", "name": "message"}
         session = app.sessions[sid]
+        for other in (form_ref, {"id": "zz", "name": "file"}):
+            send(ws, {**message, "payload": {"text": "", "files": [chat_ref, other]}})
+            assert recv(ws)["args"]["message"] == "file is no longer there. Choose it again."
+            back = recv(ws)["args"]
+            assert back["node"] == "root/chat" and back["payload"]["files"] == [chat_ref, other]
+            assert session.chat("chat").messages == []
+        send(ws, {**message, "payload": {"text": "", "files": [chat_ref, "junk"]}})
         assert recv(ws)["type"] == "patch"
         parts = session.chat("chat").messages[0].parts
         assert [p["filename"] for p in parts] == ["b.txt"] and parts[0]["url"] == ""

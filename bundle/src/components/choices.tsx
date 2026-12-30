@@ -230,6 +230,13 @@ export function DatePickerControl({
   said?: Said;
 }) {
   const [open, setOpen] = useState(false);
+  // The day a new range begins, until the other end is pressed. A calendar
+  // that is closed before that leaves the range as it was.
+  const [first, setFirst] = useState<Date | null>(null);
+  const turn = (open: boolean) => {
+    setFirst(null);
+    setOpen(open);
+  };
   const Cal = icon("calendar");
   const Clear = icon("x");
   const disabledDays: Matcher[] = [];
@@ -244,7 +251,7 @@ export function DatePickerControl({
     : showDate(typeof value === "string" ? value : null);
   const empty = text === "";
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={turn}>
       <div className="relative flex w-full items-center">
         <PopoverTrigger
           render={
@@ -265,15 +272,16 @@ export function DatePickerControl({
           <Calendar
             {...inLocale()}
             mode="range"
-            selected={Array.isArray(value) ? { from: parseIso(value[0]), to: parseIso(value[1]) } : undefined}
+            selected={first ? { from: first, to: undefined } : Array.isArray(value) ? { from: parseIso(value[0]), to: parseIso(value[1]) } : undefined}
             disabled={disabledDays}
             defaultMonth={Array.isArray(value) ? parseIso(value[0]) : undefined}
-            onSelect={(r) => {
-              // A press on the one day there is makes it the whole range.
-              if (!r?.from && !r?.to) return setOpen(false);
-              onChange([toIso(r.from), toIso(r.to)]);
-              // The first click reports a one-day range; the popover stays for the second.
-              if (r.from && r.to && r.from.getTime() !== r.to.getTime()) setOpen(false);
+            onSelect={(_, day) => {
+              // The first press begins a range, whatever there was, and the
+              // second one ends it, at either side. Only then is it one.
+              if (!first) return setFirst(day);
+              const [from, to] = day < first ? [day, first] : [first, day];
+              onChange([toIso(from), toIso(to)]);
+              turn(false);
             }}
           />
         ) : (

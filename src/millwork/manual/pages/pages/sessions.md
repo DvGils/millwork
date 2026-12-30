@@ -141,6 +141,14 @@ grace period. `App(session_grace=300)` sets that in seconds. A tab that
 reconnects within it, after a reload, a sleep or a dropped network, gets
 its session back with everything in it, and no hook runs.
 
+A tab that is back later than that, or after the server was started again,
+gets a new session on the same page. What was typed in a form or a field
+that Python does not own is still there. A switch, a select or another
+choice with a `default` and an `on_change` goes back to its default, since
+Python knows nothing of the choice any more. What the person did while
+there was no connection is not done on the new page, and the tab tells
+them so. Files that were chosen before it have to be chosen again.
+
 Everything includes what the page had open. A sheet or a dialog whose
 `open` is a field of the state is open again after a reload, because the
 state still says so.

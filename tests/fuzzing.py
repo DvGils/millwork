@@ -80,6 +80,8 @@ LINE = """(() => {
       this.heard = { last: 0, due: [] };
       line.open.add(this);
       super.onclose = (e) => this.shut(e);
+      // While the line is off there is no getting through.
+      if (line.off) setTimeout(() => this.drop());
     }
     // One after another, each as late as the line is slow, none past another.
     later(way, ms, what) {

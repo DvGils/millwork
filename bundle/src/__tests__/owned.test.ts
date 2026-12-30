@@ -1,76 +1,106 @@
 import { describe, expect, it } from "vitest";
-import { ANSWERED_WITHIN, answerDue, caughtUp, type Told } from "../owned";
+import { OwnedText } from "../owned";
 
-const key = (value: unknown) => JSON.stringify(value);
-const told = (...values: [unknown, number][]): Told[] => values.map(([v, at]) => ({ key: key(v), at }));
+// A field with the keyboard in it, and what was typed and told.
+function field(held = "", ...told: string[]) {
+  const f = new OwnedText(held);
+  f.enters();
+  const mine = told.map((text) => {
+    f.types();
+    return f.says(text);
+  });
+  return { f, mine };
+}
 
-describe("caughtUp", () => {
-  it("keeps what the field shows when the server answers with what it was told", () => {
-    // "one " was sent at 100, and the answer comes at 160 with "one t" typed.
-    expect(caughtUp(told(["one ", 100]), key("one "), 160)).toEqual({ take: false, told: [] });
+describe("a text the server owns", () => {
+  it("does not go back to what was typed before", () => {
+    const { f } = field("", "a", "ab");
+    f.types();
+    expect(f.hears("a")).toBe(false);
+    expect(f.hears("ab")).toBe(false);
   });
 
-  it("goes on waiting for the answers to what was told after that", () => {
-    const waiting = told(["one ", 100], ["one two ", 400]);
-    expect(caughtUp(waiting, key("one "), 420)).toEqual({ take: false, told: told(["one two ", 400]) });
+  it("shows what the server made of what was typed last", () => {
+    const { f, mine } = field("", " ab");
+    expect(f.hears("AB")).toBe(true);
+    expect(f.answered(mine[0], true)).toBe(false);
+    expect(field("", "4006381333931").f.hears("")).toBe(false);
+    const emptied = field("x", "x,");
+    expect(emptied.f.hears("")).toBe(true);
   });
 
-  it("takes a value the field never told the server", () => {
-    // A handler cleared the field, capped a number, or cut the text short.
-    expect(caughtUp(told(["fast body", 100]), key(""), 150)).toEqual({ take: true, told: [] });
-    expect(caughtUp(told(["100", 100]), key("10"), 150)).toEqual({ take: true, told: [] });
-    expect(caughtUp(told(["0123456789", 100]), key("01234"), 150)).toEqual({ take: true, told: [] });
+  it("keeps someone else's value for when the person is done", () => {
+    const { f, mine } = field("ten", "twen");
+    f.hears("twen");
+    f.answered(mine[0], true);
+    expect(f.hears("nine")).toBe(false);
+    // The person goes on, and that is what counts.
+    f.types();
+    const more = f.says("twenty");
+    expect(f.hears("twenty")).toBe(false);
+    f.answered(more, true);
+    f.hears("nine");
+    // Or leaves, and sees what there is.
+    expect(f.leaves(false)).toBe(true);
+    expect(f.held).toBe("nine");
   });
 
-  it("takes a value that was typed on the way but never sent", () => {
-    // "1", "10" and "100" were typed and only "100" was sent: the 10 that
-    // comes back is the server's.
-    expect(caughtUp(told(["100", 100]), key("10"), 150).take).toBe(true);
+  it("takes any value while nobody is writing", () => {
+    const f = new OwnedText("a");
+    expect(f.hears("b")).toBe(true);
+    f.enters();
+    expect(f.hears("c")).toBe(true);
+    f.types();
+    expect(f.hears("d")).toBe(false);
+    // The text went off with Enter, and the handler empties the field.
+    f.sent();
+    expect(f.hears("")).toBe(true);
   });
 
-  it("takes every value for a control that tells the server nothing here", () => {
-    expect(caughtUp([], key("chosen"), 10)).toEqual({ take: true, told: [] });
+  it("does not let go of what was not told yet", () => {
+    const { f } = field("ten");
+    f.types();
+    expect(f.hears("nine")).toBe(false);
+    expect(f.leaves(false)).toBe(false);
+    expect(f.unsaid).toBe(true);
+    const mine = f.says("2");
+    expect(f.hears("2")).toBe(false);
+    expect(f.answered(mine, true)).toBe(true);
+    expect(f.held).toBe("2");
   });
 
-  it("forgets what was told when no answer came", () => {
-    // The handler kept the value to itself. A button sets that very value
-    // much later, and it is the server's own.
-    const long = 100 + ANSWERED_WITHIN;
-    expect(caughtUp(told(["ab", 100]), key("ab"), long)).toEqual({ take: true, told: [] });
-    expect(caughtUp(told(["ab", 100]), key("ab"), long - 1).take).toBe(false);
-  });
-});
-
-describe("answerDue", () => {
-  it("is not due for the value the server sent last", () => {
-    expect(answerDue([], key("abc"), key("abc"), 10)).toBe(false);
-    expect(answerDue([], key("abc"), key("abcd"), 10)).toBe(true);
-  });
-
-  it("goes by what the server was told since, not by what it sent last", () => {
-    // The field told its text and is emptied at once, as on Enter. The
-    // server's last value was the empty one, and it is about to hold the
-    // text: the empty value it is told next is answered.
-    expect(answerDue(told(["4006381333931", 100]), key(""), key(""), 101)).toBe(true);
-    // Told the same twice in a row, it answers once.
-    expect(answerDue(told(["abc", 100]), key(""), key("abc"), 101)).toBe(false);
+  it("keeps a text that is about to be told, also when the keyboard has left", () => {
+    const { f } = field("ten");
+    f.types(true);
+    expect(f.leaves(false)).toBe(false);
+    expect(f.hears("nine")).toBe(false);
+    const mine = f.says("two");
+    expect(f.hears("two")).toBe(false);
+    expect(f.answered(mine, true)).toBe(true);
+    expect(f.held).toBe("two");
+    // One that is told to nobody makes way.
+    const own = field("ten").f;
+    own.types();
+    own.leaves(false);
+    expect(own.hears("nine")).toBe(true);
   });
 
-  it("forgets what was told when no answer came", () => {
-    const long = 100 + ANSWERED_WITHIN;
-    expect(answerDue(told(["abc", 100]), key(""), key(""), long)).toBe(false);
-    expect(answerDue(told(["abc", 100]), key(""), key("abc"), long)).toBe(true);
+  it("goes by the server once the keyboard has left, when it had its say", () => {
+    const refused = field("5", "50");
+    expect(refused.f.leaves(false)).toBe(false);
+    expect(refused.f.answered(refused.mine[0], true)).toBe(true);
+    // Not when the handler raised.
+    const raised = field("5", "50");
+    raised.f.leaves(false);
+    expect(raised.f.answered(raised.mine[0], false)).toBe(false);
   });
 
-  it("makes the two values of an entry and its clearing both remembered", () => {
-    const first = answerDue([], key(""), key("4006381333931"), 100);
-    const waiting = told(["4006381333931", 100]);
-    const second = answerDue(waiting, key(""), key(""), 100);
-    expect([first, second]).toEqual([true, true]);
-    // The server answers with the text and then with the empty value, and
-    // the field keeps what was typed since through both.
-    const afterText = caughtUp([...waiting, ...told(["", 100])], key("4006381333931"), 220);
-    expect(afterText).toEqual({ take: false, told: told(["", 100]) });
-    expect(caughtUp(afterText.told, key(""), 280)).toEqual({ take: false, told: [] });
+  it("is still being written in when the window comes back", () => {
+    const { f, mine } = field("ten", "twen");
+    f.hears("twen");
+    f.answered(mine[0], true);
+    expect(f.leaves(true)).toBe(false);
+    f.enters();
+    expect(f.hears("nine")).toBe(false);
   });
 });

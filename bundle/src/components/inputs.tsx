@@ -13,8 +13,10 @@ import { has, inRange, placed } from "../lib";
 import { icon } from "../icons";
 import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { typedOption } from "./typed-option";
-import { answerDue, caughtUp, type Told } from "../owned";
-import { t } from "../theme";
+import { OwnedText } from "../owned";
+import { locale, t } from "../theme";
+import { numberOf, written } from "../cell-edit";
+import { NumberText } from "./number-field";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
 import {
   Select as UiSelect,
@@ -37,7 +39,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { asOf, emit as wsEmit, emitAsked, holdBack, request, spot, type Ongoing } from "../ws";
+import { asOf, emit as wsEmit, emitAsked, holdBack, request, spot, type Lost, type Ongoing } from "../ws";
 import { Label } from "@/components/ui/label";
 
 interface Opt {
@@ -100,94 +102,80 @@ export function PasswordInput({ className, type: _type, ...props }: React.Compon
 // A draft kept here. Controlled: the server's value is taken over whenever it
 // changes (by content, so a value rebuilt on every render does not loop) and
 // what the user does in between stays until then. Uncontrolled: the draft
-// starts at `initial` and is the component's own. A field that shows what is
-// typed before the server has it calls `tell` with each value it sends, so
-// that the server's answer to it does not wipe out what was typed since.
-// `giveUp` shows the server's value again and waits for no answer any more.
-export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: T) => void, (v: T) => void, () => void] {
+// starts at `initial` and is the component's own.
+export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: T) => void] {
   const [draft, setDraft] = useState<T>(controlled ? value : initial);
   const key = JSON.stringify(value);
   const seen = useRef(key);
-  const told = useRef<Told[]>([]);
   useEffect(() => {
     if (!controlled || seen.current === key) return;
     seen.current = key;
-    const next = caughtUp(told.current, key, performance.now());
-    told.current = next.told;
-    if (next.take) setDraft(value);
+    setDraft(value);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlled, key]);
-  const tell = useCallback(
-    (v: T) => {
-      const sent = JSON.stringify(v);
-      const now = performance.now();
-      // What the server holds already it will not send back.
-      if (controlled && answerDue(told.current, seen.current, sent, now)) told.current.push({ key: sent, at: now });
-    },
-    [controlled],
-  );
-  const held = useRef(value);
-  held.current = value;
-  const giveUp = useCallback(() => {
-    told.current = [];
-    setDraft(held.current);
-  }, []);
-  return [draft, setDraft, tell, giveUp];
+  return [draft, setDraft];
 }
 
-// A text that the server owns and did not take. The field keeps what is
-// typed for as long as the keyboard is in it, since the next letter may make
-// it right. Once the keyboard has left and the page has had the last word on
-// what was typed, the field shows what the server holds. Without that word
-// the text stays: when the handler raised or left the storing to work that
-// still runs, when the connection went away, and in a field that tells the
-// server nothing as it is typed in. It is never lost to a mishap.
-export function useTurnedDown(node: string, owned: boolean, giveUp: () => void) {
-  const inside = useRef(false);
-  // The changes made by hand, counted: how many there were, up to which one
-  // the page has had its say, and up to which one the field went by that.
-  const typed = useRef(0);
-  const judged = useRef(0);
-  const settled = useRef(0);
-  const last = useRef<{ mine: number; through: boolean } | null>(null);
-  const settle = () => {
-    if (inside.current || judged.current !== typed.current || settled.current === typed.current) return;
-    settled.current = typed.current;
-    giveUp();
+// The same for a text that is typed, which says a change at a time while the
+// person goes on typing. `onServer` hears when the server's value has taken
+// the place of what was typed.
+export function useOwnedText(node: string, controlled: boolean, value: string, initial: string, onServer?: () => void) {
+  const [draft, setDraft] = useState(controlled ? value : initial);
+  const [own] = useState(() => new OwnedText(value));
+  const settle = (taken: boolean) => {
+    if (!taken) return;
+    setDraft(own.held);
+    onServer?.();
   };
+  useEffect(() => {
+    if (controlled) settle(own.hears(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlled, value]);
   return {
-    typing: () => {
-      typed.current += 1;
+    current: draft,
+    own,
+    show: setDraft,
+    // `due` when it is told in a moment.
+    type: (next: string, due = false) => {
+      own.types(due);
+      setDraft(next);
     },
-    say: (payload: unknown) => {
-      if (!owned) return wsEmit(node, "change", payload);
-      const told = { mine: typed.current, through: false };
-      last.current = told;
-      void emitAsked(node, "change", payload).then((through) => {
-        if (!through) return;
-        told.through = true;
-        judged.current = Math.max(judged.current, told.mine);
-        settle();
-      });
+    say: (text: string, payload: unknown = text) => {
+      const mine = own.says(text);
+      if (!controlled) return wsEmit(node, "change", payload);
+      void emitAsked(node, "change", payload).then((through) => settle(own.answered(mine, through)));
     },
-    // The field holds again what it last said, so there is nothing to say:
-    // the word on that goes for this change too.
-    again: () => {
-      const told = last.current;
-      if (!told) return;
-      told.mine = typed.current;
-      if (told.through) judged.current = Math.max(judged.current, told.mine);
-    },
-    onFocus: () => {
-      inside.current = true;
-    },
-    // A window that loses the keyboard leaves it in the field, for when the
-    // person comes back.
-    onBlur: (e: React.FocusEvent) => {
-      inside.current = document.activeElement === e.currentTarget;
-      settle();
-    },
+    onFocus: () => own.enters(),
+    onBlur: (e: React.FocusEvent) => settle(own.leaves(document.activeElement === e.currentTarget)),
   };
+}
+
+// A field that is emptied as its text is sent. When nobody heard it, the text
+// is put back, unless there is another one in the field by then.
+export function usePutBack(node: string, empties: boolean, current: string, put: (text: string) => void) {
+  const live = useRef(current);
+  live.current = current;
+  useUnheard(node, "submit", (lost) => {
+    if (!empties || live.current !== "" || typeof lost.payload !== "string") return;
+    live.current = lost.payload;
+    lost.back = true;
+    put(lost.payload);
+  });
+}
+
+// What a component does when an event of its own came to nothing: the page
+// did not take it, or it was for a session that has ended.
+export function useUnheard(node: string, name: string, then: (lost: Lost) => void) {
+  const live = useRef(then);
+  live.current = then;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const { detail } = e as CustomEvent<Lost>;
+      if (detail.node === node && detail.name === name) live.current(detail);
+    };
+    window.addEventListener("mw:unheard", on);
+    return () => window.removeEventListener("mw:unheard", on);
+  }, [node, name]);
 }
 
 // A field that says a whole list, of which a person changes one part at a
@@ -410,9 +398,13 @@ export function Count({ id, length, max }: { id?: string; length: number; max?: 
 // (debounced); an uncontrolled one keeps its draft and emits the same way.
 export const Textarea: Renderer = ({ node, props, emit }) => {
   const controlled = has(props, "value");
-  const [current, setDraft, tell, giveUp] = useOwned<string>(controlled, String(props.value ?? ""), String(props.default ?? ""));
-  const { typing, say, onFocus, onBlur } = useTurnedDown(node.id, controlled, giveUp);
+  const { current, own, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, String(props.value ?? ""), String(props.default ?? ""));
   const later = useDebounced(typeof props.debounce_ms === "number" ? props.debounce_ms : 250);
+  const change = (next: string) => {
+    type(next);
+    if (props.on_change) say(next);
+  };
+  usePutBack(node.id, Boolean(props.clear_on_submit), current, change);
   const max = limitOf(props.max_length);
   const countId = useId();
   const counted = Boolean(props.counter);
@@ -443,28 +435,19 @@ export const Textarea: Renderer = ({ node, props, emit }) => {
       className={cn(props.autosize ? "field-sizing-content min-h-[min(60dvh,max(4rem,calc(var(--rows)*1lh+1rem+2px)))]" : "resize-y", counted ? cn("grow", rest) : (props.cls as string))}
       onChange={(e) => {
         const next = e.target.value;
-        setDraft(next);
-        typing();
-        if (props.on_change)
-          later(() => {
-            tell(next);
-            say(next);
-          });
+        type(next, Boolean(props.on_change));
+        if (props.on_change) later(() => say(next));
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && props.on_submit) {
           later.flush();
           emit("submit", current);
+          own.sent();
           if (props.clear_on_submit) {
             // Emptied here and now, for the next entry: a handler that
             // cleared the value would do it a round trip later, on top of
             // what was typed meanwhile.
-            setDraft("");
-            typing();
-            if (props.on_change) {
-              tell("");
-              say("");
-            }
+            change("");
           }
         }
       }}
@@ -482,64 +465,58 @@ export const Textarea: Renderer = ({ node, props, emit }) => {
 export const NumberInput: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
   const said = useInField();
-  const [current, setDraft, tell, giveUp] = useOwned<string>(
-    controlled,
-    props.value === null || props.value === undefined ? "" : String(props.value),
-    typeof props.default === "number" ? String(props.default) : "",
-  );
-  const parse = (s: string): number | null => {
-    if (s === "") return null;
-    const n = Number(s);
-    return Number.isNaN(n) ? null : n;
-  };
-  // Enter reports, and so does leaving the field with something typed in it.
   // The value the server last heard is not sent again, so Enter and then Tab
-  // is one change, not two.
-  const sent = useRef<number | null | undefined>(undefined);
-  // What was typed and not reported yet. Someone else's number can take its
-  // place on the screen, and is not the person's to report.
-  const mine = useRef<string | null>(null);
+  // is one change, not two. Once the server's own value is there the same
+  // number may be tried again.
+  const sent = useRef<number | string | null | undefined>(undefined);
+  const [wrong, setWrong] = useState(false);
+  const { current, own, show, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, written(props.value, locale()), written(props.default, locale()), () => {
+    sent.current = undefined;
+    setWrong(false);
+  });
   useEffect(() => {
     sent.current = undefined;
   }, [props.value]);
-  const { typing, say, again, onFocus, onBlur } = useTurnedDown(node.id, controlled, () => {
-    // The same number may be tried again.
-    sent.current = undefined;
-    giveUp();
-  });
   const start = controlled ? props.value : props.default;
+  const min = typeof props.min === "number" ? props.min : undefined;
+  const max = typeof props.max === "number" ? props.max : undefined;
+  // Enter reports, and so does leaving the field with something typed in it.
   const report = () => {
-    mine.current = null;
-    if (!props.on_change) return;
-    const typed = parse(current);
-    const value = inRange(typed, props.min, props.max, typeof start === "number" ? start : null);
-    if (value !== typed) setDraft(String(value));
-    if (sent.current !== undefined && sent.current === value) return again();
-    sent.current = value;
-    // As the server's value reads here: a number as text, none as no text.
-    tell(value === null ? "" : String(value));
-    say(value);
+    const read = numberOf(current, locale());
+    setWrong(read === undefined);
+    if (!props.on_change || read === undefined) return current;
+    const value = typeof read === "string" ? read : inRange(read, props.min, props.max, typeof start === "number" ? start : null);
+    const text = value === read ? current : written(value, locale());
+    if (text !== current) type(text);
+    if (sent.current !== undefined && sent.current === value) own.repeats();
+    else {
+      sent.current = value;
+      // As the server's value reads here, once it comes back.
+      say(written(value, locale()), value);
+    }
+    return text;
   };
   return (
     <div className={cn("flex items-center gap-2", props.cls as string)} data-press="">
-      <UiInput
+      <NumberText
         {...said}
-        type="number"
-        value={current}
-        min={typeof props.min === "number" ? props.min : undefined}
-        max={typeof props.max === "number" ? props.max : undefined}
+        text={current}
+        min={min}
+        max={max}
         step={typeof props.step === "number" ? props.step : undefined}
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
         disabled={Boolean(props.disabled)}
         autoFocus={Boolean(props.autofocus)}
-        onChange={(e) => {
-          mine.current = e.target.value;
-          setDraft(e.target.value);
-          typing();
+        aria-invalid={wrong || said["aria-invalid"] || undefined}
+        onText={(next) => {
+          type(next);
+          setWrong(false);
         }}
         onFocus={onFocus}
         onBlur={(e) => {
-          if (mine.current === current) report();
+          const text = own.unsaid ? report() : current;
+          const read = numberOf(text, locale());
+          if (read !== undefined) show(written(read, locale()));
           onBlur(e);
         }}
         onKeyDown={(e) => {

@@ -267,10 +267,11 @@ async def event(s: Session[Any], event: Event) -> None:
         if s.of_another_page(event):
             s._unheard(event, "was on the page that was left")
             return
-        if event.name == "show":
+        # The two the bundle says of itself, by names no component can use.
+        if event.name == "@show":
             s.shown(event)
             return
-        if event.name == "mark":
+        if event.name == "@mark":
             s.marked(event)
             return
         if s.kept_part(event.node) is not None:

@@ -753,7 +753,7 @@ async def test_a_submit_that_came_too_late_can_be_sent_again(tmp_path: Path) -> 
     # The form was disabled in front of it. It waits for no answer any more.
     assert session.state.done == ["once"]
     told = [m["args"] for m in wire.messages if m.get("name") == "unheard"]
-    assert told == [{"node": "root/form"}]
+    assert told == [{"node": "root/form", "event": "submit"}]
     await over(session)
 
 

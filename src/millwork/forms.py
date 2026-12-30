@@ -863,6 +863,20 @@ def files_in(value: Any) -> dict[str, Any]:
     return found
 
 
+def file_dicts(draft: Any, at: str = "") -> list[tuple[str, dict[str, Any]]]:
+    """The files in a draft as the tab sent them, and where each is, as a
+    pointer."""
+    if isinstance(draft, dict):
+        if _FILE_KEYS <= set(draft) and isinstance(draft.get("id"), str):
+            return [(at, draft)]
+        inside = [(str(k).replace("~", "~0").replace("/", "~1"), v) for k, v in draft.items()]
+    elif isinstance(draft, list):
+        inside = [(str(n), v) for n, v in enumerate(draft)]
+    else:
+        return []
+    return [found for k, v in inside for found in file_dicts(v, f"{at}/{k}")]
+
+
 def resolve_files(draft: Any, lookup: Callable[[str], Any]) -> Any:
     """Replace the tab's file dicts in a draft by what ``lookup`` returns for their id.
 

@@ -433,6 +433,7 @@ function begin(e: ReactPointerEvent<HTMLElement>, list: string, group: string | 
     window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("touchmove", noScroll);
     window.removeEventListener("blur", onBlur);
+    window.removeEventListener("dragstart", noText, true);
     document.removeEventListener("selectstart", noSelect);
     window.clearTimeout(hold);
     pressing = false;
@@ -549,6 +550,9 @@ function begin(e: ReactPointerEvent<HTMLElement>, list: string, group: string | 
   };
   // A press that carries a row marks no text on its way.
   const noSelect = (ev: Event) => ev.preventDefault();
+  // Nor does it carry the text that was marked before it, which a browser
+  // makes a drag of its own.
+  const noText = (ev: Event) => ev.preventDefault();
   // The window is left with a row held, for another one say.
   const onBlur = () => {
     if (!drag?.settled) end(true);
@@ -565,6 +569,7 @@ function begin(e: ReactPointerEvent<HTMLElement>, list: string, group: string | 
   window.addEventListener("pointercancel", onCancel);
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("blur", onBlur);
+  window.addEventListener("dragstart", noText, true);
   document.addEventListener("selectstart", noSelect);
   if (resting) {
     window.addEventListener("touchmove", noScroll, { passive: false });

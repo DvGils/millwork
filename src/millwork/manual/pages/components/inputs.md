@@ -56,7 +56,9 @@ the value. A slider follows the drag, and goes back when the handler
 kept the old value.
 
 A text field keeps what is typed for as long as the keyboard is in it, so
-that typing is never undone halfway. When the keyboard leaves an `Input`,
+that typing is never undone halfway. A value that changes elsewhere
+meanwhile, by a colleague say, waits until the person is done, and counts
+when they typed nothing after it. When the keyboard leaves an `Input`,
 a `Textarea` or a `NumberInput` whose `on_change` turned the text down,
 the field shows Python's value again. `s.reset(key)` puts it back at once.
 The text stays where nobody turned it down, which is when the handler
@@ -284,7 +286,11 @@ ui.Textarea(
 
 `ui.NumberInput` takes a number within `min` and `max`, stepping by `step`,
 with an optional `suffix`. It reports on blur and on Enter, and a number
-typed outside the range becomes its nearest end then.
+typed outside the range becomes its nearest end then. The arrow keys go a
+step up or down. A number is typed the way the theme's `locale` writes
+one, 12,5 where the comma is the decimal mark, whatever language the
+browser is in. The number fields of a form and the filters of a table do
+the same.
 
 ```python live
 ui.Row(

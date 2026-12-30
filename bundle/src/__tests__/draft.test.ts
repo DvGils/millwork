@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { onTopOf } from "../draft";
+import { onTopOf, ROW } from "../draft";
 
 describe("a draft that was saved while it was filled in", () => {
   it("takes what the page made of it, and keeps what was changed since", () => {
@@ -34,5 +34,29 @@ describe("a draft that was saved while it was filled in", () => {
     const next = { "@start": "b", rows: [{ "@row": 0, n: "a" }, { "@row": 1, n: "z" }], tags: ["x", "y"] };
     expect(onTopOf(next, { ...sent, tags: ["x", "q"] }, sent)).toEqual({ ...next, tags: ["x", "q"] });
     expect(onTopOf(next, { ...sent, rows: [{ n: "b" }] }, sent)).toBeNull();
+  });
+});
+
+describe("a draft on a start that someone else made", () => {
+  const line = (n: number, id: number, name: string, amount: number) => ({ [ROW]: n, id, name, amount });
+  const was = { city: "Utrecht", lines: [line(0, 1, "Apples", 1), line(1, 2, "Bread", 1)] };
+  const held = { city: "Utrecht", lines: [{ ...was.lines[0], amount: 19 }, was.lines[1]] };
+
+  it("keeps a change to a row when the rows are the same ones", () => {
+    const now = { city: "Gouda", lines: was.lines };
+    expect(onTopOf(now, held, was, false)).toEqual({ city: "Gouda", lines: held.lines });
+  });
+
+  it("does not put it on another row", () => {
+    const now = { city: "Utrecht", lines: [line(0, 2, "Bread", 1), line(1, 3, "Dates", 1)] };
+    expect(onTopOf(now, held, was, false)).toBeNull();
+    // A list that nobody touched here is as it is there.
+    expect(onTopOf(now, { ...was, city: "Gouda" }, was, false)).toEqual({ city: "Gouda", lines: now.lines });
+  });
+
+  it("knows a file by what it is, and takes it from the session there is", () => {
+    const file = (id: string) => ({ id, name: "a.txt", size: 1, mime: "text/plain" });
+    const at = (id: string, note: string) => ({ lines: [{ [ROW]: 0, slip: file(id), note }] });
+    expect(onTopOf(at("new", ""), at("old", "typed"), at("old", ""), false)).toEqual(at("new", "typed"));
   });
 });

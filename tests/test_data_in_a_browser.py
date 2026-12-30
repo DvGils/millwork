@@ -168,3 +168,181 @@ async def test_a_row_is_not_moved_to_where_it_cannot_be_seen() -> None:
                 break
             await asyncio.sleep(0.02)
         assert moves == ["list-c"]
+
+
+async def test_typing_in_a_row_stays_with_that_row() -> None:
+    app = mw.App("rows", public=None, components=None)
+    changed = mw.Signal()
+    rows = [{"id": n, "amount": 100.0 * n} for n in range(1, 5)]
+    got: list[tuple[Any, Any]] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Table(
+                rows=rows,
+                columns=["id", ui.Column(key="amount", format="number", editable=True)],
+                page_size=2,
+                on_edit=lambda s, edit: got.append((edit.key, edit.value)),
+            )
+        )
+
+    home.connect(lambda s: s.follow(changed))
+    cell = "document.querySelectorAll('tbody [data-cell]')[{}]"
+    async with Page(app) as page:
+        # Another row comes before it, and it goes on to the next page.
+        await page.read(f"void {cell.format(1)}.focus()")
+        await page.key("F2", 113)
+        await page.tab.call("Input.insertText", text="9")
+        rows.insert(0, {"id": 0, "amount": 0.0})
+        changed.fire()
+        assert await turns(page, "document.body.innerText.includes('2 / 3')")
+        await page.tab.call("Input.insertText", text="8.5")
+        await page.key("Enter", 13)
+        await page.rest()
+        assert got == [(2, 98.5)]
+        # The row itself goes.
+        got.clear()
+        await page.read(f"void {cell.format(0)}.focus()")
+        await page.key("F2", 113)
+        await page.tab.call("Input.insertText", text="7")
+        del rows[2]
+        changed.fire()
+        assert await turns(page, "document.body.innerText.includes('is no longer here')")
+        for key in "85":
+            await page.tab.call("Input.dispatchKeyEvent", type="keyDown", key=key, text=key)
+        await page.key("Enter", 13)
+        await page.rest()
+        assert got == []
+
+
+async def test_a_row_is_dragged_from_within_a_marked_text() -> None:
+    app = mw.App("marked", public=None, components=None)
+    moves: list[tuple[Any, int]] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        rows = [ui.Card(ui.Text(f"Card {k}"), key=k) for k in "abc"]
+        return ui.Page(
+            ui.Sortable(*rows, key="list", on_move=lambda s, m: moves.append((m.key, m.to)))
+        )
+
+    async with Page(app) as page:
+
+        async def pull(start: tuple[float, float], end: tuple[float, float]) -> None:
+            mouse = "Input.dispatchMouseEvent"
+            press = {"button": "left", "clickCount": 1}
+            await page.tab.call(mouse, type="mousePressed", x=start[0], y=start[1], **press)
+            for n in range(1, 9):
+                x, y = (a + (b - a) * n / 8 for a, b in zip(start, end, strict=True))
+                await page.tab.call(mouse, type="mouseMoved", x=x, y=y, button="left", buttons=1)
+                await asyncio.sleep(0.02)
+            await page.tab.call(mouse, type="mouseReleased", x=end[0], y=end[1], **press)
+            await page.rest()
+
+        row = "[data-sortable-row$='/{}']"
+        grips = [await page.middle(f"{row.format(k)} [data-sortable-grip]") for k in "abc"]
+        words = await page.read(
+            "(() => { const r = [...document.querySelectorAll('[data-sortable-row] *')]"
+            ".findLast((e) => e.textContent === 'Card a').getBoundingClientRect();"
+            " return [r.x + 2, r.y + r.height / 2]; })()"
+        )
+        await pull((words[0], words[1]), (words[0] + 30, grips[2][1]))
+        assert "Card b" in await page.read("getSelection().toString()")
+        await pull(grips[1], (grips[1][0], grips[2][1] + 10))
+        assert moves == [("b", 2)]
+
+
+async def test_a_chart_fits_the_sheet_it_is_printed_on() -> None:
+    app = mw.App("print", public=None, components=None)
+    rows = [{"month": n, "kwh": n} for n in range(12)]
+    charts = [chart(rows, x="month", y="kwh") for chart in (ui.BarChart, ui.LineChart)]
+    pie = ui.PieChart(rows[1:4], x="month", y="kwh")
+    app.page("/")(lambda s: ui.Page(*charts, pie))
+    box = """(() => {
+      const at = (e) => e.getBoundingClientRect();
+      return [...document.querySelectorAll('.recharts-responsive-container')].map((c) => {
+        const drawing = at(c.querySelector('.recharts-wrapper > .recharts-surface'));
+        const fits = drawing.right <= at(c).right + 1 && drawing.bottom <= at(c).bottom + 1;
+        return [drawing.width > 100 && drawing.height > 100, fits];
+      });
+    })()"""
+    async with Page(app) as page:
+        assert await turns(page, "document.querySelectorAll('.recharts-surface').length >= 3")
+        await page.tab.call("Emulation.setEmulatedMedia", media="print")
+        # It is still drawn for a window that is wider than the sheet, since
+        # no script is told of the sheet.
+        await page.read(
+            "for (const e of document.querySelectorAll('.recharts-wrapper, .recharts-surface'))"
+            " { e.style.width = '3000px'; e.setAttribute('width', 3000); }"
+        )
+        assert await page.read(box) == [[True, True]] * 3
+
+
+async def test_a_new_row_is_filled_in_while_it_is_stored() -> None:
+    app = mw.App("new", public=None, components=None)
+    rows: list[dict[str, Any]] = [{"id": 1, "name": "Tea", "price": 2.0}, {"id": "a"}]
+    changed = mw.Signal()
+    got: list[Any] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        async def store(s: mw.Session, edit: ui.CellEdit) -> None:
+            await asyncio.sleep(0.3)
+            got.append((edit.key, edit.column, edit.value))
+            row = next(r for r in rows if r["id"] == edit.key)
+            row[edit.column] = edit.value
+            if edit.key == "a":
+                row["id"] = 2
+                rows.append({"id": "b"})
+            changed.fire()
+
+        name = ui.Column(key="name", editable=True)
+        price = ui.Column(key="price", format="number", editable=True)
+        return ui.Page(ui.Table(rows=rows, columns=[name, price], on_edit=store))
+
+    home.connect(lambda s: s.follow(changed))
+
+    async def keys(text: str) -> None:
+        for key in text:
+            await page.tab.call("Input.dispatchKeyEvent", type="keyDown", key=key, text=key)
+            await asyncio.sleep(0.12)
+
+    cell = "document.querySelectorAll('tbody [data-cell]')[{}]"
+    async with Page(app) as page:
+        await page.read(f"void {cell.format(2)}.focus()")
+        await keys("Jam")
+        await page.key("Tab", 9)
+        await keys("1250")
+        await page.key("Enter", 13)
+        for _ in range(100):
+            if len(got) == 2:
+                break
+            await asyncio.sleep(0.02)
+        assert got == [("a", "name", "Jam"), (2, "price", 1250)]
+        # Someone else takes the row away as the keyboard is on it, and what
+        # is typed for it goes to no other row.
+        await page.rest()
+        got.clear()
+        await page.read(f"void {cell.format(1)}.focus()")
+        del rows[0]
+        changed.fire()
+        assert await turns(page, "!document.body.innerText.includes('Tea')")
+        await keys("1234567")
+        await page.key("Enter", 13)
+        assert await turns(page, "document.body.innerText.includes('is no longer here')")
+        await page.rest()
+        assert got == []
+
+
+async def test_a_filter_takes_a_number_below_zero() -> None:
+    app = mw.App("minus", public=None, components=None)
+    rows = [{"id": n, "balance": b} for n, b in enumerate([-20, -5, 0, 12.5])]
+    columns = [ui.Column(key="balance", format="number")]
+    app.page("/")(lambda s: ui.Page(ui.Table(rows=rows, columns=columns, filters=True)))
+    async with Page(app) as page:
+        await page.read("void document.querySelectorAll('thead input')[1].focus()")
+        for key in "-5":
+            await page.tab.call("Input.insertText", text=key)
+        assert await page.read("document.querySelectorAll('thead input')[1].value") == "-5"
+        assert await turns(page, f"{CELLS}.join() === '-20,-5'")

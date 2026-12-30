@@ -10,10 +10,23 @@ export const ROW = "@row";
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const plain = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 
+// The files in it by what they are, since another session has the same file
+// under another id.
+function nameless(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(nameless);
+  if (!plain(v)) return v;
+  if (FILE.every((k) => k in v)) return FILE.slice(1).map((k) => v[k]);
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, nameless(x)]));
+}
+const FILE = ["id", "name", "size", "mime"];
+
 // The draft put on the next start. What still is as it was accepted is as
 // that start has it. Null when the rows of a list cannot be told apart any
-// more, since the page has more or fewer of them than were sent.
-export function onTopOf(next: Row, draft: Row, accepted: Row): Row | null {
+// more, since the page has more or fewer of them than were sent. After a
+// save, `own`, a row is the one at its place: the page answers with the rows
+// it was sent. In a start that came about in another way they can be other
+// rows, so a list has to be as it was.
+export function onTopOf(next: Row, draft: Row, accepted: Row, own = true): Row | null {
   let known = true;
 
   const put = (held: unknown, was: unknown, now: unknown): unknown => {
@@ -28,7 +41,7 @@ export function onTopOf(next: Row, draft: Row, accepted: Row): Row | null {
   };
 
   const rows = (held: unknown[], was: unknown[], now: unknown[]): unknown[] => {
-    if (was.length !== now.length) {
+    if (was.length !== now.length || !(own || same(nameless(was), nameless(now)))) {
       known = false;
       return held;
     }

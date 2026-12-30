@@ -40,6 +40,7 @@ from millwork.forms import (
     START,
     Issue,
     Stray,
+    file_dicts,
     files_in,
     offered,
     resolve_files,
@@ -103,6 +104,14 @@ class Want:
     others come from the tab, a link or the back button, or from outside."""
     asked: int | None = None
     """What the tab that asked for it calls it."""
+
+
+def _of_the_app(path: str) -> None:
+    if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://|//", path):
+        raise ValueError(
+            f"{path!r} is not a page of this app, which is where a session goes: "
+            "a ui.Link or a ui.Button with that href leads to another site"
+        )
 
 
 @dataclass
@@ -404,10 +413,18 @@ class Session[S]:
         ``s.query.get("view", "all")`` is one value, the last when the name
         comes more than once, and ``s.query.getlist("tag")`` is every value
         of a name. Each is text as the address spelled it, decoded, and it is
-        whatever the person typed there, to be checked like any input."""
-        if self._query is None or self._query[0] != self.path:
-            asked = QueryParams(self.path.split("#", 1)[0].partition("?")[2])
-            self._query = (self.path, asked)
+        whatever the person typed there, to be checked like any input.
+
+        In a handler it is that of the address the page is on its way to,
+        when a handler before it went to the same page with another query.
+        Three filters that are ticked in a row each add their own."""
+        path = self.path
+        if self._wanted and context.current() is self and context.visit() is not None:
+            going = self._wanted[-1].path
+            if marks.bare(going) == marks.bare(path):
+                path = going
+        if self._query is None or self._query[0] != path:
+            self._query = (path, QueryParams(path.split("#", 1)[0].partition("?")[2]))
         return self._query[1]
 
     @property
@@ -716,6 +733,9 @@ class Session[S]:
     def want(self, path: str, asked: int | None = None) -> asyncio.Future[None]:
         """Ask for another page. The future is done when the session is on
         it, or has given up on getting there."""
+        own = context.current() is self
+        if own:
+            _of_the_app(path)
         done: asyncio.Future[None] = self._loop.create_future()
         if self.over:
             done.set_result(None)
@@ -727,7 +747,7 @@ class Session[S]:
                 self.post(ServerError(message=self.text("too_many_actions"), fatal=False))
             done.set_result(None)
             return done
-        self._wanted.append(Want(path, done=done, own=context.current() is self, asked=asked))
+        self._wanted.append(Want(path, done=done, own=own, asked=asked))
         # Work that asks for another page goes there with it: what it
         # says from here on is not for the page it began on.
         context.on_visit(None)
@@ -1013,9 +1033,13 @@ class Session[S]:
         if event.name == "move" and (node is None or node.type == "Sortable"):
             self.command("moved", node=event.node)
         # A form waits for an answer to its submit, and can be sent again
-        # once it hears that there is none coming.
-        if event.name == "submit" and (node is None or node.type == "Form"):
-            self.command("unheard", node=event.node)
+        # once it hears that there is none coming. A field and a chat that
+        # were emptied as their text was sent put it back.
+        sends = {"submit": ("Form", "Input", "Textarea"), "message": ("Chat",)}
+        if event.name in sends and (node is None or node.type in sends[event.name]):
+            # With the text, for the field that was emptied as it was sent.
+            text = {} if node is not None and node.type == "Form" else {"payload": event.payload}
+            self.command("unheard", node=event.node, event=event.name, **text)
         # A component of the app's own waits to hear of an event it sent,
         # and is told at once of one that reached no handler.
         if event.tag is not None:
@@ -1025,7 +1049,9 @@ class Session[S]:
         """An instruction to the tab: toast, navigate, clipboard."""
         if name == "form_issues":
             # Kept for the page as data, which says what a form shows.
-            if args.get("issues"):
+            # What the tab lays right itself is said once.
+            again = any(i.get("code") == "form_changed" for i in args.get("issues") or ())
+            if args.get("issues") and not again:
                 self._form_issues[str(args.get("node"))] = list(args["issues"])
             else:
                 self._form_issues.pop(str(args.get("node")), None)
@@ -1395,22 +1421,31 @@ class Session[S]:
             return
         thread = self.chat(component.key)
         thread.limit = component.max_messages
-        if thread.busy:
-            self.toast(self.text("wait_for_reply"), tone="warning")
-            return
         payload = event.payload if isinstance(event.payload, dict) else {}
         text = str(payload.get("text") or "").strip()
+        if thread.busy:
+            self.toast(self.text("wait_for_reply"), tone="warning")
+            # The second of two presses on a suggestion has been answered.
+            asked = next((m for m in reversed(thread.messages) if m.role == "user"), None)
+            if asked is None or {"type": "text", "text": text} not in asked.parts:
+                self._let_go(event)
+            return
         if len(text) > component.max_chars:
             self.toast(self.text("message_too_long"), tone="warning")
+            self._let_go(event)
             return
-        ids = [d.get("id") for d in payload.get("files") or [] if isinstance(d, dict)]
-        files = [
-            ref
-            for i in ids
-            if isinstance(i, str)
-            and (ref := self.files.get(i)) is not None
-            and ref.node == event.node
-        ]
+        files: list[FileRef] = []
+        for sent in payload.get("files") or []:
+            if not isinstance(sent, dict):
+                continue
+            ref = self.files.get(str(sent.get("id")))
+            if ref is None or ref.node != event.node:
+                # Not without it: what is asked can be about that file.
+                name = str(sent.get("name") or "")
+                self.toast(self.text("file_gone", name=name), tone="warning")
+                self._let_go(event)
+                return
+            files.append(ref)
         if component.attachments is not None:
             files = files[: component.attachments.max_files]
         # A command is a message on its own: one that takes no words is sent
@@ -2770,7 +2805,18 @@ class Session[S]:
             # is not kept any more, so what they hold unshown is not known.
             said = Issue(pointer="", message=self.text("form_changed"), code="form_changed")
             return None, [said], sent
-        draft = resolve_files(sent, self._form_file(node, initial))
+        lookup = self._form_file(node, initial)
+        # One the form itself opened with is the app's to know of.
+        own = {file["id"] for _, file in file_dicts(initial)}
+        gone = [
+            self._file_gone(at, str(file["name"]))
+            for at, file in file_dicts(sent)
+            if file["id"] not in own and lookup(file["id"]) is None
+        ]
+        if gone:
+            # Shown in the tab still, from the session before this one say.
+            return None, gone, sent
+        draft = resolve_files(sent, lookup)
         instance: BaseModel | None = None
         issues: list[Issue] = []
         if isinstance(spec, Mapping):
@@ -2790,6 +2836,9 @@ class Session[S]:
         # it counts as what reading its client costs.
         self.app.pace(self.client or "?").took(time.perf_counter() - began)
         return instance, issues, draft
+
+    def _file_gone(self, at: str, name: str) -> Issue:
+        return Issue(pointer=at, message=self.text("file_gone", name=name), code="file_gone")
 
     def _form_file(self, node: str, initial: Any) -> Callable[[str], Any]:
         """A lookup for the files a form's draft refers to: uploaded for that

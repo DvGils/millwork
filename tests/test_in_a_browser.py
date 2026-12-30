@@ -3974,7 +3974,7 @@ async def test_the_cells_of_a_table_are_typed_over_by_the_mouse_and_the_keyboard
         assert await page.read(on) == ["BUTTON", "hours", "2"]
         # A row that the page takes away while one of its cells is open
         # takes what was typed with it, and leaves the keyboard on the
-        # cell that took its place.
+        # table: the rest of what is typed is for no other row.
         await page.click(cell(1, "stage"))
         await page.tab.call("Input.insertText", text="Closing")
         await page.key("Enter", 13)
@@ -3987,7 +3987,7 @@ async def test_the_cells_of_a_table_are_typed_over_by_the_mouse_and_the_keyboard
         await page.rest()
         assert await page.read("document.querySelectorAll('tbody tr').length") == 2
         assert await page.read(last) == "0.stage='Closing'"
-        assert await page.read(on) == ["BUTTON", "hours", "2"]
+        assert await page.read(on) == ["DIV", "", ""]
 
 
 class Taken(BaseModel):
@@ -6055,8 +6055,8 @@ async def test_a_field_that_is_only_passed_through_says_nothing() -> None:
             await page.read("document.activeElement.blur()")
         await asyncio.sleep(0.5)
         assert said == []
-        # What was typed is said on leaving. What someone else put in its
-        # place before that is not.
+        # What was typed is said on leaving. A number that someone else puts
+        # there meanwhile does not take its place.
         await page.read(f"{field('number')}.select()")
         await page.tab.call("Input.insertText", text="7")
         await page.read("document.activeElement.blur()")
@@ -6065,14 +6065,26 @@ async def test_a_field_that_is_only_passed_through_says_nothing() -> None:
                 break
             await asyncio.sleep(0.02)
         assert said == [("number", 7)]
+        # The page did not take it.
+        assert await turns(page, f"{field('number')}.value === '5'")
         await page.read(f"{field('number')}.select()")
         await page.tab.call("Input.insertText", text="8")
         held["number"] = 20
         changed.fire()
-        assert await turns(page, f"{field('number')}.value === '20'")
+        await page.rest()
+        assert await page.read(f"{field('number')}.value") == "8"
         await page.read("document.activeElement.blur()")
-        await asyncio.sleep(0.3)
-        assert said == [("number", 7)]
+        assert await turns(page, "true")
+        await page.rest()
+        assert said == [("number", 7), ("number", 8)]
+        # And a number of someone else's shows where nothing was typed.
+        await page.read(f"{field('number')}.focus()")
+        held["number"] = 30
+        changed.fire()
+        assert await turns(page, f"{field('number')}.value === '30'")
+        await page.read("document.activeElement.blur()")
+        await page.rest()
+        assert len(said) == 2
 
 
 async def test_a_form_can_be_filled_in_and_sent_while_it_is_being_saved() -> None:

@@ -286,7 +286,11 @@ class AForm(Stage):
         option = saying("[role=option]", kind.capitalize())
         assert await p.until(f"!!{option}", 3), "the select of a type does not open"
         await asyncio.sleep(0.15)
-        assert await p.press(option), f"{kind} is not there to press"
+        if not await p.press(option):
+            # It moved away under the mouse, as a file came in above it.
+            await p.key("Escape", 27)
+            await p.until("!document.querySelector('[role=option]')", 2)
+            return
         await p.until("!document.querySelector('[role=option]')", 2)
         own = {"email": "address", "phone": "number"}[kind]
         self.way = {"kind": kind, "name": self.way["name"], own: ""}
@@ -344,6 +348,9 @@ class AForm(Stage):
                 continue
             where[name] = file if name == "slip" else [*where[name], file]
         self.coming.clear()
+        self.shown = await p.read(
+            "document.querySelector('form').innerText.replace(/\\n+/g, ' | ')"
+        )
         return there
 
     def has(self, where: dict[str, Any]) -> bool:
@@ -390,8 +397,12 @@ class AForm(Stage):
                 break
             # What was sent as the line was cut can be lost, and the button is
             # there to be pressed again.
-            if n % 50 == 49 and self.world.cuts != cuts and await p.press(button):
-                cuts = self.world.cuts
+            # And a file that was lost with the line stops the form, which says so.
+            if n % 50 == 49:
+                lost = "document.body.innerText.includes('the connection was lost')"
+                if self.world.cuts != cuts or await p.read(lost):
+                    cuts = self.world.cuts
+                    await p.press(button)
             await asyncio.sleep(0.02)
         else:
             said = await p.read(
@@ -403,6 +414,8 @@ class AForm(Stage):
             got, wanted = self.plain(self.got[0]), self.wanted()
             for name in wanted:
                 self.expect(f"the handler got {name}", got[name], wanted[name])
+            if any(got[name] != wanted[name] for name in wanted):
+                self.wrong.append(f"before Save the form read {self.shown}")
         # The form takes the next once it has been told.
         await p.until("!document.querySelector('form button[type=submit]').disabled", 5)
 
@@ -435,7 +448,7 @@ class Shared(BaseModel):
 SHOWS = {
     "line": "e.querySelector('input').value",
     "note": "e.querySelector('textarea').value",
-    "number": "e.querySelector('input').value",
+    "number": "((v) => (v === '' ? v : String(Number(v))))(e.querySelector('input').value)",
     "switch": "e.querySelector('[role=switch]').ariaChecked",
     "check": "e.querySelector('[role=checkbox]').ariaChecked",
     "select": "e.querySelector('[data-slot=select-value]').textContent",
@@ -570,6 +583,9 @@ class LiveFields(Stage):
             return
         was = await p.read(f"{field}.value")
         await p.type(text)
+        if over and text and was == text:
+            # The same over the same is no change, and says nothing.
+            return
         # Someone else can be writing meanwhile, so what is meant is only
         # known where the field was typed over.
         self.meant[name] = text if over else was + text
@@ -590,7 +606,9 @@ class LiveFields(Stage):
         """What someone else wrote may not have been on the screen when the
         person pressed, and then what they meant is not known."""
         up, down = await p.read("[line.up, line.down]")
-        if time.monotonic() - self.written.get(name, 0) < (up + down) / 1000 + 1:
+        # What was on its way as the line was cut takes longer.
+        late = 4 if self.world.cut_at > self.written.get(name, 0) - 1 else 1
+        if time.monotonic() - self.written.get(name, 0) < (up + down) / 1000 + late:
             self.meant.pop(name, None)
 
     async def do_set(self, p: Person, name: str, wood: str) -> None:
@@ -775,7 +793,9 @@ class ABoard(Stage):
     async def do_drag(self, p: Person, card: str, hops: list[tuple[str, float]], ends: str) -> None:
         # What was asked before is through first, for this to be told from it.
         await self.settled(p)
-        self.others = 0.0
+        # What someone else did a moment ago may not be on the screen yet.
+        if time.monotonic() - self.others > 2:
+            self.others = 0.0
         start = await p.at(self.grip(card))
         if start is None:
             return
@@ -814,6 +834,15 @@ class ABoard(Stage):
         if ends == "let go":
             before[source].remove(card)
             before[gap[0]].insert(gap[1], card)
+            # It waits for the moves before it, which can have been on a slower
+            # line than there is now.
+            for _ in range(150):
+                if self.lists == before or self.others > 0:
+                    break
+                await asyncio.sleep(0.02)
+            if self.others > 0:
+                self.others = 0.0
+                return
         self.expect(
             f"{card} was let go at {gap} ({ends}, {self.moves - moves} moves)", self.lists, before
         )

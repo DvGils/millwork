@@ -4,12 +4,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../theme", () => ({ applyTheme: vi.fn(), theme: () => ({ stamp: "blue" }), t: (k: string) => k }));
-vi.mock("../store", () => ({ store: { mount: vi.fn(), patch: vi.fn(), reset: vi.fn(), get: vi.fn() } }));
+vi.mock("../store", () => ({ store: { mount: vi.fn(), patch: vi.fn(), reset: vi.fn(), startAnew: vi.fn(), get: vi.fn() } }));
 vi.mock("../custom", () => ({ invalidate: vi.fn() }));
 vi.mock("../tailwind-runtime", () => ({ ensureTailwindRuntime: vi.fn(() => Promise.resolve()), needsRuntime: () => false, runtimeLoaded: () => true }));
 vi.mock("../components/markdown", () => ({ preloadMarkdown: vi.fn(() => Promise.resolve()), needsMarkdown: () => false, markdownLoaded: () => true }));
 vi.mock("../scroll", () => ({ keepScrollInHistory: vi.fn(), restoreScroll: vi.fn(), scrollFromHistory: () => 0, watchScroll: vi.fn() }));
-vi.mock("@/components/ui/toast", () => ({ toast: { add: vi.fn() } }));
+vi.mock("@/components/ui/toast", () => ({ toast: { add: vi.fn(), close: vi.fn() } }));
 
 class FakeSocket {
   static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;

@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 from pydantic import BaseModel
@@ -1719,3 +1720,45 @@ async def test_what_a_reply_or_a_thread_says_of_a_component_is_of_its_page() -> 
                     break
                 await asyncio.sleep(0.01)
             assert "focus" in said(page) and page.session.path == "/result"
+
+
+async def test_filters_that_are_ticked_in_a_row_each_add_their_own() -> None:
+    app = mw.App("filters", public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def add(name: str) -> Any:
+            def handler(s: mw.Session, on: bool) -> None:
+                s.navigate(f"/?{urlencode({**dict(s.query), name: '1'})}")
+
+            return handler
+
+        return ui.Page(*(ui.Checkbox(key=k, label=k, on_change=add(k)) for k in "abc"))
+
+    @home.connect
+    async def load(s: mw.Session) -> None:
+        await asyncio.sleep(0.05)
+
+    async with TestApp(app).open("/") as page:
+        for key in "abc":
+            page.session.event(Event(node=f"root/{key}", name="change", payload=True, visit=1))
+        for _ in range(200):
+            if page.session.path == "/?a=1&b=1&c=1" and page.session.ready:
+                break
+            await asyncio.sleep(0.01)
+        assert page.session.path == "/?a=1&b=1&c=1"
+
+
+async def test_a_session_goes_to_pages_of_its_own_app() -> None:
+    app = mw.App("own", public=None, components=None)
+    app.page("/")(lambda s: ui.Page(ui.Button("Go", key="go", on_click=go)))
+
+    def go(s: mw.Session, _: None) -> None:
+        for path in ("https://example.org/a", "//example.org"):
+            with pytest.raises(ValueError, match=r"is not a page of this app.*ui\.Link"):
+                s.navigate(path)
+        s.navigate("/?back=https://example.org")
+
+    async with TestApp(app).open("/") as page:
+        await page.click("go")
+        assert page.session.path == "/?back=https://example.org"

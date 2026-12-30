@@ -114,12 +114,62 @@ minor versions, and a release says so here when it did.
 - **A press on the day a `ui.DatePicker` holds keeps that day.** It emptied
   the picker, also a required one. `clearable=True` gives a picker a button
   to empty it.
+- **A `ui.DatePicker(range=True)` begins a new range with the first press.**
+  The second one ends it, and only then is `on_change` called. A press
+  moved one end of the range there was, so a later start could not be
+  given, and `on_change` got a range of one day on the way.
+- **A number field is a text field to the browser.** It takes a number as
+  the theme's `locale` writes one, in any browser. An English browser left
+  out the comma of 12,5 and made it 125. Once the keyboard has left it, the
+  field shows how the number was read. The arrow keys still go a step up
+  and down, and the two small arrows at its end are gone.
+- **A choice goes back to its default when its session is lost.** A tab that
+  was away for longer than `session_grace`, or while the server was started
+  again, gets a new session, and a switch, a select, tabs or another control
+  with a `default` and an `on_change` starts over with it. It stood as it was
+  while Python knew nothing of it, so a switch could say something else than
+  the list under it. Text that was typed stays.
+- **`s.navigate` to another site raises.** It showed "Page not found". A
+  link or a button with that `href` leads there.
 - **The filter of a percent column takes the number that is shown.** 80 is
   80%, as in a cell that is typed over, and `on_filter` gets 0.8 for it. It
   took 0.8 for 80% and passed on what was typed.
 
 ### Bug fixes
 
+- A tab that comes back to a new session, after a long sleep or a restart
+  of the server, says when something the person did last may not have come
+  through, and puts back a text that was sent off. It dropped both without
+  a word.
+- A draft that was begun in a session that has ended can be saved. It is
+  laid over the form as it is now, and the person looks it over and saves
+  again. Every save was refused until the page was loaded again, which lost
+  the draft, and it still is when both sides changed the same list.
+- A row that is added to a form or taken out of it, and a file that has just
+  arrived in it, stay when that happens in the same moment as another change
+  or as the page is drawn again. One of the two was lost.
+- A file that went with its session is asked for again. A form was saved
+  without it while it showed the file, and a chat message was sent without
+  its attachment.
+- A text or number field keeps what is typed in it when its value changes
+  elsewhere. The new value took its place, and the rest of the typing was
+  put behind that.
+- What is typed in a cell of a table is for its own row. When someone else
+  removed that row, the rest of the typing opened the cell of the row next
+  to it and Enter saved it there. A row that goes to another page of the
+  table takes the table with it while its cell is open.
+- A filter of a list in a table goes on showing what was chosen when the
+  last row that had it changes.
+- `s.query` in a handler is that of the address the page is on its way to,
+  so three filters that are ticked in a row each count. One was lost while
+  the page before it was still connecting.
+- Going back after signing out shows no page of the one who was signed in,
+  and no name or password that was typed in the login page.
+- An event that a component of the app's own calls `mark` or `show` arrives.
+- A row of a `ui.Sortable` that lies in a marked text can be dragged.
+- A chart fits the sheet it is printed on. Its last part was cut off.
+- `ui.Sidebar(side="right")` is at the right, with the page beside it. In
+  the dark, a primary button in a sidebar has the color it has elsewhere.
 - A form with a `SecretStr` keeps the secret when something else in it is
   saved. It was replaced by the asterisks it is shown as.
 - A model inside a form shows what the model has for a field that `initial`

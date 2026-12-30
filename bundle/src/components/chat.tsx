@@ -8,7 +8,8 @@ import type { Renderer } from "../render";
 import { Boundary, Render } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
-import { safeUrl } from "../lib";
+import { namesAnd, safeUrl } from "../lib";
+import { useUnheard } from "./inputs";
 import { fileType, runsNothing } from "../ws";
 import { rest, sent, useLiveReply } from "../replies";
 import { droppedFiles, notTaken, upload, uploadAll, useFileUrl } from "./files";
@@ -709,6 +710,32 @@ function Composer({
     setText("");
     setFiles([]);
   }, [text, files, busy, disabled, uploading, onSend, command]);
+  // A message that nobody heard is put back, unless another one is being
+  // written by then. Its files were with the session, and are gone when that
+  // has ended.
+  const without = (all: FileRefWire[]) => (all.length ? `${namesAnd(all.map((f) => f.name))}: ${t("disconnected")}` : null);
+  const empty = useRef(true);
+  empty.current = !text && !files.length;
+  useUnheard(node, "message", (lost) => {
+    const was = lost.payload as { text: string; files: FileRefWire[]; command: string | null };
+    if (!empty.current) return;
+    empty.current = false;
+    lost.back = true;
+    setText(was.text);
+    setCommand(was.command);
+    if (lost.ended) setError(without(was.files));
+    else setFiles(was.files);
+  });
+  useEffect(() => {
+    const on = () => {
+      if (!files.length) return;
+      setFiles([]);
+      setError(without(files));
+    };
+    window.addEventListener("mw:files-gone", on);
+    return () => window.removeEventListener("mw:files-gone", on);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files]);
 
   // What the chat's tools may do, under the same limits as the paperclip.
   // A tool can hold on to this while a reply comes and goes, a recorder say,
