@@ -18,13 +18,14 @@ before, as they were when it last showed.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import enum
 import functools
 import inspect
 import time
 import types
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import PurePath
 from typing import (
     TYPE_CHECKING,
@@ -37,7 +38,7 @@ from typing import (
 )
 
 from pydantic import BaseModel, ConfigDict, field_validator
-from pydantic_core import to_jsonable_python
+from pydantic_core import PydanticSerializationError, to_json, to_jsonable_python
 
 from millwork import context
 from millwork.deprecation import Renamed, Renames, adopt_old_names, move_old_names
@@ -892,6 +893,41 @@ def shown_bytes(value: bytes | bytearray | memoryview) -> str:
         return f"{len(raw)} bytes"
 
 
+def sendable(value: Any) -> Any:
+    """A value that goes to a tab as it is, or as near to it as can be sent:
+    bytes as a page shows them, and half of a character that takes two, which
+    is no text, as a question mark. What cannot be sent at all raises."""
+    if isinstance(value, Iterator):
+        # It can be read once, and is sent more often than that.
+        value = list(value)
+    try:
+        to_json(value)
+        return value
+    except (PydanticSerializationError, UnicodeError):
+        made = _near(value)
+        try:
+            to_json(made)
+        except (PydanticSerializationError, UnicodeError) as exc:
+            raise TypeError(f"this {type(value).__name__} cannot be sent to a page: {exc}") from exc
+        return made
+
+
+def _near(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode()
+    if isinstance(value, bytes | bytearray | memoryview):
+        return shown_bytes(value)
+    if isinstance(value, BaseModel):
+        return _near(value.model_dump())
+    if isinstance(value, Mapping):
+        return {_near(k) if isinstance(k, str) else k: _near(v) for k, v in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        return [_near(v) for v in value]
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _near(dataclasses.asdict(value))
+    return value
+
+
 def wire_value(value: Any) -> Any:
     """Turn a prop value into JSON-ready data."""
     # The plain types first, by exact type: most of what a page sends is these,
@@ -925,6 +961,29 @@ def wire_value(value: Any) -> Any:
         return to_jsonable_python(value)
     except Exception as exc:
         raise TypeError(f"cannot send a {type(value).__name__} as a prop") from exc
+
+
+# A browser's numbers are floats, and past this one they skip whole numbers.
+WHOLE = 2**53 - 1
+
+
+class Whole(str):
+    """A whole number that a browser cannot hold, written out for the wire.
+    It is told from a text by its type, on this side of the wire alone."""
+
+    __slots__ = ()
+
+
+def exact(value: Any) -> Any:
+    """Data for the wire with each whole number that a browser cannot hold
+    written out, so that an id of 64 bits is shown, and comes back, as it is."""
+    if type(value) is int:
+        return value if -WHOLE <= value <= WHOLE else Whole(value)
+    if type(value) is dict:
+        return {k: exact(v) for k, v in value.items()}
+    if type(value) is list:
+        return [exact(v) for v in value]
+    return value
 
 
 def diff(old: Tree | None, new: Tree) -> list[PatchOp]:

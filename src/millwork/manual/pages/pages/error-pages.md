@@ -23,6 +23,26 @@ the session connects and the hook runs, so a crawler sees the status and a
 reader sees the page. [Sessions](/pages/sessions) describes the hook
 itself.
 
+## What goes while someone looks at it
+<!-- keywords: deleted record, revoked, lost access, permission withdrawn, page function raises -->
+
+`connect` runs once, as the page is opened. A record that is deleted after
+that, or a right that is taken away, is for the page function to see, which
+runs for every drawing. It draws something else then:
+
+```python
+@app.page("/orders/{number:int}")
+def order(s):
+    order = orders.get(s.params["number"])
+    if order is None or not may_read(s.user, order):
+        return ui.Page(ui.Text("This order is not here any more."))
+    return ui.Page(...)
+```
+
+An exception from the page function is a failure of the app, `mw.NotFound`
+and `mw.Forbidden` included. The page stays as it was last drawn, and its
+handlers still run.
+
 ## The app's own pages
 
 Without any app code the framework's own pages are shown, in the same

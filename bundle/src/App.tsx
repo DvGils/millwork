@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Render } from "./render";
+import { Questions, Render } from "./render";
 import { useRoot } from "./store";
 import { closedReason, onStatus, type Status } from "./ws";
 import { Toaster } from "@/components/ui/toast";
@@ -32,12 +32,13 @@ function Connected() {
         // inert blocks clicks, keys and focus, and hides it from assistive tech.
         <div inert={ended || undefined}>
           <Render id={root} />
+          <Questions root={root} />
         </div>
       ) : (
         <Splash status={status} />
       )}
       {status === "reconnecting" && root ? (
-        <div className="fixed bottom-3 right-3 rounded-md border bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-sm print:hidden">
+        <div className="pointer-events-none fixed right-3 bottom-3 z-[70] rounded-md border bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-sm max-sm:top-2 max-sm:right-1/2 max-sm:bottom-auto max-sm:translate-x-1/2 print:hidden">
           {t("reconnecting")}
         </div>
       ) : null}

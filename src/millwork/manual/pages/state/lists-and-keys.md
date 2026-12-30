@@ -80,6 +80,11 @@ each field caps what can be typed with `max_length`, which is the shape
 of any list a visitor can grow: a page that renders on every keystroke
 should not be asked to render a thousand cards.
 
+A handler gets what was bound when the page was drawn. So bind what says
+which entry it is, an id for instance, and read what can change from
+`s.state` in the handler. Text that someone types right before a press is in
+the state by then, and not in what was bound.
+
 ## Keys
 <!-- keywords: name a component, show and hide, conditional, visibility -->
 
@@ -88,9 +93,10 @@ keyed node keeps its browser-side state when the tree around it changes,
 whether that is what was typed, which tab is open or where a list is
 scrolled. A list of keyed rows that gets reordered moves the rows instead
 of redrawing them. Siblings without keys are told apart by position, which
-is right for a fixed layout and wrong for a list built from data. The
-second click of a double click on a row's Delete lands on the next row
-when the rows have no keys.
+is right for a fixed layout and wrong for a list built from data.
+
+A row that goes makes room for the next one, so the second click of a double
+click on its Delete can land on that. A Delete with `confirm=` asks first.
 
 ```python live
 from pydantic import BaseModel
@@ -153,3 +159,9 @@ Everything is kept when the path is the same and only its query changed.
 A list that should stay as it is while the detail beside it changes
 keeps which one is chosen in state and stays on its page, and a draft
 that should outlive its page is kept in state too.
+
+The fields of such a detail need the id of the record in their `key`, as in
+`key=f"note-{order.id}"`. Without it the field of one record is the field of
+the next one, and what is typed while the next one is on its way is stored
+there. One key on the component around them, a `ui.Stack` or a `ui.Card`,
+does it for all of them.

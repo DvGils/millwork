@@ -5,11 +5,12 @@
 import { locale, t } from "../theme";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
 import type { Renderer } from "../render";
-import { Render } from "../render";
+import { Boundary, Render } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
-import { safeUrl } from "../lib";
-import { fileType, runsNothing } from "../ws";
+import { namesAnd, safeUrl } from "../lib";
+import { useReturned, useUnheard } from "./inputs";
+import { emitAsked, fileType, runsNothing } from "../ws";
 import { rest, sent, useLiveReply } from "../replies";
 import { droppedFiles, notTaken, upload, uploadAll, useFileUrl } from "./files";
 import { seenRunning, type Part, type UIMessage } from "../stream";
@@ -57,7 +58,9 @@ interface Tools {
   edit: boolean;
   actions: ActionSpec[];
   busy: boolean;
+  max?: number;
   emit: (name: string, payload?: unknown) => void;
+  change: (id: string, text: string) => void;
 }
 
 // The reading aids a Chat asked for; each is off unless its prop is set.
@@ -196,7 +199,7 @@ export const Chat: Renderer = ({ node, props, emit }) => {
 
   const sendMessage = (text: string, files: FileRefWire[], command: string | null) => {
     if (!props.on_message || busy) return;
-    emit("message", { text, files, command });
+    void emitAsked(node.id, "message", { text, files, command }, text);
     sent(node.id);
   };
 
@@ -213,7 +216,9 @@ export const Chat: Renderer = ({ node, props, emit }) => {
     actions: props.on_action && Array.isArray(props.actions) ? (props.actions as ActionSpec[]) : [],
     // A disabled chat starts no reply: no message, no edit and no second try.
     busy: busy || Boolean(props.disabled),
+    max: typeof props.max_chars === "number" ? props.max_chars : undefined,
     emit,
+    change: (id, text) => void emitAsked(node.id, "edit", { id, text }, text),
   };
   // Only the latest answer can be regenerated: an earlier one would take the
   // whole conversation after it along.
@@ -309,7 +314,7 @@ function ChatMessage({ message, inline, showSteps, streaming, tools, last, aids 
     aids.timestamps ? clock(meta.at) : null,
     aids.durations && !user && !streaming ? elapsed(meta.took) : null,
   ].filter((x): x is string => Boolean(x));
-  const steps = message.parts.filter((p) => p.type === "reasoning" || p.type.startsWith("tool-") || p.type === "error");
+  const steps = message.parts.filter((p) => p.type === "reasoning" || p.type.startsWith("tool-"));
   const rest = message.parts.filter((p) => !steps.includes(p));
   const sources = rest.filter((p) => p.type === "source-url" || p.type === "source-document");
   const body = rest.filter((p) => !sources.includes(p));
@@ -333,8 +338,10 @@ function ChatMessage({ message, inline, showSteps, streaming, tools, last, aids 
         {editing ? (
           <EditBox
             text={text()}
+            max={tools.max}
+            busy={tools.busy}
             onSave={(next) => {
-              tools.emit("edit", { id: message.id, text: next });
+              tools.change(message.id, next);
               setEditing(false);
             }}
             onCancel={() => setEditing(false)}
@@ -447,20 +454,24 @@ function AssistantActions({ message, tools, last, text }: { message: UIMessage; 
 }
 
 // A user message being edited in place: Enter sends it again, Escape leaves it as it was.
-function EditBox({ text, onSave, onCancel }: { text: string; onSave: (text: string) => void; onCancel: () => void }) {
+// While a reply is on its way it waits, since nothing is sent again meanwhile.
+function EditBox({ text, max, busy, onSave, onCancel }: { text: string; max?: number; busy: boolean; onSave: (text: string) => void; onCancel: () => void }) {
   const [value, setValue] = useState(text);
   const save = () => {
-    if (value.trim()) onSave(value.trim());
+    if (value.trim() && !busy) onSave(value.trim());
   };
   return (
     <div ref={intoView} className="flex w-full flex-col gap-2 rounded-xl border bg-card p-2">
       <Textarea
         value={value}
+        maxLength={max}
         autoFocus
         rows={2}
         className="field-sizing-content max-h-60 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0"
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
+          // An Enter that ends a word being composed is the word's.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             save();
@@ -474,7 +485,7 @@ function EditBox({ text, onSave, onCancel }: { text: string; onSave: (text: stri
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
           {t("cancel")}
         </Button>
-        <Button type="button" size="sm" disabled={!value.trim()} onClick={save}>
+        <Button type="button" size="sm" disabled={!value.trim() || busy} onClick={save}>
           {t("save")}
         </Button>
       </div>
@@ -500,6 +511,16 @@ function PartView({ part, user, inline, live, emit, images }: { part: Part; user
       );
     case "file":
       return <FilePart part={part} />;
+    case "error": {
+      // What the app has to say to the reader, and no step to unfold.
+      const Icon = icon("x-circle");
+      return (
+        <div role="alert" className="flex items-start gap-2 text-sm text-destructive">
+          {Icon ? <Icon className="mt-0.5 size-4 shrink-0" /> : null}
+          <span className="whitespace-pre-wrap">{String(part.errorText)}</span>
+        </div>
+      );
+    }
     case "data-component": {
       const slot = (part.data as { slot?: string } | undefined)?.slot;
       const ref = slot ? inline[slot] : undefined;
@@ -513,9 +534,11 @@ function PartView({ part, user, inline, live, emit, images }: { part: Part; user
       if (part.type.startsWith("data-")) {
         const kind = part.type.slice(5);
         return (
-          <CustomComponent node={{ id: `part:${kind}`, type: kind, props: {}, children: [] }} props={{ data: part.data, id: part.id }} emit={() => Promise.resolve()}>
-            {null}
-          </CustomComponent>
+          <Boundary id={kind}>
+            <CustomComponent node={{ id: `part:${kind}`, type: kind, props: {}, children: [] }} props={{ data: part.data, id: part.id }} emit={() => Promise.resolve()}>
+              {null}
+            </CustomComponent>
+          </Boundary>
         );
       }
       return null;
@@ -568,7 +591,7 @@ function Sources({ parts }: { parts: Part[] }) {
 }
 
 function StepsTrace({ parts, collapsed, streaming, durations }: { parts: Part[]; collapsed: boolean; streaming: boolean; durations: boolean }) {
-  const lines = parts.map((p, i) => <StepLine key={i} part={p} durations={durations} />);
+  const lines = parts.map((p, i) => <StepLine key={i} part={p} durations={durations} live={streaming} />);
   if (!collapsed) return <Trace>{lines}</Trace>;
   const running = streaming && parts.some((p) => p.state === "streaming" || p.state === "input-available" || p.state === "input-streaming");
   const Icon = icon(running ? "loader-2" : "brain");
@@ -589,10 +612,12 @@ function StepsTrace({ parts, collapsed, streaming, durations }: { parts: Part[];
   );
 }
 
-function StepLine({ part, durations }: { part: Part; durations: boolean }) {
+// `live` says whether the reply is still being written. A step that was under
+// way when it was stopped is under way no more.
+function StepLine({ part, durations, live }: { part: Part; durations: boolean; live: boolean }) {
   if (part.type === "reasoning") {
     const Icon = icon("brain");
-    const streaming = part.state === "streaming";
+    const streaming = live && part.state === "streaming";
     return (
       <TraceCollapsible defaultOpen={streaming}>
         <TraceCollapsibleTrigger>
@@ -607,18 +632,9 @@ function StepLine({ part, durations }: { part: Part; durations: boolean }) {
       </TraceCollapsible>
     );
   }
-  if (part.type === "error") {
-    const Icon = icon("x-circle");
-    return (
-      <TraceLine status="error">
-        <TraceIcon>{Icon ? <Icon /> : null}</TraceIcon>
-        <TraceTitle>{String(part.errorText)}</TraceTitle>
-      </TraceLine>
-    );
-  }
   const name = part.type.slice(5);
   const state = String(part.state ?? "");
-  const running = state === "input-available" || state === "input-streaming";
+  const running = live && (state === "input-available" || state === "input-streaming");
   const failed = state === "output-error";
   const isStep = name === "step";
   const label = isStep ? String((part.input as { label?: string } | undefined)?.label ?? "step") : name;
@@ -696,18 +712,51 @@ function Composer({
     setText("");
     setFiles([]);
   }, [text, files, busy, disabled, uploading, onSend, command]);
+  // A message that nobody heard is put back, unless another one is being
+  // written by then. Its files were with the session, and are gone when that
+  // has ended.
+  const without = (all: FileRefWire[]) => (all.length ? `${namesAnd(all.map((f) => f.name))}: ${t("disconnected")}` : null);
+  const returned = useReturned(node, text);
+  const empty = useRef(true);
+  empty.current = !text && !files.length;
+  useUnheard(node, "message", (lost) => {
+    const was = lost.payload as { text: string; files: FileRefWire[]; command: string | null };
+    if (!empty.current) return;
+    empty.current = false;
+    lost.back = true;
+    returned(was.text);
+    setText(was.text);
+    setCommand(was.command);
+    if (lost.ended) setError(without(was.files));
+    else setFiles(was.files);
+  });
+  useEffect(() => {
+    const on = () => {
+      if (!files.length) return;
+      setFiles([]);
+      setError(without(files));
+    };
+    window.addEventListener("mw:files-gone", on);
+    return () => window.removeEventListener("mw:files-gone", on);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files]);
 
   // What the chat's tools may do, under the same limits as the paperclip.
+  // A tool can hold on to this while a reply comes and goes, a recorder say,
+  // so what it sends goes by how the chat is then.
+  const now = useRef({ disabled, busy, onSend, command });
+  now.current = { disabled, busy, onSend, command };
   const api = useMemo<ChatApi>(
     () => ({
       upload: (file: File) => upload(node, file) as Promise<ChatFile>,
       send: (t: string, attached: ChatFile[] = []) => {
+        const { disabled, busy, onSend, command } = now.current;
         if (disabled || busy) return;
         onSend(t.trim(), attached as FileRefWire[], command);
       },
       busy: busy || disabled,
     }),
-    [node, disabled, busy, onSend, command],
+    [node, disabled, busy],
   );
 
   const take = async (all: File[]) => {
@@ -757,15 +806,18 @@ function Composer({
         className="field-sizing-content max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0"
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
+          // An Enter that ends a word being composed is the word's.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             submit();
           }
         }}
       />
-      <div className="flex items-center gap-2">
+      {error ? <p className="px-2.5 text-xs text-destructive">{error}</p> : null}
+      <div className="flex flex-wrap items-center gap-2">
         {commands.length ? (
-          <ToggleGroup value={command ? [command] : []} onValueChange={(v) => setCommand(((v as string[])[0] ?? null) as string | null)} size="sm">
+          <ToggleGroup className="flex-wrap" value={command ? [command] : []} onValueChange={(v) => setCommand(((v as string[])[0] ?? null) as string | null)} size="sm">
             {commands.map((c) => {
               const I = icon(c.icon);
               return (
@@ -792,7 +844,6 @@ function Composer({
             ))}
           </ChatContext.Provider>
         ) : null}
-        {error ? <span className="truncate text-xs text-destructive">{error}</span> : null}
         <span className="grow" />
         {busy && canStop ? (
           <Button type="button" variant="outline" size="sm" onClick={onStop}>

@@ -262,13 +262,13 @@ def test_row_keys_that_do_not_tell_rows_apart() -> None:
     assert told_apart(1, True) and told_apart(1, "1") and told_apart("a", "A")
     assert told_apart({"a": 1, "b": 2}, {"b": 2, "a": 1}) and told_apart([1], "[1.0]")
     assert not told_apart(1, 1.0) and not told_apart([1], [1.0]) and not told_apart(0, -0.0)
-    # A number that is none arrives as nothing, and two whole numbers past
-    # what a browser's number holds arrive as one.
+    # A number that is none arrives as nothing.
     assert not told_apart(1, float("nan")) and not told_apart(float("nan"), float("nan"))
     big = 1234567890123456789
-    assert told_apart(2**53 - 1, 2**53 - 2) and not told_apart(big, big + 1)
-    with pytest.raises(ValueError, match=f"share the 'id' {big} and {big + 1}, which are one"):
-        keys({"id": big}, {"id": big + 1}, selection="rows")
+    # A whole number past what a browser's number holds arrives written out.
+    assert told_apart(2**53 - 1, 2**53 - 2) and told_apart(big, big + 1)
+    with pytest.raises(ValueError, match=f"share the 'id' {big} and '{big}', which are one"):
+        keys({"id": big}, {"id": str(big)}, selection="rows")
     # The words name the column and leave the value as it is.
     with pytest.raises(ValueError, match="rows 0 and 1 share the 'KEY' 'KEY-17'"):
         keys({"KEY": "KEY-17"}, {"KEY": "KEY-17"}, selection="rows", row_key="KEY")

@@ -11,6 +11,7 @@ from millwork.colors import as_colors
 from millwork.forms import (
     FIELD_KEYS,
     LABEL_KEYS,
+    SAYS_SOMETHING,
     START,
     Issue,
     Stray,
@@ -24,7 +25,7 @@ from millwork.forms import (
     strays,
     with_choices,
 )
-from millwork.nodes import Component, wire_value
+from millwork.nodes import Component, exact, wire_value
 
 
 class Form(Component):
@@ -67,7 +68,6 @@ class Form(Component):
     issues: list[Issue] = []
     disabled: bool = False
     read_only: bool = False
-    dense: bool = False
     on_submit: Any = None
     on_cancel: Any = None
 
@@ -97,7 +97,6 @@ class Form(Component):
             issues: list[Issue] = ...,
             disabled: bool = False,
             read_only: bool = False,
-            dense: bool = False,
             on_submit: Any = None,
             on_cancel: Any = None,
         ) -> None: ...
@@ -133,6 +132,7 @@ class Form(Component):
             _apply_labels(spec["fields"], self.labels)
         if self.overrides:
             _apply_overrides(spec["fields"], self.overrides)
+        _stars(spec["fields"], self.overrides or {})
         initial: Any = None
         if isinstance(self.initial, BaseModel):
             initial = self.initial.model_dump(mode="json")
@@ -143,11 +143,11 @@ class Form(Component):
         # Each row of a list says which row it is, so that a submit can say
         # which rows it still has, and the start says which start it is.
         mark_defaults(spec["fields"])
-        initial = {} if initial is None else marked(spec["fields"], wire_value(initial))
+        initial = {} if initial is None else marked(spec["fields"], exact(wire_value(initial)))
         initial[START] = started(initial)
         # The key doubles as the form element's id, so a Button(type="submit", form=key)
         # anywhere on the page submits it.
-        return {"schema": spec, "initial": initial, "form_id": self.key}
+        return {"schema": exact(spec), "initial": initial, "form_id": self.key}
 
 
 def _about(form: Form, stray: Stray) -> str | None:
@@ -178,6 +178,19 @@ def _apply_overrides(
     fields: list[dict[str, Any]], overrides: Mapping[str, Mapping[str, Any]]
 ) -> None:
     _apply(fields, overrides, keys=None)
+
+
+def _stars(fields: list[dict[str, Any]], overrides: Mapping[str, Mapping[str, Any]]) -> None:
+    """Leave the star to the fields that have to be filled in. It goes by the
+    widget a field ends up with, and what ``overrides`` say of it stands."""
+    for f in fields:
+        given = overrides.get(f["pointer"]) or overrides.get(f["name"]) or {}
+        if "required" not in given and not f.get("min_items"):
+            if f["widget"] in SAYS_SOMETHING or f.get("clearable"):
+                f["required"] = False
+        item = f.get("item") or {}
+        for inner in (f, item, *f.get("variants", []), *item.get("variants", [])):
+            _stars(inner.get("fields", []), overrides)
 
 
 def _apply(

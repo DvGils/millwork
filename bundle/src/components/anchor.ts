@@ -23,6 +23,15 @@ export function anchorProps(href: unknown, target: unknown) {
   };
 }
 
+// For a link that a text or a value holds: one to a page of the app opens it on the session, as `ui.Link` does,
+// and a link to a heading stays on the page. A link to anywhere else opens
+// a new tab.
+// `served` is one the app serves itself, a file say, which is no page.
+export function linkProps(href: unknown, served = false) {
+  const stays = (isInternalPath(href) && !served) || (typeof href === "string" && href.startsWith("#"));
+  return anchorProps(href, stays ? undefined : "_blank");
+}
+
 // True for what a Sidebar holds, where a link is a place to go and looks it.
 export const InSidebar = createContext(false);
 

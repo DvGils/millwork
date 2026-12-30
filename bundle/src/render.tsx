@@ -4,7 +4,7 @@
 // custom components. An error inside one node shows that node's id, never a
 // blank page.
 
-import { Component as ReactComponent, memo, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Component as ReactComponent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useNode, usePageOf, useResetEpoch, type Node } from "./store";
 import { usePushedTheme } from "./theme";
 import { emit as wsEmit, emitHeard } from "./ws";
@@ -22,8 +22,22 @@ export interface RenderProps {
 
 export type Renderer = (p: RenderProps) => ReactNode;
 
+// The questions of a page, which the session puts under its root whatever that
+// is. They are drawn beside it, since a table or a chat draws nothing it is
+// given to hold.
+const isQuestion = (under: string) => (id: string) => id.startsWith(`${under}/@ask:`);
+export function Questions({ root }: { root: string }) {
+  const node = useNode(root);
+  return node?.children.filter(isQuestion(root)).map((id) => <Render key={id} id={id} />) ?? null;
+}
+function withoutQuestions(node: Node): Node {
+  const asks = isQuestion(node.id);
+  return node.children.some(asks) ? { ...node, children: node.children.filter((id) => !asks(id)) } : node;
+}
+
 export const Render = memo(function Render({ id }: { id: string }) {
-  const node = useNode(id);
+  const whole = useNode(id);
+  const node = useMemo(() => whole && withoutQuestions(whole), [whole]);
   const epoch = useResetEpoch(id);
   usePushedTheme();
   // A part of the page body is drawn anew on another page, though it has
@@ -97,7 +111,7 @@ function NodeComponent({ node }: { node: Node }) {
   return <Renderer node={node} props={node.props} emit={emit}>{children}</Renderer>;
 }
 
-class Boundary extends ReactComponent<{ id: string; children: ReactNode }, { error: string | null }> {
+export class Boundary extends ReactComponent<{ id: string; children: ReactNode }, { error: string | null }> {
   state = { error: null as string | null };
 
   static getDerivedStateFromError(error: Error) {

@@ -71,7 +71,7 @@ function done(mark: Mark, what: "touched" | "timed out") {
   k.timer = null;
   // Should it show again, its time runs anew.
   k.seen = false;
-  emit(mark.id, "mark", { n: mark.n, what });
+  emit(mark.id, "@mark", { n: mark.n, what });
 }
 
 // The elements of a mark, looked up again when they are gone or stale.

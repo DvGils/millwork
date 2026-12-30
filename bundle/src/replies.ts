@@ -40,16 +40,16 @@ export function feed(node: string, chunk: Chunk) {
 }
 
 // The server says the turn is over, and its props carry the message: the
-// copy from the stream goes. What the reply suggested stays.
+// copy from the stream goes, and so does its copy of what was suggested.
 export function rest(node: string) {
   const now = live.get(node);
-  if (!now || (now.message === null && !now.ended && now.transient.status === undefined)) return;
-  put(node, { message: null, transient: { ...now.transient, status: undefined }, ended: false });
+  if (now && now !== NONE) put(node, NONE);
 }
 
-// A message was sent: what the last reply suggested is gone with it.
+// A message was sent: what the last reply suggested is gone with it, before
+// the server has said so.
 export function sent(node: string) {
-  if (live.has(node)) put(node, NONE);
+  put(node, { ...NONE, transient: { suggestions: [] } });
 }
 
 // Another session: its replies are not this one's.

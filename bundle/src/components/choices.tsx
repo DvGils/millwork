@@ -10,8 +10,10 @@ import { cn } from "cn";
 import { has } from "../lib";
 import { icon } from "../icons";
 import { t, locale } from "../theme";
+import { inLocale } from "../calendar-locale";
 import { FieldAround, type Said, toControl, useInField } from "./in-field";
-import { useOwned } from "./inputs";
+import { useListSaid, useOwned } from "./inputs";
+import { type MenuItem, MenuItems } from "./menu-items";
 import { optionLabel } from "./option-label";
 import { SortableChips } from "./sortable-chips";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
@@ -34,8 +36,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import {
   DropdownMenu as UiDropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field as UiField, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
@@ -45,15 +45,6 @@ interface Opt {
   label?: string | null;
   icon?: string | null;
   disabled?: boolean;
-}
-
-interface MenuItem {
-  id: string;
-  label: string;
-  icon?: string | null;
-  disabled?: boolean;
-  destructive?: boolean;
-  separator_after?: boolean;
 }
 
 const asStrings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
@@ -68,6 +59,7 @@ export function MultiSelectControl({
   placeholder,
   max,
   sortable,
+  searchable,
   disabled,
   invalid,
   id,
@@ -79,6 +71,8 @@ export function MultiSelectControl({
   placeholder?: string;
   max?: number | null;
   sortable?: boolean;
+  // Whether typing filters the list. It does unless told not to.
+  searchable?: boolean;
   disabled?: boolean;
   invalid?: boolean;
   id?: string;
@@ -130,6 +124,7 @@ export function MultiSelectControl({
               <ComboboxChipsInput
                 id={id}
                 {...said}
+                readOnly={searchable === false || undefined}
                 placeholder={chosen.length ? undefined : placeholder}
                 onKeyDown={(e: React.KeyboardEvent & { preventBaseUIHandler?: () => void }) => {
                   // Escape closes the list and nothing more: the primitive would
@@ -165,10 +160,11 @@ export function MultiSelectControl({
   );
 }
 
-export const MultiSelect: Renderer = ({ props, emit }) => {
+export const MultiSelect: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
   const [current, setDraft] = useOwned<string[]>(controlled, asStrings(props.value), asStrings(props.default));
   const said = useInField();
+  const say = useListSaid(node.id, current);
   return (
     <div className={props.cls as string}>
       <MultiSelectControl
@@ -178,11 +174,12 @@ export const MultiSelect: Renderer = ({ props, emit }) => {
         value={current}
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
         max={typeof props.max === "number" ? props.max : null}
+        searchable={props.searchable !== false}
         sortable={Boolean(props.sortable)}
         disabled={Boolean(props.disabled)}
         onChange={(next) => {
           if (!controlled) setDraft(next);
-          if (props.on_change) emit("change", next);
+          if (props.on_change) say(next);
         }}
       />
     </div>
@@ -233,6 +230,13 @@ export function DatePickerControl({
   said?: Said;
 }) {
   const [open, setOpen] = useState(false);
+  // The day a new range begins, until the other end is pressed. A calendar
+  // that is closed before that leaves the range as it was.
+  const [first, setFirst] = useState<Date | null>(null);
+  const turn = (open: boolean) => {
+    setFirst(null);
+    setOpen(open);
+  };
   const Cal = icon("calendar");
   const Clear = icon("x");
   const disabledDays: Matcher[] = [];
@@ -247,7 +251,7 @@ export function DatePickerControl({
     : showDate(typeof value === "string" ? value : null);
   const empty = text === "";
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={turn}>
       <div className="relative flex w-full items-center">
         <PopoverTrigger
           render={
@@ -266,24 +270,30 @@ export function DatePickerControl({
       <PopoverContent className="w-auto p-0" align="start">
         {range ? (
           <Calendar
+            {...inLocale()}
             mode="range"
-            selected={Array.isArray(value) ? { from: parseIso(value[0]), to: parseIso(value[1]) } : undefined}
+            selected={first ? { from: first, to: undefined } : Array.isArray(value) ? { from: parseIso(value[0]), to: parseIso(value[1]) } : undefined}
             disabled={disabledDays}
             defaultMonth={Array.isArray(value) ? parseIso(value[0]) : undefined}
-            onSelect={(r) => {
-              onChange(r && (r.from || r.to) ? [toIso(r.from), toIso(r.to)] : null);
-              // The first click reports a one-day range; the popover stays for the second.
-              if (r?.from && r?.to && r.from.getTime() !== r.to.getTime()) setOpen(false);
+            onSelect={(_, day) => {
+              // The first press begins a range, whatever there was, and the
+              // second one ends it, at either side. Only then is it one.
+              if (!first) return setFirst(day);
+              const [from, to] = day < first ? [day, first] : [first, day];
+              onChange([toIso(from), toIso(to)]);
+              turn(false);
             }}
           />
         ) : (
           <Calendar
+            {...inLocale()}
             mode="single"
             selected={parseIso(typeof value === "string" ? value : null)}
             defaultMonth={parseIso(typeof value === "string" ? value : null)}
             disabled={disabledDays}
             onSelect={(d) => {
-              onChange(toIso(d));
+              // A press on the day it holds is a yes to that day.
+              if (d) onChange(toIso(d));
               setOpen(false);
             }}
           />
@@ -352,18 +362,7 @@ export const DropdownMenu: Renderer = ({ props, emit }) => {
         {Icon && tp.icon_position === "end" ? <Icon /> : null}
       </DropdownMenuTrigger>
       <DropdownMenuContent align={props.align === "end" ? "end" : "start"}>
-        {items.map((item) => {
-          const ItemIcon = icon(item.icon);
-          return (
-            <div key={item.id} className="contents">
-              <DropdownMenuItem disabled={Boolean(item.disabled)} variant={item.destructive ? "destructive" : "default"} onClick={() => props.on_select && emit("select", item.id)}>
-                {ItemIcon ? <ItemIcon /> : null}
-                {item.label}
-              </DropdownMenuItem>
-              {item.separator_after ? <DropdownMenuSeparator /> : null}
-            </div>
-          );
-        })}
+        <MenuItems items={items} onPick={(id) => props.on_select && emit("select", id)} />
       </DropdownMenuContent>
     </UiDropdownMenu>
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fieldText, neighbor, same, typed } from "../cell-edit";
+import { fieldText, neighbor, same, typed, numberOf, stepped, tidied } from "../cell-edit";
 
 describe("what a cell's field starts with", () => {
   it("is the value as it would be typed", () => {
@@ -8,6 +8,11 @@ describe("what a cell's field starts with", () => {
     expect(fieldText(1234.5, "number", "en-US")).toBe("1234.5");
     expect(fieldText(1234.5, "currency", "nl-NL")).toBe("1234,5");
     expect(fieldText(12, "integer", "de-DE")).toBe("12");
+    // A decimal comes as text, whole or with an exponent as well.
+    expect(fieldText("12.500", "number", "nl-NL")).toBe("12,5");
+    expect(["1", "1.00", "0.25"].map((v) => fieldText(v, "percent", "en-US"))).toEqual(["100", "100", "25"]);
+    expect(fieldText("1E-7", "number", "en-US")).toBe("0.0000001");
+    expect(fieldText("1234567890123456.25", "number", "nl-NL")).toBe("1234567890123456,25");
   });
 
   it("is the percent that is shown, with the digits it was typed with", () => {
@@ -38,18 +43,38 @@ describe("what was typed into a cell", () => {
     expect(typed("  ", "number", "en-US")).toEqual({ ok: true, value: null });
   });
 
-  it("is refused when it is no number, or a point where the comma is the mark", () => {
+  it("is refused when it is no number", () => {
     expect(typed("twelve", "number", "en-US")).toEqual({ ok: false });
     expect(typed("1.2.3", "number", "en-US")).toEqual({ ok: false });
     expect(typed("12abc", "number", "en-US")).toEqual({ ok: false });
     expect(typed("-", "number", "en-US")).toEqual({ ok: false });
     expect(typed("Infinity", "number", "en-US")).toEqual({ ok: false });
     expect(typed("1e5", "number", "en-US")).toEqual({ ok: false });
-    // A point where the point stands between thousands, and not before three digits.
-    expect(typed("1.5", "number", "nl-NL")).toEqual({ ok: false });
-    expect(typed("1.234", "number", "nl-NL")).toEqual({ ok: true, value: 1234 });
-    expect(typed("1,5", "number", "en-US")).toEqual({ ok: false });
     expect(typed("12,34,567", "number", "en-US")).toEqual({ ok: false });
+  });
+
+  it("takes the other mark for the decimal one where it can be no other", () => {
+    const read = (text: string, locale: string) => numberOf(text, locale);
+    expect(["1.5", "0.125", "12.50", "1.234", "1.234,5", "12.345.678"].map((s) => read(s, "nl-NL"))).toEqual([1.5, 0.125, 12.5, 1234, 1234.5, 12345678]);
+    expect(["1,5", "0,125", "1,234", "1,234.5"].map((s) => read(s, "en-US"))).toEqual([1.5, 0.125, 1234, 1234.5]);
+    expect([read("1.5", "fr-FR"), read("1 234,5", "fr-FR"), read("1,5", "de-CH")]).toEqual([1.5, 1234.5, 1.5]);
+    expect([read("", "nl-NL"), read(" ", "nl-NL"), read("1.2.3", "nl-NL"), read("-", "nl-NL")]).toEqual([null, null, undefined, undefined]);
+    expect(["1e5", "1,5e-3", "€ 0,75", "12 %", "1x5", "1e", "e5"].map((s) => read(s, "nl-NL"))).toEqual([100000, 0.0015, 0.75, 12, undefined, undefined, undefined]);
+    // More digits than a browser's number holds stay as they are.
+    expect(read("9007199254740993", "nl-NL")).toBe("9007199254740993");
+    expect(read("1234567890123456,25", "nl-NL")).toBe("1234567890123456.25");
+  });
+
+  it("shows how it was read once the keyboard has left", () => {
+    expect(["1.234", "12.50", "€ 0,75", "007", "+5", ",5", "-,5", "1e3", "12,", "", "1x5"].map((s) => tidied(s, "nl-NL"))).toEqual(["1234", "12,50", "0,75", "7", "5", "0,5", "-0,5", "1000", "12", "", "1x5"]);
+  });
+
+  it("goes a step up or down, in whole steps from the lowest there is", () => {
+    expect([stepped(null, 1, {}), stepped(12.5, 1, {}), stepped(12.5, -1, {}), stepped(-1, -1, {})]).toEqual([1, 13, 12, -2]);
+    expect([stepped(1, 1, { min: 1, step: 5 }), stepped(9, -1, { min: 1, step: 5 }), stepped(0.2, 1, { step: 0.1 })]).toEqual([6, 6, 0.3]);
+    expect(stepped(stepped(8712345678906, 1, {}), -1, {})).toBe(8712345678906);
+    expect([stepped(1e-7, 1, { step: 1e-7 }), stepped(1.25, 1, { min: 0.25, step: 0.5 })]).toEqual([2e-7, 1.75]);
+    expect([stepped(30, 1, { max: 30 }), stepped(2, -1, { min: 2 }), stepped(null, 1, { min: 5 })]).toEqual([30, 2, 5]);
   });
 
   it("is a whole number in a column of them", () => {

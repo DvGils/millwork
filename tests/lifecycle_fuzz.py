@@ -292,6 +292,8 @@ class World:
     # Promises the hooks on the session saw broken, and how often things
     # happened that a run should have had some of.
     broken: list[tuple[str, str]] = field(default_factory=list)
+    # How many events were given a tag, to be answered by it.
+    tagged: int = 0
     counts: Counter[str] = field(default_factory=Counter)
     names: dict[str, str] = field(default_factory=dict)
     sessions: list[Any] = field(default_factory=list)
@@ -988,7 +990,7 @@ class Tab:
             elif self.told.get(node_id) != self.on[node_id]:
                 self.told[node_id] = self.on[node_id]
                 self.say(
-                    {"type": "event", "node": node_id, "name": "show", "payload": self.on[node_id]}
+                    {"type": "event", "node": node_id, "name": "@show", "payload": self.on[node_id]}
                 )
 
     def in_view(self, node_id: str) -> bool:
@@ -1533,7 +1535,7 @@ async def perform(sim: Sim, action: tuple[Any, ...]) -> bool:
         node = tabs[action[2] % len(tabs)]
         world.note("act:lie", tab=tab.label, node=node, open=action[3])
         tab.lied = True
-        tab.say({"type": "event", "node": node, "name": "show", "payload": action[3]})
+        tab.say({"type": "event", "node": node, "name": "@show", "payload": action[3]})
     elif kind == "navigate":
         world.note("act:navigate", tab=tab.label, path=action[2])
         tab.say({"type": "navigate", "path": action[2]})
@@ -1569,7 +1571,7 @@ async def perform(sim: Sim, action: tuple[Any, ...]) -> bool:
         what = "touched" if action[3] else "timed out"
         world.note("act:touch", tab=tab.label, node=mark["id"], what=what)
         payload = {"n": mark["n"], "what": what}
-        tab.say({"type": "event", "node": mark["id"], "name": "mark", "payload": payload})
+        tab.say({"type": "event", "node": mark["id"], "name": "@mark", "payload": payload})
     elif kind == "answer":
         handlers = [h for h in sim.handlers(tab) if "@ask" in h[0] and h[1] == "click"]
         wanted = "/ok" if action[2] else "/cancel"
@@ -1677,6 +1679,7 @@ def run(
     original_init, original_end = Session.__init__, Session.dismiss
     original_sort, original_bring_up = Session.sort, Session.bring_up
     original_failed = Session._render_failed
+    original_event, original_command = Session.event, Session.command
     original_build, original_ask = session_module.build, work_module._ask_handler
 
     def kept(session: Any, node: str, what: str) -> None:
@@ -1690,6 +1693,27 @@ def run(
     def sort(self: Any, event: Any) -> Any:
         kept(self, event.node, f"the event {event.name}")
         return original_sort(self, event)
+
+    def event_of(self: Any, event: Any) -> None:
+        """The tab keeps each event it said until the session answers it."""
+        if not event.name.startswith("@") and not self.over:
+            world.tagged += 1
+            event = event.model_copy(update={"tag": str(world.tagged)})
+            self.fuzz_waiting = {
+                **getattr(self, "fuzz_waiting", {}),
+                event.tag: f"{event.name} on {event.node}",
+            }
+        original_event(self, event)
+
+    def command(self: Any, name: str, **args: Any) -> None:
+        if name == "heard":
+            waiting = getattr(self, "fuzz_waiting", {})
+            if waiting.pop(args["tag"], None) is None:
+                sid = world.name(self.id)
+                world.broken.append(("answered twice", f"{args['node']} of {sid}"))
+            world.counts["events answered"] += 1
+            world.counts["... which were not taken"] += args.get("taken") is False
+        original_command(self, name, **args)
 
     async def ask_handler(s: Any, conn: Any, msg: Any) -> None:
         kept(s, msg.node, f"the request {msg.name}")
@@ -1803,6 +1827,7 @@ def run(
     Session.__init__, Session.dismiss = init, end  # type: ignore[method-assign]
     Session.sort, Session.bring_up = sort, bring_up  # type: ignore[method-assign]
     Session._render_failed = render_failed  # type: ignore[method-assign]
+    Session.event, Session.command = event_of, command  # type: ignore[method-assign]
     session_module.build, work_module._ask_handler = build, ask_handler
     violations: list[tuple[str, str]] = []
     try:
@@ -1826,6 +1851,7 @@ def run(
         Session.__init__, Session.dismiss = original_init, original_end  # type: ignore[method-assign]
         Session.sort, Session.bring_up = original_sort, original_bring_up  # type: ignore[method-assign]
         Session._render_failed = original_failed  # type: ignore[method-assign]
+        Session.event, Session.command = original_event, original_command  # type: ignore[method-assign]
         session_module.build, work_module._ask_handler = original_build, original_ask
         noisy.removeHandler(logged)
         noisy.propagate = propagate
@@ -2007,6 +2033,8 @@ def at_rest(sim: Sim, session: Any, sid: str) -> None:
     if not quiet or session._render_due:
         return
     sim.world.counts["pages looked at, at rest"] += 1
+    for said in getattr(session, "fuzz_waiting", {}).values():
+        sim.world.broken.append(("not answered", f"{said} of {sid}"))
     if sim.world.signal in session._following:
         # A page that follows the signal shows what is shared as it is now:
         # every fire since reached it, wherever the session was then.

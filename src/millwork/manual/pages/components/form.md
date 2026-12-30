@@ -81,6 +81,31 @@ def example(s):
     )
 ```
 
+What a field is follows from its type.
+
+| Type in the model | Field in the form |
+| --- | --- |
+| `str` | A line of text, or several with a `max_length` over 200 |
+| `int`, `float`, `Decimal` | A number, typed the way the theme's `locale` writes one |
+| `bool` | A switch |
+| `date`, `datetime` | A calendar, with a time |
+| `Literal`, `Enum` | A select |
+| `list` of a `Literal` or an `Enum` | Checkboxes |
+| `list[str]` | Tags in one line, with commas between them. A tag with a comma in it stands between quotes |
+| `mw.FileRef`, `list[mw.FileRef]` | An upload |
+| `SecretStr` | A password |
+| Another model | Its fields, in a group |
+| `list` of a model | Rows that are added and removed |
+| A union with a `discriminator` | A choice of its type, and the fields of that |
+
+A `datetime` field does not convert between time zones. It shows the time as
+it is given and hands it back with the same offset from UTC, or without one
+when it had none. A place with summer time has another offset in the other
+half of the year. For an appointment there, use a plain `datetime` and set the
+zone in the handler with `when.replace(tzinfo=zone)`.
+
+`T | None` is the field of `T` that can be left empty.
+
 ## Labels and overrides
 <!-- keywords: customize a field, widget, placeholder -->
 
@@ -98,7 +123,13 @@ is a [warning](/state/warnings) in the log.
 What `overrides` says of a file field, its `accept` and `max_size_mb`,
 is checked on the server as well as in the browser, and goes before the
 same keys in the model's `json_schema_extra`. A field that `fields`
-leaves out takes no upload.
+leaves out takes no upload. A file that `initial` holds is shown and comes
+back when the form is saved. A form that is saved while a file is still on
+its way waits for it.
+
+A field without a default has a star and has to be filled in. One that
+may stay empty has a default, as in `note: str = ""`, or says
+`{"required": False}` in `overrides`.
 
 A submit is checked on the server against the form as it was drawn,
 since a tab can send anything. A value that is not one of the choices of
@@ -231,7 +262,12 @@ place for a secret. In a list, a row keeps the hidden values of the row of
 none. A form that is drawn with another `initial` while a person is
 editing it leaves their draft as it is, and the draft is still checked
 against what it was made from. The server keeps the last 16 of a form's
-starts for that.
+starts for that. A draft from before those, or from a session that ended
+while the tab was away, is laid over the form as it is now, and the person
+is asked to look it over and save again. When both sides changed the same
+list it cannot be, and the person is asked to load the page again.
+
+A draft is in the tab, and a reload of the page loses it.
 
 A model that holds itself, such as a folder with a list of folders,
 cannot be a form, since a form is drawn whole. `ui.Form` refuses it and
@@ -248,6 +284,23 @@ of `(pointer, message)` pairs. The form shows each at its field and keeps
 the draft. An issue for a place that has no field of its own, such as
 one tag of a list of tags, is shown at the nearest field above it, and at
 the foot of the form when there is none.
+
+Two people can have the same record open, and the last one to save would
+undo what the other one changed. A hidden field with a version tells them
+apart. It comes back as it was when the draft was begun.
+
+```python
+class Member(BaseModel):
+    version: int = Field(0, json_schema_extra={"hidden": True})
+    name: str
+    city: str = ""
+
+
+def save(s: mw.Session, member: Member) -> None:
+    if member.version != db.version_of(s.params["id"]):
+        raise ui.FormIssues([("", "Someone else changed this meanwhile.")])
+    db.save(member.model_copy(update={"version": member.version + 1}))
+```
 
 A field in a row of a list has two pointers. An issue names one row, so
 it has the row's number, `/groups/1/values`. `labels` and `overrides`
@@ -272,11 +325,19 @@ async def register(s, v: Signup):
     s.toast(f"Welcome, {v.handle}.", tone="success")
 
 
-ui.Form(Signup, on_submit=register, submit="Register", cancel="Clear")
+ui.Form(
+    Signup,
+    key="signup",
+    on_submit=register,
+    submit="Register",
+    cancel="Clear",
+    on_cancel=lambda s, _: s.reset("signup"),
+)
 ```
 
 The form's button is greyed from the press until the handler is done,
-and it turns when that takes more than a moment.
+and it turns when that takes more than a moment. What is typed in the form
+in that time is no part of what was sent.
 
 ## Submitting from outside
 

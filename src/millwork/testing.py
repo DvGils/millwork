@@ -403,7 +403,7 @@ class Page:
             events.append(("change", value))
         if "value" not in tabs.model_fields_set:
             # Tabs that own their choice say which one is open.
-            events.append(("show", value))
+            events.append(("@show", value))
         await self._send(found, *events)
 
     async def submit(self, node: Found | str, draft: Any) -> None:
@@ -628,7 +628,7 @@ class Page:
         it. On one that waits for the steps before it, this is the press."""
         mark = self._mark(name)
         payload = {"n": mark["n"], "what": "touched"}
-        self.session.event(Event(node=mark["id"], name="mark", payload=payload))
+        self.session.event(Event(node=mark["id"], name="@mark", payload=payload))
         await self.settle()
 
     async def time_out(self, name: str) -> None:
@@ -637,7 +637,7 @@ class Page:
         if "seconds" not in mark or mark.get("waits"):
             raise LookupError(f"the highlight at {name!r} has no time running")
         payload = {"n": mark["n"], "what": "timed out"}
-        self.session.event(Event(node=mark["id"], name="mark", payload=payload))
+        self.session.event(Event(node=mark["id"], name="@mark", payload=payload))
         await self.settle()
 
     async def answer(self, payload: Any = None) -> None:

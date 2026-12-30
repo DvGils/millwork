@@ -19,7 +19,9 @@ asks for, and a table that is short of room gives it less.
 ## A plain table
 
 Sorting is on by default and happens in the browser. `row_key` names the
-field that identifies a row, `id` unless told otherwise. A table that
+field that identifies a row, `id` unless told otherwise. A handler gets it
+back as the browser holds it, so a number is that number and a `UUID` or a
+date is its text, to compare with `str(row.id)`. A table that
 selects, opens or acts on a row, or is given `selected`, needs values
 there that tell its rows apart. Rows that share a value or have none
 make the page fail with an error that names them, since a handler would
@@ -44,7 +46,8 @@ ui.Table(rows=ROWS)
 `format` renders a value as `text`, `number`, `integer`, `percent`,
 `currency`, `date`, `datetime`, `bool`, `badge`, `link` or `code`.
 Numbers and dates follow the theme's `locale`, and `currency` uses the
-theme's `currency`, euros unless the theme names another.
+theme's `currency`, euros unless the theme names another. A `link` to a
+page of the app opens there, and any other opens a new tab.
 
 ```python live
 ui.Table(
@@ -270,6 +273,13 @@ typing opens a cell. In the field Enter says the value and goes down,
 Tab says it and goes on to the next cell, and Escape leaves the cell as
 it was. Tab goes on from a yes or no as well, so a row can be filled in
 with Tab alone.
+
+A blank row at the end is a way to add one. The next cell of it is often
+typed in before the first one is stored, so a blank row has a key of its
+own, a new one each time, and `on_edit` knows a stored row by the key it
+had as well. Where several people fill in one table, someone else's row can
+come in between, and Tab goes on to the row below. A page like that puts a
+person's blank row right under their own last one.
 
 Each row has a key that tells it from the others, and a cell that is
 typed over is one line. A press on a cell opens it, so `on_edit` does

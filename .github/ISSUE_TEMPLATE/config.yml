@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: The manual
+    url: https://millwork-ui.com
+    about: Every component with examples that run, and a search that knows other names for things.
+  - name: A security problem
+    url: https://github.com/DvGils/millwork/security/policy
+    about: How to report one without telling everyone.

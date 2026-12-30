@@ -5,13 +5,15 @@
 import { partName, usePartMarks } from "../marks";
 import { asDate, dateFormat, dateTimeFormat, formatNumber } from "../format";
 import { locale, t, usePushedTheme } from "../theme";
-import { type CSSProperties, type KeyboardEvent as KeyPress, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent as KeyPress, type ReactNode, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Renderer } from "../render";
-import { type Sort, emptyFilter, equalsFilter, includesFilter, rangeFilter, sortRows } from "../table-rows";
+import { type Sort, asNumber, emptyFilter, equalsFilter, includesFilter, rangeFilter, sortRows } from "../table-rows";
 import { cn } from "cn";
 import { icon } from "../icons";
 import { useRowWindow, useSteadyColumns } from "../hooks/use-row-window";
-import { linkLook, safeUrl } from "../lib";
+import { linkLook } from "../lib";
+import { linkProps } from "./anchor";
+import { type MenuItem, MenuItems } from "./menu-items";
 import {
   TableBody,
   TableCell,
@@ -20,18 +22,19 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
+import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ownPress } from "../press";
-import { emitHeard } from "../ws";
+import { emitAsked, emitHeard, noteGone } from "../ws";
+import { useTyping } from "./inputs";
 import { type Grip, RowGrip, useRowDrag } from "../lent";
 import { type Way, fieldText, neighbor, same, typed } from "../cell-edit";
+import { NumberField } from "./number-field";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
@@ -48,15 +51,8 @@ interface Column {
   hidden?: boolean;
   wrap?: boolean;
   lines?: number | null;
-}
-
-interface MenuItem {
-  id: string;
-  label: string;
-  icon?: string | null;
-  disabled?: boolean;
-  destructive?: boolean;
-  separator_after?: boolean;
+  // It has no format and holds decimals, which come as text.
+  decimal?: boolean;
 }
 
 // The filter a column gets: a range for numbers, a choice for a column with few
@@ -66,8 +62,27 @@ type FilterKind = { kind: "text" } | { kind: "number" } | { kind: "select"; valu
 
 const NUMERIC = new Set(["number", "integer", "percent", "currency"]);
 
+// Whether a column holds numbers, by its format or by what it was given.
+const ofNumbers = (c: Column) => NUMERIC.has(c.format ?? "") || Boolean(c.decimal);
+
+// What is typed in the filter of a percent is the number shown, as in a cell
+// that is typed over: 80 for the 0.8 a row holds.
+function meant(c: Column | undefined, value: unknown): unknown {
+  if (c?.format !== "percent" || !Array.isArray(value)) return value;
+  return value.map((v) => (typeof v === "number" ? Number((v / 100).toPrecision(12)) : v));
+}
+
+// A cell as it reads, for a search to find what a person sees.
+function reads(c: Column, value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  if (NUMERIC.has(c.format ?? "")) return formatNumber(value, c.format);
+  if (c.format !== "date" && c.format !== "datetime") return "";
+  const when = asDate(value);
+  return Number.isNaN(when.getTime()) ? "" : (c.format === "date" ? dateFormat : dateTimeFormat).format(when);
+}
+
 function filterKind(c: Column, rows: Record<string, unknown>[]): FilterKind {
-  if (NUMERIC.has(c.format ?? "")) return { kind: "number" };
+  if (ofNumbers(c)) return { kind: "number" };
   const present = rows.map((r) => r[c.key]).filter((v) => v !== null && v !== undefined && v !== "");
   if (!present.length) return { kind: "text" };
   if (c.format === "bool" || present.every((v) => typeof v === "boolean")) return { kind: "select", values: ["true", "false"] };
@@ -81,11 +96,11 @@ function filterKind(c: Column, rows: Record<string, unknown>[]): FilterKind {
 function FilterCell({ kind, value, onChange }: { kind: FilterKind; value: unknown; onChange: (v: unknown) => void }) {
   if (kind.kind === "number") {
     const [min, max] = (Array.isArray(value) ? value : [null, null]) as [number | null, number | null];
-    const num = (s: string) => (s === "" ? null : Number(s));
+    const num = (v: number | string | null) => (typeof v === "number" ? v : null);
     return (
       <div className="flex items-center gap-1">
-        <Input type="number" value={min ?? ""} onChange={(e) => onChange([num(e.target.value), max])} placeholder={t("min")} className="h-7 w-16 px-1.5 text-xs" />
-        <Input type="number" value={max ?? ""} onChange={(e) => onChange([min, num(e.target.value)])} placeholder={t("max")} className="h-7 w-16 px-1.5 text-xs" />
+        <NumberField value={min} onNumber={(v) => onChange([num(v), max])} placeholder={t("min")} className="h-7 w-16 px-1.5 text-xs" />
+        <NumberField value={max} onNumber={(v) => onChange([min, num(v)])} placeholder={t("max")} className="h-7 w-16 px-1.5 text-xs" />
       </div>
     );
   }
@@ -147,6 +162,19 @@ const cellTone: Record<string, string> = {
 
 const DASH_WHEN_EMPTY = { number: 1, integer: 1, percent: 1, currency: 1, date: 1, datetime: 1, badge: 1, code: 1, link: 1 };
 
+// The links of a table that the app serves itself, a file say, which open
+// beside the app.
+const Served = createContext<Set<string>>(new Set());
+
+function CellLink({ to, look }: { to: string; look: string }) {
+  const served = useContext(Served).has(to);
+  return (
+    <a {...linkProps(to, served)} className={look}>
+      {to}
+    </a>
+  );
+}
+
 function formatCell(value: unknown, format: string, tone?: string) {
   // Nothing to show is a dash, and so is a text that is empty or only
   // spaces in a format that would make something of it: a number, a date,
@@ -180,14 +208,12 @@ function formatCell(value: unknown, format: string, tone?: string) {
       );
     case "link":
       return (
-        <a href={safeUrl(value)} target="_blank" rel="noreferrer" className={cn(tone ? cellTone[tone] : "text-primary", linkLook)}>
-          {String(value)}
-        </a>
+        <CellLink to={String(value)} look={cn(tone ? cellTone[tone] : "text-primary", linkLook)} />
       );
     case "code":
       return <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{String(value)}</code>;
     default:
-      return String(value);
+      return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
 }
 
@@ -208,13 +234,18 @@ type Leave = Way | "stay" | "blur";
 type Left = "placed" | "left" | "wrong";
 // `open` a cell, with the character that was typed to open it or nothing;
 // `close` its field with the text in it, or nothing to leave the cell as it
-// was; `set` a cell that has no field, a yes or no.
-type CellAct = (what: "open" | "close" | "set", name: string, col: string, payload: unknown, how?: Leave) => Left;
+// was; `type` says what is in it by now; `set` a cell that has no field, a yes
+// or no.
+type CellAct = (what: "open" | "type" | "close" | "set", name: string, col: string, payload: unknown, how?: Leave) => Left;
 type Opened = { name: string; col: string; initial: string | null };
+
+// How long a person takes to see that the keyboard is on another row, in
+// milliseconds.
+const SEES_WITHIN = 1000;
 
 // The field of the one cell that is open. It lies over the cell, as big as
 // the cell, so typing in it changes no column's width.
-function CellField({ start, typedOver, label, close }: { start: string; typedOver: boolean; label: string; close: (text: string | null, how: Leave) => Left }) {
+function CellField({ start, typedOver, label, type, close }: { start: string; typedOver: boolean; label: string; type: (text: string) => void; close: (text: string | null, how: Leave) => Left }) {
   const [draft, setDraft] = useState(start);
   // What the field held when it opened. The row may be given another
   // value while it is open, and the field is as it was against this one.
@@ -256,6 +287,7 @@ function CellField({ start, typedOver, label, close }: { start: string; typedOve
       }}
       onChange={(e) => {
         setDraft(e.currentTarget.value);
+        type(e.currentTarget.value);
         setWrong(false);
       }}
       onBlur={() => leave(draft, "blur")}
@@ -430,6 +462,7 @@ const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, co
                     start={open.initial ?? fieldText(value, format, locale())}
                     typedOver={open.initial !== null}
                     label={label}
+                    type={(text) => cell("type", part, c.key, text)}
                     close={(text, how) => cell("close", part, c.key, text, how)}
                   />
                 ) : null}
@@ -472,7 +505,7 @@ const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, co
         );
       })}
       {actions.length ? (
-        <TableCell data-free="" className="py-(--mw-cell-y) whitespace-nowrap">
+        <TableCell data-free="" className="py-(--mw-cell-y) whitespace-nowrap print:hidden">
           <RowActions items={actions} label={name ? t("actions_for", { row: name }) : t("actions")} onPick={(id) => act("action", rowKey, id)} />
         </TableCell>
       ) : null}
@@ -517,6 +550,8 @@ export const Table: Renderer = ({ node, props, emit }) => {
   const actions = (Array.isArray(props.row_actions) ? (props.row_actions as MenuItem[]) : NONE);
   const pageSize = typeof props.page_size === "number" ? props.page_size : null;
 
+  const served = useMemo(() => new Set(Array.isArray(props.served) ? (props.served as string[]) : []), [props.served]);
+
   const entries = useMemo<Entry[]>(() => rows.map((row, i) => ({ row, i, key: keys[i], id: JSON.stringify(keys[i]) })), [rows, keys]);
   // A row is known to React by its key, so one that moves is moved and not
   // drawn again; rows that share a key go by their place instead.
@@ -528,13 +563,35 @@ export const Table: Renderer = ({ node, props, emit }) => {
   );
   const [filters, setFilters] = useState<Record<string, unknown>>({});
   const [globalFilter, setGlobalFilter] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [turnedTo, setPageIndex] = useState(0);
+  // The cell that is open, of those that are typed over.
+  const [opened, setOpened] = useState<Opened | null>(null);
+  // What is in its field, once something was typed there.
+  const typing = useRef<string | null>(null);
   // What kind of filter each column gets is read off every row, so it is only
   // worked out for a table that shows filters.
   const filtered = Boolean(props.filters);
+  const kindsWere = useRef<Record<string, FilterKind>>({});
   const kinds = useMemo(
-    () => (filtered ? (Object.fromEntries(columns.map((c) => [c.key, filterKind(c, rows)])) as Record<string, FilterKind>) : {}),
-    [filtered, columns, rows],
+    () => {
+      if (!filtered) return {};
+      // The filter a person has something in stays the kind it is, whatever
+      // the rows become.
+      const next = Object.fromEntries(
+        columns.map((c) => {
+          const kind = filterKind(c, rows);
+          const was = filters[c.key] === undefined ? undefined : kindsWere.current[c.key];
+          if (was && was.kind !== kind.kind) return [c.key, was];
+          // Nor does what was chosen leave the list with the last row that had it.
+          const chosen = String(filters[c.key] ?? "");
+          if (kind.kind === "select" && chosen && !kind.values.includes(chosen)) return [c.key, { ...kind, values: [chosen, ...kind.values] }];
+          return [c.key, kind];
+        }),
+      ) as Record<string, FilterKind>;
+      kindsWere.current = next;
+      return next;
+    },
+    [filtered, columns, rows, filters],
   );
 
   // The initial sort and the empty filter are the server's own: only a change
@@ -545,7 +602,8 @@ export const Table: Renderer = ({ node, props, emit }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sorting]);
   useEffect(() => {
-    if (settled.current && props.on_filter) emit("filter", { columns: filters, search: globalFilter });
+    const told = Object.fromEntries(Object.entries(filters).map(([id, v]) => [id, meant(columns.find((c) => c.key === id), v)]));
+    if (settled.current && props.on_filter) emit("filter", { columns: told, search: globalFilter });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, globalFilter]);
   useEffect(() => {
@@ -578,16 +636,31 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // because the selection or a handler changed elsewhere.
   const now = useRef({ selection, selected, selectedSet, emit, onSelect: Boolean(props.on_select), onRowClick: Boolean(props.on_row_click), page: NONE as Entry[] });
   now.current = { ...now.current, selection, selected, selectedSet, emit, onSelect: Boolean(props.on_select), onRowClick: Boolean(props.on_row_click) };
+  // The rows that were last said to be selected, until the session is done with it.
+  const chosen = useRef<unknown[] | null>(null);
+  const say = useCallback(
+    (next: unknown[]) => {
+      chosen.current = next;
+      const done = () => {
+        if (chosen.current === next) chosen.current = null;
+      };
+      void emitHeard(node.id, "select", next).then(done, done);
+    },
+    [node.id],
+  );
   // The row whose checkbox was used last, where a range starts.
   const anchor = useRef<string | null>(null);
   const act = useCallback<Act>((what, key, id) => {
-    const { selection, selected, selectedSet, emit, onSelect, onRowClick, page } = now.current;
+    const { selection, selectedSet, emit, onSelect, onRowClick, page } = now.current;
+    // A second press can come before the page has answered the first, and
+    // starts from what the first one said.
+    const selected = chosen.current ?? now.current.selected;
     const select = (range: boolean) => {
       if (selection === "none" || !onSelect) return;
       const text = JSON.stringify(key);
       const on = selectedSet.has(text);
       if (selection === "row") {
-        emit("select", on ? [] : [key]);
+        say(on ? [] : [key]);
         return;
       }
       // With shift, the rows from the last one used to this one all get what
@@ -601,7 +674,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
       const ids = new Set(span.map((e) => e.id));
       const next = selected.filter((k) => !ids.has(JSON.stringify(k)));
       if (!on) next.push(...span.map((e) => e.key));
-      emit("select", next);
+      say(next);
     };
     if (what === "action") emit("action", [id, key]);
     else if (what === "select" || what === "range") select(what === "range");
@@ -612,8 +685,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
   }, []);
 
   const shown = useMemo(() => {
-    const needle = globalFilter.trim().toLowerCase();
-    const active = Object.entries(filters).filter(([id]) => kinds[id]);
+    const needle = props.search ? globalFilter.trim().toLowerCase() : "";
+    const of = new Map(columns.map((c) => [c.key, c]));
+    const active = Object.entries(filters)
+      .filter(([id]) => kinds[id])
+      .map(([id, value]) => [id, meant(of.get(id), value)] as const);
     // A filter on a column the server has since dropped filters nothing.
     const kept =
       !needle && !active.length
@@ -625,23 +701,29 @@ export const Table: Renderer = ({ node, props, emit }) => {
               if (!ok) return false;
             }
             if (!needle) return true;
-            return visible.some((c) => includesFilter(row[c.key], needle));
+            return visible.some((c) => includesFilter(row[c.key], needle) || includesFilter(reads(c, row[c.key]), needle));
           });
-    return sortRows(kept, sorting, (e, id) => e.row[id]);
-  }, [entries, visible, filters, globalFilter, kinds, sorting]);
+    const numbers = new Set(columns.filter(ofNumbers).map((c) => c.key));
+    return sortRows(kept, sorting, (e, id) => (numbers.has(id) ? asNumber(e.row[id]) : e.row[id]));
+  }, [entries, visible, columns, filters, globalFilter, props.search, kinds, sorting]);
 
   // A rows patch (a task updating a column) must not bounce the reader to page
   // 1; a page that no longer exists falls back to the last one.
   const pageCount = pageSize ? Math.max(1, Math.ceil(shown.length / pageSize)) : 1;
+  // A row with an open cell can go to another page while someone types in it,
+  // as others come before it. The table goes along, so that the field stays.
+  const openedOn = pageSize && opened ? shown.findIndex((e) => e.id === opened.name) : -1;
+  const pageIndex = openedOn >= 0 ? Math.floor(openedOn / pageSize!) : turnedTo;
   useEffect(() => {
-    if (pageIndex >= pageCount) setPageIndex(pageCount - 1);
-  }, [pageIndex, pageCount]);
+    if (pageIndex !== turnedTo || pageIndex >= pageCount) setPageIndex(Math.min(pageIndex, pageCount - 1));
+  }, [pageIndex, turnedTo, pageCount]);
   const given = useMemo(
     () => (pageSize ? shown.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize) : shown),
     [shown, pageSize, pageIndex],
   );
 
   const body = useRef<HTMLTableSectionElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const headRow = useRef<HTMLTableRowElement>(null);
   // How tall the header that stays over the rows is, filters and all.
   const [head, setHead] = useState(0);
@@ -727,7 +809,6 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // typed and not yet answered by the page, a row's cells by column.
   const editable = Boolean(props.on_edit);
   const typedCols = useMemo(() => (editable ? visible.filter((c) => c.editable).map((c) => c.key) : NONE), [editable, visible]);
-  const [opened, setOpened] = useState<Opened | null>(null);
   const [stopCell, setStopCell] = useState<{ name: string; col: string } | null>(null);
   const [sent, setSent] = useState<Map<string, Record<string, unknown>>>(() => new Map());
   // The last word sent of each cell, so an answer to an older one does
@@ -737,6 +818,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
   const aimedCell = useRef<{ name: string; col: string } | null>(null);
   const cellAt = (at: number, col: string) => rowAt(at)?.querySelector<HTMLElement>(`[data-cell][data-col="${CSS.escape(col)}"]`);
   const goTo = (to: { name: string; col: string }) => {
+    movedAt.current = -Infinity;
     setStopCell(to);
     aimedCell.current = to;
     const at = names.indexOf(to.name);
@@ -754,21 +836,38 @@ export const Table: Renderer = ({ node, props, emit }) => {
     el.focus();
   });
   // A row that went away with its cell open takes the field with it, and
-  // so does one that a long table no longer draws. A row the page took
-  // away takes the keyboard off the page with its field as well: the cell
-  // in its place gets the keyboard, or the last one.
+  // so does one that a long table no longer draws. For a row the page took
+  // away the keyboard is on the table then, and on none of its cells: what
+  // the person is still typing was for that row and for no other.
+  // A new row is given its key as it is stored, which is while the next cell
+  // of it is typed in: it is the row in the same place, by a name that was
+  // not there before. The field goes on in it, with what is in it so far.
   const openedAt = useRef(-1);
-  useEffect(() => {
+  const before = useRef<Set<string>>(new Set());
+  const renamed = (at: number): string | null => (names[at] !== undefined && !before.current.has(names[at]) ? names[at] : null);
+  useLayoutEffect(() => {
     if (!opened) return;
     const at = names.indexOf(opened.name);
-    if (at >= view.first && at < view.last) {
+    if (at >= view.first && at < view.last && typedCols.includes(opened.col)) {
       openedAt.current = at;
       return;
     }
+    const again = at < 0 ? renamed(openedAt.current) : null;
+    if (again !== null) {
+      setStopCell({ name: again, col: opened.col });
+      setOpened({ name: again, col: opened.col, initial: typing.current });
+      return;
+    }
     setOpened(null);
+    if (at >= 0) {
+      if (typing.current) noteGone(node.id, typing.current);
+      return;
+    }
+    onCell.current = null;
     const lost = !document.activeElement || document.activeElement === document.body;
-    const to = Math.min(openedAt.current, names.length - 1);
-    if (at < 0 && lost && to >= 0 && typedCols.includes(opened.col)) goTo({ name: names[to], col: opened.col });
+    if (lost) root.current?.focus({ preventScroll: true });
+    if (typing.current) noteGone(node.id, typing.current, t("row_gone"));
+    else toast.add({ title: t("row_gone"), type: "warning" });
   });
   // The cell the keyboard is on, and its place. A row that goes while the
   // keyboard is on one of its cells would take the keyboard off the page
@@ -777,6 +876,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // keyboard, or the last one. A row that a long table no longer draws is
   // left alone, or the table would scroll back to it.
   const onCell = useRef<{ name: string; col: string; at: number } | null>(null);
+  // When the keyboard was last put on another row that way, and whether the
+  // person was told. What is typed right behind it was meant for the row that
+  // went, up to where the typing stops.
+  const movedAt = useRef(-Infinity);
+  const told = useRef(false);
   useLayoutEffect(() => {
     const was = onCell.current;
     if (!was || opened || aimedCell.current) return;
@@ -786,9 +890,18 @@ export const Table: Renderer = ({ node, props, emit }) => {
     onCell.current = null;
     if (at >= 0 && (at < view.first || at >= view.last)) return;
     const to = at >= 0 ? at : Math.min(was.at, names.length - 1);
-    if (to >= view.first && to < view.last) cellAt(to, was.col)?.focus();
+    if (to >= view.first && to < view.last) {
+      cellAt(to, was.col)?.focus();
+      if (at < 0 && renamed(to) === null) {
+        movedAt.current = performance.now();
+        told.current = false;
+      }
+    }
   });
-  const tell = (entry: Entry, name: string, col: string, value: unknown) => {
+  useLayoutEffect(() => {
+    before.current = new Set(entries.map((e) => e.id));
+  }, [entries]);
+  const tell = (entry: Entry, name: string, col: string, value: unknown, text = "") => {
     const id = `${name}\n${col}`;
     const mine = (said.current.get(id) ?? 0) + 1;
     said.current.set(id, mine);
@@ -807,7 +920,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
         return next;
       });
     };
-    void emitHeard(node.id, "edit", { key: entry.key, column: col, value }).then(answered, answered);
+    void emitAsked(node.id, "edit", { key: entry.key, column: col, value }, text).then(answered, answered);
   };
   const cellNow: CellAct = (what, name, col, payload, how) => {
     const at = names.indexOf(name);
@@ -818,7 +931,12 @@ export const Table: Renderer = ({ node, props, emit }) => {
       setOpened(null);
       return "left";
     }
+    if (what === "type") {
+      typing.current = String(payload);
+      return "left";
+    }
     if (what === "open") {
+      typing.current = typeof payload === "string" ? payload : null;
       setStopCell({ name, col });
       setOpened({ name, col, initial: typeof payload === "string" ? payload : null });
       return "left";
@@ -834,7 +952,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
     if (payload !== null) {
       const got = typed(String(payload), column.format ?? "text", locale());
       if (!got.ok) return "wrong";
-      if (!same(got.value, shown())) tell(entry, name, col, got.value);
+      if (!same(got.value, shown())) tell(entry, name, col, got.value, String(payload));
     }
     setOpened(null);
     if (how === undefined || how === "blur") return "left";
@@ -843,6 +961,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
     goTo(to ? { name: names[to[0]], col: typedCols[to[1]] } : { name, col });
     return "placed";
   };
+  useTyping(node.id, () => (opened && typing.current) || "");
   const cellLive = useRef(cellNow);
   cellLive.current = cellNow;
   const cell = useCallback<CellAct>((what, name, col, payload, how) => cellLive.current(what, name, col, payload, how), []);
@@ -873,6 +992,13 @@ export const Table: Renderer = ({ node, props, emit }) => {
       if (!to) return;
       e.preventDefault();
       goTo({ name: names[to[0]], col: typedCols[to[1]] });
+      return;
+    }
+    if (performance.now() - movedAt.current < SEES_WITHIN && (e.key.length === 1 || e.key === "Enter" || e.key === "Backspace" || e.key === "Delete")) {
+      e.preventDefault();
+      movedAt.current = performance.now();
+      if (!told.current) toast.add({ title: t("row_gone"), type: "warning" });
+      told.current = true;
       return;
     }
     if (e.key === "Enter" || e.key === "F2") {
@@ -965,8 +1091,8 @@ export const Table: Renderer = ({ node, props, emit }) => {
           checked={page.length > 0 && page.every((e) => selectedSet.has(e.id))}
           onCheckedChange={(checked) => {
             const here = new Set(page.map((e) => e.id));
-            const others = selected.filter((k) => !here.has(JSON.stringify(k)));
-            emit("select", checked ? [...others, ...page.map((e) => e.key)] : others);
+            const others = (chosen.current ?? selected).filter((k) => !here.has(JSON.stringify(k)));
+            say(checked ? [...others, ...page.map((e) => e.key)] : others);
           }}
           aria-label={t("select_all")}
         />
@@ -993,14 +1119,17 @@ export const Table: Renderer = ({ node, props, emit }) => {
   const summary = props.summary === false ? null : typeof props.summary === "string" ? props.summary : shown.length !== total ? t("rows_of", { shown: shown.length, n: total }) : total === 1 ? t("one_row") : t("rows", { n: total });
 
   return (
+    <Served.Provider value={served}>
     <div className={cn("flex flex-col gap-2", props.fill ? "mw-fill min-h-24 grow" : undefined, props.cls as string)}>
       {props.search ? (
         <Input value={globalFilter} onChange={(e) => setGlobalFilter(e.target.value)} placeholder={t("search")} className="max-w-xs" />
       ) : null}
       <div
+        ref={root}
+        tabIndex={editable ? -1 : undefined}
         // One that fills is as high as its rows, up to what the column it is
         // in has left, and scrolls from there.
-        className={cn("mw-scroll overflow-auto rounded-lg border", props.height || props.fill ? "min-h-0" : undefined)}
+        className={cn("mw-scroll overflow-auto rounded-lg border outline-none", props.height || props.fill ? "min-h-0" : undefined)}
         style={props.height ? { maxHeight: typeof props.height === "number" ? `${props.height}px` : String(props.height) } : undefined}
       >
         {/* The box above is the one scroller, both ways, so the header sticks to
@@ -1045,7 +1174,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
                     {c.sortable ? (
                       <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={(e) => toggleSort(c.id, e.shiftKey)}>
                         {c.header}
-                        {Arrow ? <Arrow className={cn("size-3", !sorted && "opacity-40")} /> : null}
+                        {Arrow ? <Arrow className={cn("size-3", !sorted && "opacity-40 print:hidden")} /> : null}
                       </button>
                     ) : (
                       c.header
@@ -1131,7 +1260,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
             ) : (
               <TableRow>
                 <TableCell colSpan={heads.length} className="h-20 text-center text-muted-foreground">
-                  {String(props.empty || "No rows")}
+                  {String(props.empty || t("no_rows"))}
                 </TableCell>
               </TableRow>
             )}
@@ -1161,6 +1290,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
         </div>
       ) : null}
     </div>
+    </Served.Provider>
   );
 };
 
@@ -1172,18 +1302,7 @@ function RowActions({ items, label, onPick }: { items: MenuItem[]; label: string
         {More ? <More /> : "…"}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {items.map((it) => {
-          const Icon = icon(it.icon);
-          return (
-            <div key={it.id}>
-              <DropdownMenuItem disabled={Boolean(it.disabled)} variant={it.destructive ? "destructive" : "default"} onClick={() => onPick(it.id)}>
-                {Icon ? <Icon /> : null}
-                {it.label}
-              </DropdownMenuItem>
-              {it.separator_after ? <DropdownMenuSeparator /> : null}
-            </div>
-          );
-        })}
+        <MenuItems items={items} onPick={onPick} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -1,12 +1,12 @@
 // Markdown rendered as React elements (never as an HTML string). The renderer
 // is a lazy chunk: only pages with Markdown or a Chat load it.
 
-import { useEffect, useReducer, type ComponentType } from "react";
+import { memo, useEffect, useId, useReducer, type ComponentType } from "react";
 import type { Node } from "../store";
 import { cn } from "cn";
-import { isInternalPath, linkLook, ownPicture, safeUrl, slugify } from "../lib";
+import { linkLook, ownPicture, safeUrl, slugify } from "../lib";
 import { CodeBlock } from "./copy";
-import { anchorProps } from "./anchor";
+import { linkProps } from "./anchor";
 
 // Which pictures are drawn: all of them, the app's own, or none. One that
 // is not drawn is a link to its address.
@@ -36,14 +36,6 @@ export function pictureShown(src: unknown, images: Images | undefined): boolean 
   return images !== "own" || ownPicture(src);
 }
 
-// A link to a page of the app opens it on the session, as `ui.Link` does,
-// and a link to a heading stays on the page. A link to anywhere else opens
-// a new tab.
-export function linkProps(href: unknown) {
-  const stays = isInternalPath(href) || (typeof href === "string" && href.startsWith("#"));
-  return anchorProps(href, stays ? undefined : "_blank");
-}
-
 // Two rhythms: `tight` for a chat turn or a caption, where a heading sits
 // close to its text; the default for a page, where a section breathes.
 // The renderer's chunk, fetched once. A page that mounts with Markdown on it
@@ -70,10 +62,12 @@ export function needsMarkdown(nodes: Record<string, Node>): boolean {
 }
 
 function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]): ComponentType<Props> {
-  const Rendered: ComponentType<Props> = ({ content, tight, images }) => (
+  const Rendered = ({ content, tight, images }: Props) => (
     <div className={tight ? "mw-markdown mw-tight" : "mw-markdown"}>
       <ReactMarkdown
         remarkPlugins={[gfm]}
+        // The notes under a text are its own: another on the page has a first one too.
+        remarkRehypeOptions={{ clobberPrefix: `${useId()}-` }}
         urlTransform={(url, _key, node) => transformUrl(url, node.tagName)}
         components={{
           a: ({ href, children }) => (
@@ -110,7 +104,7 @@ function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]
             </div>
           ),
           ul: ({ children }) => <ul className={cn("list-disc pl-5", tight ? "my-2" : "my-3")}>{children}</ul>,
-          ol: ({ children }) => <ol className={cn("list-decimal pl-5", tight ? "my-2" : "my-3")}>{children}</ol>,
+          ol: ({ children, start }) => <ol start={start} className={cn("list-decimal pl-5", tight ? "my-2" : "my-3")}>{children}</ol>,
           h1: ({ children }) => <h1 id={slugify(textOf(children))} className={cn("scroll-mt-20 text-lg font-semibold first:mt-0", tight ? "mt-3 mb-1" : "mt-8 mb-3")}>{children}</h1>,
           h2: ({ children }) => <h2 id={slugify(textOf(children))} className={cn("scroll-mt-20 text-base font-semibold first:mt-0", tight ? "mt-3 mb-1" : "mt-10 mb-3")}>{children}</h2>,
           h3: ({ children }) => <h3 id={slugify(textOf(children))} className={cn("scroll-mt-20 font-medium first:mt-0", tight ? "mt-2 mb-1" : "mt-6 mb-2")}>{children}</h3>,
@@ -122,7 +116,8 @@ function makeRenderer(ReactMarkdown: Mods[0]["default"], gfm: Mods[1]["default"]
       </ReactMarkdown>
     </div>
   );
-  return Rendered;
+  // Reading a text costs, and a chat is drawn again for every word that comes.
+  return memo(Rendered);
 }
 
 // Markdown that arrives before the chunk, through a patch or a chat turn,

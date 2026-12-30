@@ -278,9 +278,11 @@ def test_auth_redirects_and_callbacks_are_under_the_prefix(tmp_path: Path) -> No
     assert a._callback_url(Request({**scope, "app_root_path": ""}), provider) == (
         "https://apps.example/sales/_mw/auth/oauth/fake/callback"
     )
-    assert a._login_redirect(Request(scope), "/x", "e").headers["location"] == (
-        "/sales/_mw/login?next=%2Fx&error=e"
-    )
+    a.bind("s" * 32, False)
+    to, _, said = a._login_redirect(Request(scope), "/x", "e").headers["location"].rpartition("=")
+    assert to == "/sales/_mw/login?next=%2Fx&error" and a.refusal(said) == "e"
+    # Only what the app has said itself.
+    assert a.refusal("Call 0900") is None
     # The OAuth state cookie is scoped to the prefix like the auth cookie.
     with TestClient(
         mw.App("o", public=None, secret="s" * 32, auth=a).asgi, root_path="/sales"

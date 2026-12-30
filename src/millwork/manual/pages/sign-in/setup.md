@@ -45,7 +45,7 @@ def privacy(s: mw.Session) -> ui.Component:
 `millwork secret` prints a good one. The secret and the provider's
 credentials come from wherever the app keeps its secrets. `admit` is the
 app's `on_login` hook. It turns who the provider saw into a `User`, or
-refuses them, and [Admitting users](/sign-in/admitting-users) writes it. `session`
+refuses them, and [Admitting users](/sign-in/admitting-users) writes it. `expires_after`
 is how long a sign-in lasts, seven days unless set.
 
 A visitor who opens a gated page lands on millwork's own login page and

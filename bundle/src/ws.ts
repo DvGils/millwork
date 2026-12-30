@@ -6,7 +6,8 @@
 import { useEffect, useState } from "react";
 import { applyTheme, t, theme, type ThemeBoot } from "./theme";
 import { store, type Node, type PatchOp } from "./store";
-import { samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
+import { copyText } from "./clipboard";
+import { base, isSigningOut, leaveField, samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
 import { toast } from "@/components/ui/toast";
 import { invalidate, syncVersions } from "./custom";
 import { ensureTailwindRuntime, needsRuntime, runtimeLoaded } from "./tailwind-runtime";
@@ -24,14 +25,16 @@ interface Boot {
   bundle?: string;
   ws: string;
   keep_alive?: boolean;
+  // Who it was drawn for, when they are signed in.
+  user?: { id: string } | null;
 }
 
 type ServerMessage =
-  | { type: "mount"; root: string; nodes: Record<string, Node>; title: string | null; path?: string | null; marks?: unknown }
+  | { type: "mount"; root: string; nodes: Record<string, Node>; title: string | null; path?: string | null; visit?: number; since?: number; marks?: unknown }
   | { type: "patch"; ops: PatchOp[] }
   | { type: "stream"; node: string; chunk: Record<string, unknown> }
   | { type: "command"; name: string; args: Record<string, unknown> }
-  | { type: "session"; id: string; resume: string; protocol: number; components?: Record<string, string> }
+  | { type: "session"; id: string; resume: string; protocol: number; components?: Record<string, string>; heard?: number | null }
   | { type: "ask"; request: string; node: string; timeout: number | null }
   | { type: "error"; message: string; fatal: boolean }
   | { type: "head"; request: string; payload: unknown }
@@ -79,7 +82,14 @@ if (typeof window !== "undefined") {
 
 function setStatus(s: Status) {
   status = s;
-  for (const l of listeners) l(s);
+  // What one component makes of it is not to keep the session from going on.
+  for (const l of Array.from(listeners)) {
+    try {
+      l(s);
+    } catch (e) {
+      console.error("millwork: a component failed on the connection", e);
+    }
+  }
 }
 
 export function closedReason(): string | null {
@@ -110,9 +120,63 @@ export function getResumeToken(): string | null {
   return resumeToken;
 }
 
-function sendNow(msg: Record<string, unknown>) {
+function sendNow(msg: Record<string, unknown>, keep = false) {
   outSeq += 1;
-  socket!.send(JSON.stringify({ seq: outSeq, msg }));
+  const text = JSON.stringify({ seq: outSeq, msg });
+  if (keep) keepSent(outSeq, text, msg);
+  socket!.send(text);
+}
+
+// What was sent last, for as long as it can have been sent for nothing. A
+// connection is often gone well before the browser says so, a phone's most of
+// all, and what was sent in between reaches nobody. When the tab is back the
+// session says the number of the last message it heard, and what came after
+// that is sent again.
+const KEPT = 50;
+const KEPT_CHARS = 1_000_000;
+const sent: { seq: number; text: string; msg: Record<string, unknown> }[] = [];
+let sentChars = 0;
+// When the connection went.
+let cutAt = 0;
+// What the tab calls itself, for the session to tell its numbers from those
+// of the page that was loaded before it.
+let lineName = "";
+
+function keepSent(seq: number, text: string, msg: Record<string, unknown>) {
+  sent.push({ seq, text, msg });
+  sentChars += text.length;
+  // What someone typed is never left out, whatever a component says after it.
+  while (sent.length > KEPT || sentChars > KEPT_CHARS) {
+    const at = sent.findIndex((s) => !typedIn(s.msg));
+    if (at < 0) break;
+    dropSent(at);
+  }
+}
+
+const typedIn = (msg: Record<string, unknown>) => (waiting.get(String(msg.tag)) ?? { text: "" }).text !== "";
+
+function dropSent(at = 0) {
+  if (at >= 0) sentChars -= sent.splice(at, 1)[0].text.length;
+}
+
+function sendAgain(heard: number) {
+  while (sent.length && sent[0].seq <= heard) dropSent();
+  sent.forEach(({ text, msg }, i) => {
+    if (overtaken(msg, sent[i + 1]?.msg)) passOver(msg);
+    else socket?.send(text);
+  });
+}
+
+// Whether the message behind another one says all that is still to be said:
+// what a field holds now, right behind what it held before. A text that is
+// typed without a connection is one message then, and not one for each pause.
+// For the fields that say a value over and over. What an event of the app's
+// own component by that name means is not known here.
+const OVER_AND_OVER = new Set(["Input", "Textarea", "Slider", "ColorPicker"]);
+function overtaken(msg: Record<string, unknown>, next: Record<string, unknown> | undefined): boolean {
+  if (next?.name !== "change" || msg.name !== "change") return false;
+  if (msg.node !== next.node || msg.visit !== next.visit) return false;
+  return OVER_AND_OVER.has(store.get(String(msg.node))?.type ?? "");
 }
 
 // What a field has yet to say: a change it is holding for a moment, so that
@@ -130,6 +194,209 @@ export function holdBack(say: () => void): () => void {
   };
 }
 
+// ------------------------------------------------------- what is not answered
+//
+// The session answers each event: it is done with it, or it did not take it.
+// Until then the tab keeps what was said. So a text that someone typed is in
+// one of three places. The session has it, its field has it, or the person is
+// shown it, to be copied: when the page did not take it, when its field went
+// while it was typed in, and when the session ended before it answered.
+//
+// What was typed, as the person would read it, one text or some. It is empty
+// for a press, and null for a text that is not to be shown.
+export type Typed = string | string[] | null;
+interface Waiting {
+  msg: Record<string, unknown>;
+  text: Typed;
+  // The text of a field that goes on by what is typed next has one name, by
+  // which the last stands for all of it.
+  run?: string;
+  at: number;
+  done?: (through: boolean | null) => void;
+}
+const waiting = new Map<string, Waiting>();
+let tagged = 0;
+
+// `back` is set by a component that has put the text of it in its field, or
+// has it there still.
+export interface Lost {
+  node: string;
+  name: string;
+  payload: unknown;
+  ended: boolean;
+  text: Typed;
+  run?: string;
+  back?: boolean;
+}
+
+const lostOf = ({ msg, text, run }: Waiting, ended: boolean): Lost => ({ node: String(msg.node), name: String(msg.name), payload: msg.payload, ended, text, run });
+const tell = (detail: Lost) => window.dispatchEvent(new CustomEvent("mw:unheard", { detail }));
+// A field says its text over and over, so the last one is all of it.
+const shownAs = (e: Lost): Shown[] => [e.text].flat().map((text) => ({ text, run: e.run, field: Array.isArray(e.text) ? e.node : undefined }));
+
+// Another message says all that this one did, which is not sent.
+function passOver(msg: Record<string, unknown>) {
+  const one = waiting.get(String(msg.tag));
+  waiting.delete(String(msg.tag));
+  one?.done?.(null);
+}
+
+function hearAnswer(args: Record<string, unknown>) {
+  const one = waiting.get(String(args.tag));
+  if (!one) return;
+  waiting.delete(String(args.tag));
+  dropSent(sent.findIndex((s) => s.msg === one.msg));
+  if (args.taken === false) {
+    const said = lostOf(one, false);
+    // On another page a component of the same name is another one.
+    if (!args.left && !goingTo && one.msg.visit === onVisit) tell(said);
+    if (!said.back) show(t("not_sent"), shownAs(said));
+  }
+  one.done?.(args.through !== false);
+}
+
+// A session that has ended answers nothing any more. A press that was meant
+// for the page as it was is not made on the one that comes: the person is
+// told, once that page is there. Another page that was asked for is gone to
+// all the same.
+const JUST_BEFORE = 30_000;
+const OWN = new Set(["@show", "@mark"]);
+let lost: { path: string; events: Lost[]; forms: { node: string; texts: string[] }[]; texts: Shown[] } | null = null;
+let telling = 0;
+// What holds a text that Python is not told of until it is sent, a form say,
+// and what was typed there, to read.
+export const unsaved = new Map<string, () => string[]>();
+
+// A component can say something by itself, a map or a player of the app's own
+// on a screen that nobody touches. That is not told as something a person did.
+const BY_HAND = 5000;
+let touchedAt = -Infinity;
+const byItself = new WeakSet<Record<string, unknown>>();
+if (typeof window !== "undefined") {
+  for (const kind of ["pointerdown", "keydown", "click", "input", "drop"])
+    window.addEventListener(kind, () => (touchedAt = performance.now()), { capture: true, passive: true });
+}
+
+function noteLost(): Record<string, unknown> | undefined {
+  // A session can end before its page is there. What was lost before it is
+  // still to be told then.
+  const gone = lost?.events ?? [];
+  for (const w of waiting.values()) if (!byItself.has(w.msg) && (w.text !== "" || cutAt - w.at < JUST_BEFORE)) gone.push(lostOf(w, true));
+  const events = gone.filter((e, i) => e.name !== "change" || !gone.some((o, k) => k > i && o.name === "change" && o.node === e.node && o.run === e.run));
+  const forms = [...unsaved].map(([node, texts]) => ({ node, texts: texts() })).filter((f) => f.texts.length);
+  lost = { path: lost?.path ?? bare(boot.path), events, forms, texts: lost?.texts ?? [] };
+  for (const [tag, one] of Array.from(waiting)) {
+    waiting.delete(tag);
+    one.done?.(null);
+  }
+  return goingTo && cutAt - goingTo.at < JUST_BEFORE ? goingTo.msg : undefined;
+}
+
+// There is no other session after this one, and the page takes nothing any
+// more. So everything that was typed and not stored is told of.
+function endForGood(why: string) {
+  leaveField();
+  sayFirst();
+  closedForGood = true;
+  endReason = why;
+  setStatus("closed");
+  noteLost();
+  tellSoon();
+}
+
+// What a field said last that was not heard, while the new page is drawn.
+export function lostChange(node: string): Lost | undefined {
+  return lost?.events.findLast((e) => e.node === node && e.name === "change");
+}
+
+// A text that was typed is not in its field any more.
+export function noteGone(field: string | undefined, text: Typed, title = t("not_sent"), run?: string) {
+  const gone = [text].flat().map((text) => ({ text, field, run }));
+  if (lost) lost.texts.push(...gone);
+  else show(title, gone);
+}
+
+// Once the components are there to hear of it.
+function tellSoon() {
+  telling ||= window.setTimeout(() => {
+    telling = 0;
+    tellLost();
+  });
+}
+
+function tellLost() {
+  if (!lost) return;
+  const { path, events, forms, texts } = lost;
+  lost = null;
+  // With another page asked for, or no session any more, nothing is put back.
+  const here = samePath(path, bare(boot.path)) && !goingTo && !closedForGood;
+  // A window that is closing is on the screen for a moment still.
+  const stays = (id: string) => {
+    const el = here ? document.querySelector(`[data-node="${CSS.escape(id)}"]`) : null;
+    return el !== null && !el.closest("[data-closed]");
+  };
+  for (const e of events) if (stays(e.node)) tell(e);
+  const left = events.filter((e) => !(e.back && stays(e.node)));
+  const shut = forms.filter((f) => !stays(f.node));
+  // What is back in its place was sent all the same, and nobody knows whether
+  // it was handled. A field goes on from what it said, and says it again.
+  const again = events.some((e) => e.name !== "change");
+  if (left.length || texts.length || shut.length || again)
+    show(t("not_through"), [...left.flatMap(shownAs), ...texts, ...shut.flatMap((f) => f.texts.map((text) => ({ text, field: f.node })))]);
+}
+
+// ------------------------------------------------------- the notice of it
+//
+// One for all of it, which stays until it is closed.
+interface Shown {
+  text: string | null;
+  field?: string;
+  run?: string;
+}
+interface Notice {
+  id: string;
+  title: string;
+  texts: (Shown & { text: string })[];
+}
+let notice: Notice | null = null;
+
+function show(title: string, more: Shown[]) {
+  // A press that came to nothing did nothing, which can be seen.
+  if (title !== t("not_through") && more.every((m) => m.text === "")) return;
+  const texts = notice?.texts ?? [];
+  for (const { text, field, run } of more) {
+    if (!text) continue;
+    // What was typed on in the same field stands for what it was before.
+    const at = texts.findIndex((had) => (run !== undefined ? had.run === run : field !== undefined && had.field === field && (text.startsWith(had.text) || had.text.startsWith(text))));
+    if (at < 0) texts.push({ text, field, run });
+    else if (run !== undefined || text.length > texts[at].text.length) texts[at] = { text, field, run };
+  }
+  if (notice?.title === t("not_through")) title = notice.title;
+  const all = texts.map((one) => one.text).join("\n");
+  const about = (copy: string) => ({
+    title,
+    description: all || undefined,
+    type: "warning",
+    timeout: 0,
+    actionProps: all ? { children: copy, onClick: () => void copyText(all).then(() => notice && toast.update(notice.id, about(t("copied")))) } : undefined,
+  });
+  if (notice) {
+    notice.title = title;
+    toast.update(notice.id, about(t("copy")));
+    return;
+  }
+  const made: Notice = { id: "", title, texts };
+  notice = made;
+  made.id = toast.add({
+    ...about(t("copy")),
+    onClose: () => {
+      if (notice === made) notice = null;
+    },
+  });
+}
+
+export const isSecret = (node: string) => store.get(node)?.props.kind === "password";
+
 function sayFirst() {
   if (unsaid.size === 0) return;
   const due = [...unsaid];
@@ -140,13 +407,25 @@ function sayFirst() {
 }
 
 function send(msg: Record<string, unknown>) {
+  if (performance.now() - touchedAt > BY_HAND) byItself.add(msg);
   sayFirst();
-  if (socket && socket.readyState === WebSocket.OPEN && status === "open") sendNow(msg);
-  else if (!closedForGood) queue.push(msg);
+  if (socket && socket.readyState === WebSocket.OPEN && status === "open") sendNow(msg, true);
+  else if (!closedForGood) {
+    if (queue.length && overtaken(queue[queue.length - 1], msg)) passOver(queue.pop()!);
+    queue.push(msg);
+  }
 }
 
 export function emit(node: string, name: string, payload: unknown = null) {
-  send({ type: "event", node, name, payload });
+  if (OWN.has(name)) send({ type: "event", node, name, payload, visit: spokenOn() });
+  else say(node, name, payload, "");
+}
+
+function say(node: string, name: string, payload: unknown, text: Typed, done?: Waiting["done"], run?: string) {
+  const msg = { type: "event", node, name, payload, tag: String(++tagged), visit: spokenOn() };
+  if (closedForGood) return done?.(null);
+  waiting.set(msg.tag, { msg, text, run, at: performance.now(), done });
+  send(msg);
 }
 if (typeof window !== "undefined") (window as unknown as { __mwEmit?: typeof emit }).__mwEmit = emit;
 
@@ -158,13 +437,9 @@ export function answer(request: string, payload: unknown) {
 //
 // A component may wait to hear that the session is done with an event it
 // sent: the handler has run, or there was none, and the page is drawn.
-// Such an event goes with a tag, and the session says the tag back. A
-// session that says nothing, its connection gone or the page the event was
-// for left behind, is not waited for longer than this. It is long, so that
-// a handler that takes its time is waited for.
+// A session that says nothing is not waited for longer than this. It is
+// long, so that a handler that takes its time is waited for.
 const HEARD_WITHIN = 30000;
-const unheard = new Map<string, (through: boolean) => void>();
-let tagged = 0;
 
 export async function emitHeard(node: string, name: string, payload: unknown = null): Promise<void> {
   await emitAsked(node, name, payload);
@@ -172,24 +447,18 @@ export async function emitHeard(node: string, name: string, payload: unknown = n
 
 // The same, and whether the page as it is now is the last word on it. It is
 // not when the handler raised, when it left work behind that may still
-// store something, or when the session is not waited for any longer.
-export function emitAsked(node: string, name: string, payload: unknown = null): Promise<boolean> {
-  const tag = String(++tagged);
-  send({ type: "event", node, name, payload, tag });
+// store something. With no answer at all it is null: the session is gone, or
+// not waited for any longer. `text` is what was typed, for an event that takes
+// it along.
+export function emitAsked(node: string, name: string, payload: unknown = null, text: Typed = "", run?: string): Promise<boolean | null> {
   return new Promise((resolve) => {
-    const done = (through: boolean) => {
-      if (!unheard.delete(tag)) return;
+    const timer = globalThis.setTimeout(() => resolve(null), HEARD_WITHIN);
+    const done = (through: boolean | null) => {
       globalThis.clearTimeout(timer);
       resolve(through);
     };
-    const timer = globalThis.setTimeout(() => done(false), HEARD_WITHIN);
-    unheard.set(tag, done);
+    say(node, name, payload, text, done, run);
   });
-}
-
-// Another session: what was sent to the one before is heard by nobody.
-function forgetHeard() {
-  for (const done of Array.from(unheard.values())) done(false);
 }
 
 // ---------------------------------------------------------------- requests
@@ -276,7 +545,7 @@ export function request(node: string, name: string, payload: unknown = null, opt
     if (opts.body) msg.size = opts.body.size;
     if (!socket || socket.readyState !== WebSocket.OPEN || status !== "open") {
       pending.delete(id);
-      reject(new Error("not connected"));
+      reject(new Error(t("disconnected")));
       return;
     }
     sayFirst();
@@ -316,7 +585,8 @@ async function stream(id: string, body: Blob, onProgress: ((f: number) => void) 
     if (!again || again !== s || again.readyState !== WebSocket.OPEN) return;
     again.send(packFrame(id, bytes));
     sent += bytes.length;
-    onProgress?.(sent / total);
+    // One that was answered meanwhile, refused say, is on its way no more.
+    if (!done()) onProgress?.(sent / total);
   }
 }
 
@@ -410,19 +680,68 @@ let pendingHash: string | null = null;
 // Whether the page that is put here next is another one than the tab is
 // on, as the navigation before it said.
 let anotherPage = false;
+// Whether it is the first page of another session than the one before it.
+let anew = false;
 // The page that is on the screen, by its address without the query. The
 // session can be on the next one already, and so can `boot.path`.
 let drawn = "";
 export function drawnPage(): string {
   return drawn;
 }
+// The visit of a page that is on the screen, as the session counts them. Every
+// event says it, for the session to tell a press on the page that is left
+// from one on the page that has taken its place. Something that was held back
+// is of the visit it was done on. Another session counts anew.
+interface Spot {
+  session: string | null;
+  visit: number | null;
+}
+let onVisit: number | null = null;
+let heldOn: Spot | null = null;
+export function spot(): Spot {
+  return { session: sessionId, visit: onVisit };
+}
+function spokenOn(): number | null {
+  return heldOn && heldOn.session === sessionId ? heldOn.visit : onVisit;
+}
+export function asOf(at: Spot, say: () => void) {
+  const was = heldOn;
+  heldOn = at;
+  try {
+    say();
+  } finally {
+    heldOn = was;
+  }
+}
 const bare = (path: string) => path.split(/[?#]/, 1)[0];
 let pendingScroll: number | null = null;
 let poppedScroll: number | null = null;
-export function navigate(path: string) {
+// Each navigation has a number, which the page that comes of it says back. One
+// by the browser's own buttons has its address in the bar already, and until
+// the last of those is answered the address is not this tab's to change.
+let asked = 0;
+let popping: number | null = null;
+// The last one, until the session has said where the tab is.
+let goingTo: { msg: Record<string, unknown>; at: number } | null = null;
+export function navigate(path: string, byButton = false) {
+  asked += 1;
+  popping = byButton ? asked : null;
+  if (byButton) window.dispatchEvent(new CustomEvent("mw:popped"));
   const [bare, hash] = path.split("#", 2);
   pendingHash = hash || null;
-  send({ type: "navigate", path: bare });
+  const msg = { type: "navigate", path: bare, asked };
+  goingTo = { msg, at: performance.now() };
+  send(msg);
+}
+
+// What a word of the session's on where the tab is comes to: whether the
+// browser's own buttons are further on, and whether it answers the last of
+// them.
+function answered(args: Record<string, unknown>): { further: boolean; back: boolean } {
+  const back = popping !== null && args.asked === popping;
+  if (back) popping = null;
+  if (args.asked === undefined || args.asked === goingTo?.msg.asked) goingTo = null;
+  return { further: popping !== null, back };
 }
 
 // Settles when the promise does, or after the wait, whichever comes first,
@@ -448,9 +767,13 @@ function scrollToHash(hash: string, tries = 20) {
   if (tries > 0) window.setTimeout(() => scrollToHash(hash, tries - 1), 100);
 }
 
+// Another app on the domain, under a prefix of its own, has a session of its
+// own in the same tab.
+const kept = () => `mw:session${base()}`;
+
 function storeSession() {
   try {
-    sessionStorage.setItem("mw:session", JSON.stringify({ id: sessionId, resume: resumeToken, path: boot.path }));
+    sessionStorage.setItem(kept(), JSON.stringify({ id: sessionId, resume: resumeToken, path: boot.path }));
   } catch {
     // storage may be unavailable; a reload then starts a fresh session
   }
@@ -505,11 +828,19 @@ function apply(m: ServerMessage) {
       // state, so they are dropped, as are the files the old session held.
       const same = m.id === sessionId;
       if (!same) {
+        const going = sessionId === null ? undefined : noteLost();
+        anew = sessionId !== null;
         lastSeq = 0;
+        onVisit = null;
+        if (!going) popping = null;
         queue.length = 0;
-        if (sessionId !== null) forgetFiles();
+        if (going) queue.push(going);
+        while (sent.length) dropSent();
+        if (sessionId !== null) {
+          forgetFiles();
+          window.dispatchEvent(new CustomEvent("mw:files-gone"));
+        }
         forgetReplies();
-        forgetHeard();
         // The marks were the other session's.
         marks.set([]);
       }
@@ -523,13 +854,15 @@ function apply(m: ServerMessage) {
       }
       if (m.components) syncVersions(m.components);
       setStatus("open");
-      while (queue.length && socket && socket.readyState === WebSocket.OPEN) sendNow(queue.shift()!);
+      if (same && typeof m.heard === "number") sendAgain(m.heard);
+      while (queue.length && socket && socket.readyState === WebSocket.OPEN) sendNow(queue.shift()!, true);
       break;
     }
     case "mount": {
       // Another page than the tab knew of: the session went on to it while
       // the tab was away, or was on its way there as the tab was loaded.
-      if (m.path && !samePath(bare(m.path), bare(boot.path))) command("navigate", { path: m.path });
+      // The same page with another query is no step of its own in the history.
+      if (m.path && !samePath(m.path, boot.path)) command("navigate", { path: m.path, replace: samePath(bare(m.path), bare(boot.path)) });
       const loading = gaveUp ? null : stillLoading(m.nodes);
       if (loading) {
         parked = [m];
@@ -544,16 +877,25 @@ function apply(m: ServerMessage) {
       // The keyboard may still wait for something on the page that goes.
       // Where this page wants it is said behind the page itself.
       dropFocus();
-      store.mount(m.root, m.nodes, m.title, anotherPage);
+      // The session says which page it is. The first one of a session is
+      // told by its address: a tab whose session was lost goes on where it was.
+      store.mount(m.root, m.nodes, m.title, onVisit === null ? anotherPage : (m.since ?? 0) > onVisit);
+      if (anew) store.startAnew();
+      anew = false;
       anotherPage = false;
+      onVisit = m.visit ?? null;
+      // A heading in the address is gone to when the tab opens on it, and not
+      // when the page is put here anew for a session that was lost.
+      const opens = drawn === "";
       drawn = bare(boot.path);
       // A page brings its marks. The ones there were are the last page's.
       marks.set(parseMarks(m.marks));
-      const hash = pendingHash ?? (window.location.hash ? window.location.hash.slice(1) : null);
+      const hash = pendingHash ?? (opens && window.location.hash ? window.location.hash.slice(1) : null);
       pendingHash = null;
       if (hash) window.setTimeout(() => scrollToHash(hash), 50);
       else if (pendingScroll !== null) restoreScroll(pendingScroll);
       pendingScroll = null;
+      if (lost) tellSoon();
       break;
     }
     case "patch":
@@ -567,9 +909,7 @@ function apply(m: ServerMessage) {
       break;
     case "error":
       if (m.fatal) {
-        closedForGood = true;
-        endReason = m.message;
-        setStatus("closed");
+        endForGood(m.message);
       } else {
         toast.add({ title: m.message, type: "error" });
       }
@@ -628,7 +968,13 @@ function command(name: string, args: Record<string, unknown>) {
       // Compared as app paths: the prefix with and without its slash is one page,
       // so a popped history entry is never pushed over. The query is part
       // of where the tab is.
-      if (!samePath(here(), path) || window.location.hash !== (pendingHash ? `#${pendingHash}` : "")) {
+      const { further, back } = answered(args);
+      if (further) {
+        // The address is of a page that is still to come.
+      } else if (back) {
+        // The page it went back to can have sent the session on.
+        if (!samePath(here(), path)) window.history.replaceState({ mw: true }, "", target);
+      } else if (!samePath(here(), path) || window.location.hash !== (pendingHash ? `#${pendingHash}` : "")) {
         // A page that sent the session on before it was drawn leaves no
         // entry behind: the back button would only be sent on again.
         if (args.replace) window.history.replaceState({ mw: true }, "", target);
@@ -640,8 +986,15 @@ function command(name: string, args: Record<string, unknown>) {
       if (args.title) document.title = String(args.title);
       // The mount that follows opens the page at the top, or where it was
       // left when the back or forward button brought it back.
-      pendingScroll = poppedScroll ?? 0;
-      poppedScroll = null;
+      pendingScroll = (further ? null : poppedScroll) ?? 0;
+      if (!further) poppedScroll = null;
+      break;
+    }
+    case "stay": {
+      // The page that was asked for did not come. The address goes back to the
+      // one that is there.
+      const at = String(args.path ?? boot.path);
+      if (!answered(args).further && !samePath(here(), at)) window.history.pushState({ mw: true }, "", toBrowser(at));
       break;
     }
     case "title":
@@ -695,6 +1048,7 @@ function command(name: string, args: Record<string, unknown>) {
       // One of the app's routes or mounts, which is no page. The browser
       // asks for it as it does for an address that is typed. What comes
       // back may be a file to save, and the page then stays as it is.
+      answered(args);
       const hash = args.hash ? String(args.hash) : pendingHash;
       pendingHash = null;
       const to = safeUrl(String(args.path ?? ""));
@@ -704,7 +1058,7 @@ function command(name: string, args: Record<string, unknown>) {
     case "leave":
       // The sign-in behind this session is over: the page goes, not only its input.
       closedForGood = true;
-      window.location.assign(safeUrl(String(args.to ?? "/")));
+      if (!isSigningOut()) window.location.assign(safeUrl(String(args.to ?? "/")));
       break;
     case "reload_component":
       invalidate(args.name ? String(args.name) : undefined, args.version ? String(args.version) : undefined);
@@ -722,14 +1076,11 @@ function command(name: string, args: Record<string, unknown>) {
     case "form_issues":
       window.dispatchEvent(new CustomEvent("mw:form-issues", { detail: { node: String(args.node), issues: args.issues ?? [] } }));
       break;
-    case "unheard":
-      window.dispatchEvent(new CustomEvent("mw:unheard", { detail: { node: String(args.node) } }));
-      break;
     case "moved":
       window.dispatchEvent(new CustomEvent("mw:moved", { detail: { node: String(args.node) } }));
       break;
     case "heard":
-      unheard.get(String(args.tag))?.(args.through !== false);
+      hearAnswer(args);
       break;
     case "reset":
       store.reset(Array.isArray(args.ids) ? args.ids.map(String) : []);
@@ -751,11 +1102,20 @@ function here(): string {
 }
 
 if (typeof window !== "undefined") {
+  // A phone ends a page that is out of sight without a word.
+  window.addEventListener("pagehide", sayFirst);
+  // An entry that waits for the line is on no server yet, and its field is
+  // empty. Loading the page again is what people do when it says that it is
+  // reconnecting.
+  window.addEventListener("beforeunload", (e) => {
+    if (status !== "open" && !closedForGood && Array.from(waiting.values()).some((w) => w.text !== "")) e.preventDefault();
+  });
+  document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && sayFirst());
   window.addEventListener("popstate", () => {
     const path = here();
-    if (!samePath(path, boot.path)) {
+    if (!samePath(path, boot.path) || popping !== null) {
       poppedScroll = scrollFromHistory();
-      navigate(path + window.location.hash);
+      navigate(path + window.location.hash, true);
     }
   });
   watchScroll();
@@ -773,7 +1133,7 @@ export function connect() {
     retry = 0;
     let stored: { id: string; resume: string; path: string } | null = null;
     try {
-      const raw = sessionStorage.getItem("mw:session");
+      const raw = sessionStorage.getItem(kept());
       stored = raw ? JSON.parse(raw) : null;
     } catch {
       stored = null;
@@ -789,6 +1149,8 @@ export function connect() {
       bundle: boot.bundle ?? null,
       timezone: timeZone(),
       theme: theme().stamp ?? null,
+      line: (lineName ||= requestId()),
+      user: boot.user?.id ?? null,
     });
     // "open" comes with the session message: nothing else is sent before the
     // server has said which session this socket speaks for.
@@ -808,14 +1170,20 @@ export function connect() {
   };
 
   socket.onclose = (ev) => {
+    if (status === "open") cutAt = performance.now();
     socket = null;
     rejectPending(t("disconnected"));
     if (closedForGood || ev.code === 4426) return;
     if (ev.code === 4409) {
-      // Another tab took this session over.
-      closedForGood = true;
-      endReason = t("other_tab");
-      setStatus("closed");
+      // Another tab took this session over. A duplicate begins with what this
+      // one had stored, so this one goes on with a session of its own, or
+      // each would take it from the other in turn.
+      try {
+        sessionStorage.removeItem(kept());
+      } catch {
+        // storage may be unavailable
+      }
+      endForGood(t("other_tab"));
       return;
     }
     setStatus("reconnecting");

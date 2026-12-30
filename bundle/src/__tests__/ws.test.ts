@@ -4,12 +4,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../theme", () => ({ applyTheme: vi.fn(), theme: () => ({ stamp: "blue" }), t: (k: string) => k }));
-vi.mock("../store", () => ({ store: { mount: vi.fn(), patch: vi.fn(), reset: vi.fn() } }));
+vi.mock("../store", () => ({ store: { mount: vi.fn(), patch: vi.fn(), reset: vi.fn(), startAnew: vi.fn(), get: vi.fn() } }));
 vi.mock("../custom", () => ({ invalidate: vi.fn() }));
 vi.mock("../tailwind-runtime", () => ({ ensureTailwindRuntime: vi.fn(() => Promise.resolve()), needsRuntime: () => false, runtimeLoaded: () => true }));
 vi.mock("../components/markdown", () => ({ preloadMarkdown: vi.fn(() => Promise.resolve()), needsMarkdown: () => false, markdownLoaded: () => true }));
 vi.mock("../scroll", () => ({ keepScrollInHistory: vi.fn(), restoreScroll: vi.fn(), scrollFromHistory: () => 0, watchScroll: vi.fn() }));
-vi.mock("@/components/ui/toast", () => ({ toast: { add: vi.fn() } }));
+vi.mock("@/components/ui/toast", () => ({ toast: { add: vi.fn(), close: vi.fn() } }));
 
 class FakeSocket {
   static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
@@ -44,7 +44,7 @@ const storage: Record<string, string> = {};
   setTimeout: (...a: any[]) => (globalThis.setTimeout as any)(...a),
 };
 (globalThis as any).WebSocket = FakeSocket;
-(globalThis as any).document = { title: "" };
+(globalThis as any).document = { title: "", addEventListener: vi.fn() };
 
 const ws = await import("../ws");
 const { store } = await import("../store");
@@ -79,6 +79,41 @@ describe("ws request layer", () => {
     const s2 = await reconnect();
     const hello = s2.json()[0].msg;
     expect(hello.seq).toBe(7);
+  });
+
+  it("what the session had not heard when a connection went is sent again, once and in order", async () => {
+    ws.connect();
+    const s1 = last();
+    s1.open();
+    s1.text(0, { type: "session", id: "again", resume: "R", protocol: 1, heard: 0 });
+    for (const n of [1, 2, 3]) ws.emit("field", "change", n);
+    const sent = s1.json().filter((m) => m.msg.type === "event");
+    const s2 = await reconnect();
+    // Said while the tab waits to hear which session it is on.
+    ws.emit("field", "change", 4);
+    expect(s2.json()[0].msg.line).toBe(s1.json()[0].msg.line);
+    s2.text(0, { type: "session", id: "again", resume: "R", protocol: 1, heard: sent[0].seq });
+    const again = s2.json().slice(1);
+    expect(again.map((m) => m.msg.payload)).toEqual([2, 3, 4]);
+    expect(again.slice(0, 2)).toEqual(sent.slice(1));
+    // Of what a text field said in a row the last is all there is to say.
+    (store as any).get = () => ({ type: "Input" });
+    last().close();
+    for (const n of ["a", "ab", "abc"]) ws.emit("field", "change", n);
+    ws.emit("button", "click");
+    for (const n of ["abcd", "abcde"]) ws.emit("field", "change", n);
+    const s4 = await (async () => {
+      const before = FakeSocket.all.length;
+      for (let i = 0; i < 300 && FakeSocket.all.length === before; i++) await sleep(10);
+      last().open();
+      return last();
+    })();
+    s4.text(0, { type: "session", id: "again", resume: "R", protocol: 1, heard: 1000 });
+    expect(s4.json().slice(1).map((m) => m.msg.payload)).toEqual(["abc", null, "abcde"]);
+    // Another session is told nothing of it.
+    const s3 = await reconnect();
+    s3.text(0, { type: "session", id: "other", resume: "R", protocol: 1, heard: 0 });
+    expect(s3.json().length).toBe(1);
   });
 
   it("the hello names the browser's time zone", () => {
@@ -219,7 +254,7 @@ describe("ws request layer", () => {
   it("request() during the hello/session window rejects", async () => {
     const s2 = await reconnect();
     const p = ws.request("n", "search", "q");
-    await expect(p).rejects.toThrow("not connected");
+    await expect(p).rejects.toThrow("disconnected");
     session(s2);
   });
 

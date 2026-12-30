@@ -215,7 +215,7 @@ async def test_steps_show_one_after_the_other() -> None:
         # What the tab says of a mark that is gone changes nothing, nor
         # does what is no number of a mark.
         for said in ({"n": 1, "what": "touched"}, "odd", {"n": True}, {"n": "9"}, {}):
-            page.session.event(mw.protocol.Event(node="root/new", name="mark", payload=said))
+            page.session.event(mw.protocol.Event(node="root/new", name="@mark", payload=said))
         await page.settle()
         assert len(page.marks) == 2
 
@@ -267,7 +267,7 @@ async def test_a_mark_with_a_time_goes_when_it_runs_out() -> None:
         await page.settle()
         late = next(m for m in page.marks if m["id"] == "root/tour")
         said = {"n": late["n"], "what": "timed out"}
-        s.event(mw.protocol.Event(node="root/tour", name="mark", payload=said))
+        s.event(mw.protocol.Event(node="root/tour", name="@mark", payload=said))
         await page.settle()
         assert sorted(m["id"] for m in page.marks) == ["root/export", "root/new"]
 
@@ -298,7 +298,7 @@ async def test_a_mark_is_for_one_visit_of_a_page() -> None:
         # nothing.
         waiting = next(m for m in s._marks if m.page == "/settings")
         said = {"n": waiting.n, "what": "touched"}
-        s.event(mw.protocol.Event(node="root/export", name="mark", payload=said))
+        s.event(mw.protocol.Event(node="root/export", name="@mark", payload=said))
         await page.settle()
         assert len(s._marks) == 2
         # It waits through other pages, the one that refuses included.

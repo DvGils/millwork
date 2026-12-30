@@ -1,7 +1,8 @@
 import json
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import pytest
 from pydantic import BaseModel, Field, SecretStr
@@ -310,8 +311,7 @@ async def test_forms_over_the_wire_nested_lists_unions_and_rejections(tmp_path) 
             await page.submit("ro", {"name": "a"})
         with pytest.raises(LookupError, match="is disabled"):
             await page.submit("off", {"name": "a"})
-        # Each form hears that its submit went nowhere, so it can be sent again.
-        assert [c.name for c in page.commands[before:]] == ["unheard"] * 2
+        assert page.commands[before:] == []
         assert not any(isinstance(v, Strict) for v in got)
 
 
@@ -648,7 +648,7 @@ def test_overrides_know_every_hint_the_browser_draws_a_field_from() -> None:
     assert spec is not None
     drawn = set(re.findall(r"^  (\w+)\??:", spec[1], re.MULTILINE))
     # What the model makes of a field, and no hint.
-    made = {"name", "pointer", "item", "fields", "discriminator", "variants", "fixed"}
+    made = {"name", "pointer", "item", "fields", "discriminator", "variants", "fixed", "exact"}
     assert drawn - made <= set(FIELD_KEYS)
     # Read by the server alone.
     assert set(FIELD_KEYS) - drawn == {"choices", "max_size_mb"}
@@ -1477,3 +1477,234 @@ async def test_what_a_form_opened_with_is_its_own_page_and_its_own_start(tmp_pat
         assert got == [] and page.commands[-1].args["issues"][0]["code"] == "form_changed"
         await page.submit("f", {"owner": 1, "lines": []})
         assert got.pop() == Rows(owner=2, lines=[])
+
+
+async def test_a_file_a_form_opens_with_comes_back_with_it() -> None:
+    class Item(BaseModel):
+        name: str = ""
+        receipt: mw.FileRef | None = None
+        photos: list[mw.FileRef] = []
+
+    app = mw.App("files", public=None)
+    held: dict[str, Any] = {}
+    gone = {"id": "gone", "name": "old.txt", "size": 3, "mime": "text/plain"}
+    got: list[Item] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        if not held:
+            held["it"] = s.files.add(b"one", name="one.txt")
+            held["other"] = s.files.add(b"two", name="two.txt")
+        opened = {"receipt": held["it"], "photos": [held["it"]]}
+        return ui.Page(
+            ui.Form(Item, key="a", initial=Item(**opened), on_submit=lambda s, v: got.append(v)),
+            ui.Form(Item, key="b", initial=opened, on_submit=lambda s, v: got.append(v)),
+            ui.Form(Item, key="c", initial={"receipt": gone}, on_submit=lambda s, v: got.append(v)),
+        )
+
+    async with TestApp(app).open("/") as page:
+        sent = held["it"].model_dump(mode="json", include={"id", "name", "size", "mime"})
+        for form in ("a", "b"):
+            await page.submit(form, {"name": "x", "receipt": sent, "photos": [sent]})
+            assert page.issues() == []
+            assert got[-1].receipt == held["it"] and got[-1].photos == [held["it"]]
+        # One that was written out, and that the session has no longer.
+        await page.submit("c", {"name": "x", "receipt": gone, "photos": []})
+        assert page.issues() == [] and got[-1].receipt is None
+        # Another file of the session is not the form's to hand out.
+        other = {**sent, "id": held["other"].id}
+        await page.submit("a", {"name": "x", "receipt": other, "photos": []})
+        assert got[-1].receipt is None
+
+
+async def test_a_choice_that_was_not_made_is_asked_for() -> None:
+    class Part(BaseModel):
+        category: str
+        shelf: str = ""
+
+    app = mw.App("parts", public=None)
+    got: list[Part] = []
+    choices = {"choices": ["Brakes", "Wheels"]}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            *(
+                ui.Form(
+                    Part,
+                    key=widget,
+                    overrides={"/category": {**choices, "widget": widget}, "/shelf": choices},
+                    on_submit=lambda s, v: got.append(v),
+                )
+                for widget in ("select", "radio", "toggle")
+            )
+        )
+
+    async with TestApp(app).open("/") as page:
+        for widget in ("select", "radio", "toggle"):
+            await page.submit(widget, {"category": "", "shelf": ""})
+            assert page.issues() == [("/category", "This is required.")]
+            await page.submit(widget, {"category": "Wheels", "shelf": ""})
+            assert page.issues() == []
+    # The one that is empty by itself may stay so.
+    assert [p.shelf for p in got] == ["", "", ""]
+
+
+async def test_a_text_field_with_a_star_does_not_take_an_empty_text() -> None:
+    class Contact(BaseModel):
+        phone: str
+
+    class Person(BaseModel):
+        name: str
+        nick: str = ""
+        born: str | None = None
+        note: str
+        contacts: list[Contact] = []
+
+    app = mw.App("people", public=None)
+    got: list[Person] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(
+                Person,
+                key="form",
+                # What it opened with makes no difference to the star.
+                initial={"name": ""},
+                overrides={"/note": {"widget": "textarea", "required": False}},
+                on_submit=lambda s, person: got.append(person),
+            )
+        )
+
+    empty = {"name": "", "nick": "", "born": None, "note": ""}
+    async with TestApp(app).open("/") as page:
+        await page.submit("form", {**empty, "contacts": [{"phone": ""}]})
+        assert page.issues() == [
+            ("/name", "This is required."),
+            ("/contacts/0/phone", "This is required."),
+        ]
+        assert got == []
+        await page.submit("form", {**empty, "name": "Ada", "contacts": [{"phone": "1"}]})
+        assert page.issues() == []
+    assert [(p.name, p.nick, p.note) for p in got] == [("Ada", "", "")]
+
+
+def test_a_star_is_at_what_has_to_be_filled_in() -> None:
+    class Every(BaseModel):
+        text: str
+        text_with_default: str = ""
+        text_that_starts_empty: str = Field("", min_length=1)
+        maybe: str | None
+        number: int
+        yes: bool
+        tags: list[str]
+        tags_at_least_one: list[str] = Field(min_length=1)
+        tags_that_start_empty: list[str] = Field([], min_length=1)
+        slide: int = Field(ge=0, le=9)
+        buttons: bool
+        asked_for: list[str] = []
+        left: str
+
+    given = {
+        "/slide": {"widget": "slider"},
+        "/buttons": {"widget": "toggle", "choices": [(True, "Yes"), (False, "No")]},
+        "/asked_for": {"required": True},
+        "/left": {"required": False},
+    }
+    fields = ui.Form(Every, overrides=given).wire_extra()["schema"]["fields"]
+    assert {f["name"] for f in fields if f["required"]} == {
+        *("text", "text_that_starts_empty", "number", "tags_at_least_one"),
+        *("tags_that_start_empty", "buttons", "asked_for"),
+    }
+
+
+def test_a_decimal_is_a_number_unless_the_app_says_otherwise() -> None:
+    def only(kind: str) -> Any:
+        def change(schema: dict[str, Any]) -> None:
+            schema.pop("anyOf", None)
+            schema["type"] = kind
+
+        return change
+
+    class Prices(BaseModel):
+        plain: Decimal = Decimal("1.50")
+        some: list[Decimal] = []
+        number: Decimal = Field(Decimal(1), json_schema_extra=only("number"))
+        text: Decimal = Field(Decimal(1), json_schema_extra=only("string"))
+        other: float | str = 1.0
+        named: str = Field("", json_schema_extra={"decimal": True})
+
+    widgets = {f["name"]: f["widget"] for f in field_spec(Prices)["fields"]}
+    assert widgets == {
+        "plain": "number",
+        "some": "tags",
+        "number": "number",
+        "text": "input",
+        "other": "input",
+        "named": "input",
+    }
+
+
+async def test_a_secret_is_the_one_that_is_held_now() -> None:
+    class Hook(BaseModel):
+        kind: Literal["hook"] = "hook"
+        token: SecretStr = SecretStr("")
+
+    class Slack(BaseModel):
+        kind: Literal["slack"] = "slack"
+        token: SecretStr = SecretStr("")
+
+    class Settings(BaseModel):
+        host: str = ""
+        key: SecretStr
+        spare: SecretStr = SecretStr("from the model")
+        to: list[Annotated[Hook | Slack, Field(discriminator="kind")]] = []
+
+    app = mw.App("settings", public=None)
+    stored = [Settings(host="a", key=SecretStr("old"), to=[Hook(token=SecretStr("abc"))])]
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def store(s: mw.Session, settings: Settings) -> None:
+            stored[0] = settings
+
+        held = {"host": stored[0].host, "key": stored[0].key, "to": stored[0].to}
+        return ui.Page(ui.Form(Settings, key="form", initial=held, on_submit=store))
+
+    def secrets() -> list[str]:
+        now = stored[0]
+        return [s.get_secret_value() for s in (now.key, now.spare, *(t.token for t in now.to))]
+
+    stars = str(SecretStr("x"))
+    async with TestApp(app).open("/") as page:
+        start = page.tree["root/form"].props["initial"]
+        row = {**start["to"][0], "token": stars}
+        rest = {"spare": stars, "@start": start["@start"]}
+        await page.submit("form", {"host": "a", "key": "new", "to": [row], **rest})
+        assert secrets() == ["new", "from the model", "abc"]
+        # To a tab one secret is as another, and it is the last one that stays.
+        await page.submit("form", {"host": "b", "key": stars, "to": [row], **rest})
+        assert stored[0].host == "b" and secrets() == ["new", "from the model", "abc"]
+        # Nor does a row lose it when it becomes another kind.
+        other = {**row, "kind": "slack"}
+        await page.submit("form", {"host": "b", "key": stars, "to": [other], **rest})
+        assert isinstance(stored[0].to[0], Slack) and secrets()[2] == "abc"
+
+
+def test_an_issue_in_a_union_by_numbers_stands_at_its_field() -> None:
+    class Circle(BaseModel):
+        kind: Literal[1] = 1
+        size: int = Field(1, le=10)
+
+    class Square(BaseModel):
+        kind: Literal[2] = 2
+        size: int = Field(1, le=10)
+
+    class Drawing(BaseModel):
+        shape: Annotated[Circle | Square, Field(discriminator="kind")]
+        more: list[Annotated[Circle | Square, Field(discriminator="kind")]] = []
+
+    wrong = {"kind": 2, "size": 99}
+    _, issues = validate(Drawing, {"shape": wrong, "more": [{"kind": 1}, wrong]})
+    assert [i.pointer for i in issues] == ["/shape/size", "/more/1/size"]

@@ -78,7 +78,9 @@ ui.Button("Pay", on_click=pay, disabled=s.state.paid)
 
 A handler that waits for a task lets other handlers run meanwhile, so it
 sets what disables the button before it waits. Two presses on a button
-that stays as it is both count. What goes to `on_change` is always heard.
+that stays as it is both count. Text for an `on_change` whose field is
+gone or disabled by then is not handled. The person sees it in a notice,
+with a button to copy it.
 
 A handler that raises shows "Something went wrong." as a toast and puts
 the traceback in the log. The page stays as it was. A handler that needs

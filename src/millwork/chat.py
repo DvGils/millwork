@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import logging
 import secrets
 import time
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from millwork.files import FileRef
+from millwork.nodes import sendable
 
 if TYPE_CHECKING:
     from millwork.nodes import Component
@@ -68,6 +70,12 @@ class Asked:
     future: asyncio.Future[str]
 
 
+def _own(message: UIMessage | dict[str, Any]) -> UIMessage:
+    if isinstance(message, UIMessage):
+        return message.model_copy(deep=True)
+    return UIMessage(**copy.deepcopy(message))
+
+
 class Thread:
     """One Chat node's messages, kept by the session under the node's key."""
 
@@ -83,8 +91,9 @@ class Thread:
         self.suggestions: list[str] = []
         # The most messages the session keeps for this thread; the oldest go.
         # The Chat's ``max_messages`` sets it, so a thread never outgrows what
-        # the app asked for, whatever a visitor sends.
-        self.limit = 200
+        # the app asked for, whatever a visitor sends. None until the Chat has
+        # been drawn, which a thread that is loaded before that waits for.
+        self.limit: int | None = None
 
     @property
     def busy(self) -> bool:
@@ -104,16 +113,25 @@ class Thread:
 
     def load(self, messages: Sequence[UIMessage | dict[str, Any]]) -> None:
         """Hold these messages in place of the ones there are: a thread that
-        was stored, as ``UIMessage``s or as what ``model_dump()`` made of them."""
-        self.messages = [m if isinstance(m, UIMessage) else UIMessage(**m) for m in messages]
+        was stored, as ``UIMessage``s or as what ``model_dump()`` made of them.
+        They are copies: a person can edit a message here, and what the app
+        keeps, for others as well maybe, stays as it is."""
+        self.messages = [_own(m) for m in messages]
+        self.suggestions.clear()
         self._trim()
 
     def append(self, message: UIMessage) -> None:
-        """Add a message at the end. Past ``max_messages`` the oldest go."""
+        """Add a message at the end, a copy of it. Past ``max_messages`` the
+        oldest go."""
+        self._add(_own(message))
+
+    def _add(self, message: UIMessage) -> None:
         self.messages.append(message)
         self._trim()
 
     def _trim(self) -> None:
+        if self.limit is None:
+            return
         extra = len(self.messages) - self.limit
         if extra > 0:
             del self.messages[:extra]
@@ -258,7 +276,7 @@ class Reply:
         await self._send({"type": "message-metadata", "messageMetadata": {"took": took}})
         await self._send({"type": "finish-step"})
         await self._send({"type": "finish", "finishReason": reason})
-        self._thread.append(self.message)
+        self._thread._add(self.message)
         self._thread.inflight = None
         self._thread.reply = None
         self._s.refresh()
@@ -320,6 +338,7 @@ class Reply:
         """Append text to the reply; consecutive calls extend one text part."""
         if not chunk:
             return
+        chunk = sendable(chunk)
         if self._text_id is None:
             self._text_id = secrets.token_urlsafe(6)
             self._text_part = {"type": "text", "text": "", "state": "streaming"}
@@ -607,6 +626,9 @@ class ToolHandle:
         self.part = part
 
     async def output(self, result: Any) -> None:
+        # The page holds it from here on, so what cannot be sent fails this
+        # reply and not every drawing of the page.
+        result = sendable(result)
         took = self._reply._took(self.id)
         self.part["state"] = "output-available"
         self.part["output"] = result

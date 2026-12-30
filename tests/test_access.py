@@ -8,6 +8,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from starlette.applications import Starlette
@@ -478,7 +479,9 @@ def test_recheck_is_asked_once_per_interval_and_ends_a_sign_in(tmp_path: Path) -
         stale(app)
         assert client.get("/api/mine").status_code == 401
         r = client.get("/", follow_redirects=False)
-        assert r.status_code == 302 and "error=Access+denied." in r.headers["location"]
+        assert r.status_code == 302 and r.headers["location"].startswith("/_mw/login?")
+        said = r.headers["location"].rpartition("error=")[2]
+        assert app.auth is not None and app.auth.refusal(said) == "Access denied."
         assert "mw_auth=" in r.headers["set-cookie"] and "Max-Age=0" in r.headers["set-cookie"]
         with client.websocket_connect("/_mw/ws") as ws:
             ws.send_text(json.dumps({"seq": 1, "msg": {"type": "hello", "path": "/"}}))
@@ -1182,3 +1185,42 @@ async def test_the_end_of_a_session_is_not_at_the_mercy_of_the_apps_code(tmp_pat
         assert seen == ["close started", "close finished"]
         newcomer.dismiss()
         await newcomer.gone
+
+
+@pytest.mark.parametrize("prefix", ["", "/sales"])
+def test_the_way_back_from_the_login_page_is_the_whole_address(prefix: str) -> None:
+    async def allow(username: str, password: str) -> bool:
+        return True
+
+    signs_in = auth.Auth([auth.Password(allow)])
+    app = mw.App("files", public=None, components=None, secret="s" * 32, auth=signs_in)
+
+    async def file(request: Any) -> Any:
+        return PlainTextResponse("a file")
+
+    app.route("/export/{name}", file)
+    app.mount("/files", Starlette(routes=[Route("/{name}", file)]))
+    with TestClient(app.asgi, root_path=prefix) as client:
+        for path in ("/files/report%20one.html?v=1", "/export/50%25?month=3"):
+            r = client.get(prefix + path, headers={"accept": "text/html"}, follow_redirects=False)
+            to = urlsplit(r.headers["location"])
+            assert (to.path, parse_qs(to.query)["next"]) == (f"{prefix}/_mw/login", [path])
+
+
+def test_no_browser_keeps_where_a_sign_in_sent_it() -> None:
+    async def allow(username: str, password: str) -> bool:
+        return True
+
+    signs_in = auth.Auth(
+        [auth.Password(allow)], on_login=lambda i: auth.User(id=i.subject, name=i.subject)
+    )
+    app = mw.App("sent", public=None, components=None, secret="s" * 32, auth=signs_in)
+    app.page("/")(lambda s: ui.Page(ui.Text("home")))
+    page = {"accept": "text/html"}
+    with TestClient(app.asgi, base_url="https://testserver") as client:
+        to_login = client.get("/", headers=page, follow_redirects=False)
+        assert to_login.status_code == 302 and to_login.headers["cache-control"] == "no-store"
+        signed_in = client.post("/_mw/auth/login", json={"username": "ada", "password": "x"})
+        assert signed_in.status_code == 200, signed_in.text
+        back = client.get("/_mw/login?next=/", headers=page, follow_redirects=False)
+        assert back.status_code == 302 and back.headers["cache-control"] == "no-store"

@@ -31,7 +31,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, Response
 
 from millwork import context
 from millwork.access import Forbidden
@@ -40,7 +40,7 @@ from millwork.icons import check_icon
 from millwork.nodes import Component, Tree, build
 from millwork.proxy import network_of
 from millwork.scope import Scope
-from millwork.shell import root_of
+from millwork.shell import redirect, root_of
 from millwork.theme import Theme, _check_path
 
 log = logging.getLogger("millwork.auth")
@@ -502,6 +502,10 @@ class Headers(Provider):
 def _single(headers: Any, name: str) -> str | None:
     values = headers.getlist(name) if hasattr(headers, "getlist") else [headers.get(name)]
     return values[0] if len(values) == 1 else None
+
+
+# How long the login page goes on saying why a sign-in was refused.
+REFUSAL_SECONDS = 600
 
 
 def _sign_out_ok(url: str) -> bool:
@@ -1175,7 +1179,9 @@ class Auth:
             # own, so one that is slow to listen keeps none of the others.
             said = app.theme.text("signed_out")
             for session in theirs:
-                session.dismiss(said)
+                # A public page is there for a visitor as well.
+                public = session.page.public
+                session.dismiss(said, to=session.leaving_for(None) if public else None)
         return response
 
     async def route_oauth_start(self, request: Request) -> Response:
@@ -1194,9 +1200,7 @@ class Auth:
             "exp": int(dt.datetime.now(dt.UTC).timestamp()) + STATE_LIFETIME,
         }
         signed = sign(self.secret, f"oauth-state:{self.app}", payload)
-        response = RedirectResponse(
-            provider.authorize(self._callback_url(request, provider), state), status_code=302
-        )
+        response = redirect(provider.authorize(self._callback_url(request, provider), state))
         response.set_cookie(
             cookie_name(request.scope, STATE_COOKIE),
             signed,
@@ -1236,7 +1240,7 @@ class Auth:
         user = await self.login(identity)
         if user is None:
             return self._login_redirect(request, next_path, _says(request, "sign_in_denied"))
-        response = RedirectResponse(f"{root_of(request.scope)}{next_path}", status_code=302)
+        response = redirect(f"{root_of(request.scope)}{next_path}")
         self.set_cookie(request, response, user)
         response.delete_cookie(cookie_name(request.scope, STATE_COOKIE), path=_cookie_path(request))
         return response
@@ -1249,9 +1253,15 @@ class Auth:
 
     def _login_redirect(self, request: Request, next_path: str, error: str) -> Response:
         root = root_of(request.scope)
-        return RedirectResponse(
-            f"{root}/_mw/login?{urlencode({'next': next_path, 'error': error})}", status_code=302
-        )
+        # Signed, so that the page says only what the app has to say.
+        said = {"error": error, "exp": time.time() + REFUSAL_SECONDS}
+        token = sign(self.secret, f"refusal:{self.app}", said)
+        return redirect(f"{root}/_mw/login?{urlencode({'next': next_path, 'error': token})}")
+
+    def refusal(self, token: str | None) -> str | None:
+        """Why a sign-in was refused, as the address of the login page has it."""
+        said = verify(self.secret, f"refusal:{self.app}", token)
+        return str(said["error"]) if said and said.get("error") else None
 
     # ------------------------------------------------------------- request-time identity
 

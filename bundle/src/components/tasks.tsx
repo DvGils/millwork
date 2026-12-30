@@ -43,7 +43,8 @@ function task(props: Record<string, unknown>): TaskSnapshot | null {
 export const Progress: Renderer = ({ props }) => {
   const t = task(props);
   const raw = t ? t.progress : typeof props.value === "number" ? props.value : null;
-  const value = typeof raw === "number" ? Math.round(raw * 100) : null;
+  // Work that is done is done, also when it said less of itself last.
+  const value = t?.status === "done" ? 100 : typeof raw === "number" ? Math.round(raw * 100) : null;
   const label = props.label ?? t?.label;
   const failed = t?.status === "failed";
   // Under a bar that failed is what went wrong, and not the last thing the
@@ -55,7 +56,7 @@ export const Progress: Renderer = ({ props }) => {
   const ended = failed ? text("failed") : cancelled ? text("canceled") : null;
   return (
     <UiProgress
-      value={indeterminate ? null : (value ?? (t?.status === "done" ? 100 : 0))}
+      value={indeterminate ? null : (value ?? 0)}
       className={cn(
         "flex flex-col gap-1.5",
         failed && "[&_[data-slot=progress-indicator]]:bg-destructive",
@@ -71,7 +72,7 @@ export const Progress: Renderer = ({ props }) => {
           ) : value !== null && props.percent !== false ? (
             <ProgressValue />
           ) : t && value === null ? (
-            <span className="text-xs text-muted-foreground">{t.status}</span>
+            <span className="text-xs text-muted-foreground">{text(t.status === "pending" ? "waiting" : "running")}</span>
           ) : null}
         </div>
       ) : null}

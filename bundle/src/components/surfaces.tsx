@@ -4,10 +4,10 @@ import { type CSSProperties, useContext, useEffect, useId, useRef, useState, use
 import type { Renderer } from "../render";
 import { Slot } from "../render";
 import { useStatus } from "../ws";
-import { useHiddenAbove } from "../veil";
+import { HiddenAbove, useHiddenAbove } from "../veil";
 import { t } from "../theme";
-import { store, useMounts, useNode } from "../store";
-import { has, linkLook } from "../lib";
+import { store, useAnew, useMounts, useNode } from "../store";
+import { has, leaveField, linkLook } from "../lib";
 import { FieldAround } from "./in-field";
 import { anchorProps, InSidebar } from "./anchor";
 import { useStickToEnd } from "../stick";
@@ -56,8 +56,24 @@ export const Tabs: Renderer = ({ node, props, emit }) => {
   const status = useStatus();
   const mounts = useMounts();
   const track = Boolean(props.track) && !controlled;
+  // Another session knows nothing of the choice that was told to the one
+  // before it, so the tabs go back to where they start. They are pressed for
+  // that, since what is in them stays as it is, and it is no news to anyone.
+  const anew = useAnew();
+  const seen = useRef(anew);
+  const quiet = useRef(false);
   useEffect(() => {
-    if (track && status === "open") emit("show", open);
+    if (seen.current === anew) return;
+    seen.current = anew;
+    if (controlled || !props.on_change || open === first) return;
+    quiet.current = true;
+    const to = tabs.find((id) => String(store.get(id)?.props.id) === first);
+    if (to) strip.current?.querySelector<HTMLElement>(`[data-node="${CSS.escape(to)}"]`)?.click();
+    quiet.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anew]);
+  useEffect(() => {
+    if (track && status === "open") emit("@show", open);
     // `emit` is made anew at every render and always speaks for this node.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track, open, status, mounts]);
@@ -93,7 +109,7 @@ export const Tabs: Renderer = ({ node, props, emit }) => {
         // Also when the tabs move on by themselves, from a tab that was
         // removed or disabled to the first one that can be chosen.
         setOpen(String(v));
-        if (props.on_change) emit("change", v);
+        if (props.on_change && !quiet.current) emit("change", v);
       }}
       // In a row, or in a column that centers what is in it, the tabs would
       // be as wide as their strip. Held to the width there is, the strip
@@ -140,6 +156,7 @@ function TabTrigger({ id }: { id: string }) {
 
 function TabPanel({ id }: { id: string }) {
   const tab = useNode(id);
+  const above = useHiddenAbove();
   if (!tab) return null;
   // A hidden tab keeps what is in it, as any hidden component does, and
   // shows none of it, whatever the strip is told to be on.
@@ -147,10 +164,12 @@ function TabPanel({ id }: { id: string }) {
     <TabsContent
       value={String(tab.props.id)}
       keepMounted
-      className="flex flex-col gap-4"
+      className={cn("flex flex-col gap-4", tab.props.cls as string)}
       style={tab.props.hidden ? { display: "none" } : undefined}
     >
-      <SlotChildren ids={tab.children} />
+      <HiddenAbove.Provider value={above || Boolean(tab.props.hidden)}>
+        <SlotChildren ids={tab.children} />
+      </HiddenAbove.Provider>
     </TabsContent>
   );
 }
@@ -280,6 +299,7 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
     disablePointerDismissal={props.dismissable === false}
     onOpenChange={(open, details) => {
       if (!open && besideIt(details)) return;
+      if (!open) leaveField();
       if (!open && props.dismissable !== false && props.on_close) emit("close");
     }}
   >
@@ -359,6 +379,9 @@ const alertIcon: Record<string, string> = {
 };
 
 const alertTone: Record<string, string> = {
+  muted: "border-dashed text-muted-foreground",
+  primary: "border-primary text-primary",
+  accent: "bg-accent text-accent-foreground *:data-[slot=alert-description]:text-accent-foreground",
   success: "text-success *:data-[slot=alert-description]:text-success",
   warning: "text-warning *:data-[slot=alert-description]:text-warning",
 };

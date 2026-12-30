@@ -100,7 +100,8 @@ async def live(s: Session[Any]) -> None:
             await s.idle()
             if s.over:
                 break
-            await _or_over(s, s.turn.ask(me))
+            if s.turn.holder is not me:
+                await _or_over(s, s.turn.ask(me))
             if s.over:
                 break
             want = s.take_wanted()
@@ -126,7 +127,10 @@ async def live(s: Session[Any]) -> None:
                     break
                 s.settle_page(want, *connecting.result())
                 connecting = None
-            s.turn.give_back(me)
+            if s.ready:
+                # Still on its way to yet another page, it keeps the turn:
+                # whoever is next in line finds a page there.
+                s.turn.give_back(me)
             _arrived(want)
             want = None
     finally:
@@ -243,10 +247,9 @@ async def close_page(s: Session[Any]) -> None:
 # ------------------------------------------------------------------ children
 
 
-async def event(s: Session[Any], event: Event, visit: int) -> None:
+async def event(s: Session[Any], event: Event) -> None:
     """Something happened on a node of the page. What needs no turn is done
-    in a step. A handler is run in a turn. ``visit`` is the visit of a page
-    the session was on when the event came in.
+    in a step. A handler is run in a turn.
 
     Events are dealt with in the order they came in. Each waits at the
     session's door for the one before it to have been looked at and to
@@ -254,15 +257,39 @@ async def event(s: Session[Any], event: Event, visit: int) -> None:
     the user to be checked again or for a part of the page to be built,
     is not passed by one that does not.
     """
+    # The tab keeps the event until it is answered, so it is, however this
+    # ends: behind the drawing that follows a handler, or here.
+    answered = False
+    try:
+        plan = await _looked_at(s, event)
+        if plan is not None:
+            # Out of the door and into the line for the turn in one step, so
+            # the next event cannot get there first.
+            answered = await _handled(s, plan) and plan.event is not None
+    finally:
+        if not answered:
+            s._dealt_with(event)
+
+
+async def _looked_at(s: Session[Any], event: Event) -> Plan | None:
+    """What is left to do for an event, once it has been through the door."""
     async with s.door:
         if not await stay_current(s):
-            return
-        if event.name == "show":
+            return None
+        if s.waits(event):
+            # A page is being opened, by whoever has the turn until it is
+            # there. It can be this one with another query.
+            await s.turn.take(asyncio.current_task())
+        if s.of_another_page(event):
+            s._unheard(event, "was on the page that was left")
+            return None
+        # The two the bundle says of itself, by names no component can use.
+        if event.name == "@show":
             s.shown(event)
-            return
-        if event.name == "mark":
+            return None
+        if event.name == "@mark":
             s.marked(event)
-            return
+            return None
         if s.kept_part(event.node) is not None:
             # A lazy part that does not show stays in the tab as it was last
             # drawn, and something in it can still speak: an upload that was
@@ -270,19 +297,14 @@ async def event(s: Session[Any], event: Event, visit: int) -> None:
             # is what the page offers now, so the part is built again first.
             # That takes the turn, which is kept for the handler.
             await s.turn.take(asyncio.current_task())
-            if visit != s.visit or not s.bring_up(event.node):
+            if s.of_another_page(event) or not s.bring_up(event.node):
                 log.debug("event %s for %s dropped: its part is gone", event.name, event.node)
-                return
-        if visit != s.visit:
-            # It was sent from a page the session has left since. The page
-            # it is on now can have a node by the same id.
-            return
-        plan = s.sort(event)
-        if plan is None:
-            return
-    # Out of the door and into the line for the turn in one step, so the
-    # next event cannot get there first.
-    await turn(s, plan)
+                s._unheard(event, "was in a part of the page that is gone")
+                return None
+        if not s.ready or s.outdated(event):
+            s._unheard(event, "was on the page as it was before")
+            return None
+        return s.sort(event)
 
 
 async def awaited_download(s: Session[Any], component: Any, content: Any) -> None:
@@ -299,14 +321,23 @@ async def awaited_download(s: Session[Any], component: Any, content: Any) -> Non
 async def turn(s: Session[Any], plan: Plan) -> None:
     """One turn: a handler, from the moment it gets the turn. The turn is
     given back by the session's scope when this is done, however it ends."""
+    await _handled(s, plan)
+
+
+async def _handled(s: Session[Any], plan: Plan) -> bool:
+    """Run the handler of a plan, unless nothing is left to do by the time it
+    has the turn. Says whether it ran, and with that whether the event it is
+    for is answered behind the next drawing."""
     await s.turn.take(asyncio.current_task())
     if plan.visit is not None and plan.visit != s.visit:
-        # The page it was meant for has been left.
+        # The page it was meant for has been left, or asked for again.
+        fresh = s.again(plan)
+        if fresh is None:
+            return False
+        plan = fresh
+    if not s.still_offers(plan) or (plan.answers and plan.answers[0].future.done()):
         s.files.not_sent(plan.files)
-        return
-    if not s.still_offers(plan):
-        s.files.not_sent(plan.files)
-        return
+        return False
     token = context.bind(s)
     began = context.on_visit(s.visit)
     pressed = context.on_node(plan.event.node if plan.event is not None else None)
@@ -318,10 +349,15 @@ async def turn(s: Session[Any], plan: Plan) -> None:
         if plan.question is not None:
             title, destructive = plan.question
             if not await confirm(s, title, destructive=destructive):
-                return
+                return False
             if plan.visit is not None and plan.visit != s.visit:
                 # The page it was meant for was left while the question stood.
-                return
+                return False
+            if not s.still_offers(plan, asked=True):
+                # It was shut in that time.
+                return False
+        if plan.answers is not None:
+            plan.answers[0].taking = asyncio.get_running_loop().create_future()
         begun: list[Callable[[], bool]] = []
         context.begun.set(begun)
         s._before_handler(plan.event)
@@ -334,23 +370,30 @@ async def turn(s: Session[Any], plan: Plan) -> None:
             s._handler_held(plan, time.monotonic() - started - _lent.get())
         if plan.event is not None:
             s._handler_ended(plan, before, plan.event)
+        if plan.answers is not None and not plan.answers[0].future.done():
+            plan.answers[0].future.set_result(plan.answers[1])
         through = all(done() for done in begun)
     except FormIssues as exc:
         if plan.event is None:
             _report(s, plan, exc)
         else:
             rejected = True
-            issues = [i.model_dump() for i in exc.issues]
-            s.command("form_issues", node=plan.event.node, issues=issues)
+            if not s.of_another_page(plan.event):
+                issues = [i.model_dump() for i in exc.issues]
+                s.command("form_issues", node=plan.event.node, issues=issues)
     except Exception as exc:
         _report(s, plan, exc)
     finally:
+        if plan.answers is not None and plan.answers[0].taking is not None:
+            plan.answers[0].taking.set_result(None)
+            plan.answers[0].taking = None
         context.off_node(pressed)
         context.off_visit(began)
         context.unbind(token)
     if plan.event is not None:
         s._move_heard(plan.event, through)
-    if plan.form is not None and not rejected:
+    left = plan.event is not None and s.of_another_page(plan.event)
+    if plan.form is not None and not rejected and not left:
         # The empty issue list is the form's acknowledgement: the draft was accepted.
         s.command("form_issues", node=plan.form, issues=[])
     if plan.typed:
@@ -360,6 +403,7 @@ async def turn(s: Session[Any], plan: Plan) -> None:
     else:
         # What the handler did is what the person is looking at the page for.
         s._refresh_now()
+    return True
 
 
 def _report(s: Session[Any], plan: Plan, exc: Exception) -> None:
@@ -373,6 +417,9 @@ async def chat_turn(s: Session[Any], handler: Callable[..., Any], turn: ChatTurn
     inline components render while it streams. The chat is free again when
     the scope sees this done."""
     token = context.bind(s)
+    # A reply can take long, and what it says of a component by its name is
+    # said of the page it was asked on.
+    began = context.on_visit(s.visit)
     try:
         await _run(s, handler, s, turn)
     except Exception as exc:
@@ -380,6 +427,7 @@ async def chat_turn(s: Session[Any], handler: Callable[..., Any], turn: ChatTurn
         s._failed("the chat handler", exc)
         s.toast(s.text("reply_failed"), tone="destructive")
     finally:
+        context.off_visit(began)
         context.unbind(token)
 
 
@@ -694,10 +742,13 @@ async def ask(s: Session[Any], component: Component, timeout: float | None = Non
     try:
         async with _lending(s):
             if timeout:
-                return await asyncio.wait_for(asked.future, timeout)
+                await asyncio.wait([asked.future], timeout=timeout)
+                while not asked.future.done() and asked.taking is not None:
+                    # The answer is being taken, which is no time to give up.
+                    await asyncio.wait([asked.future, asked.taking], return_when="FIRST_COMPLETED")
+                if not asked.future.done():
+                    return None
             return await asked.future
-    except TimeoutError:
-        return None
     finally:
         s.close_ask(asked)
 

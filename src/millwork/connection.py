@@ -13,6 +13,7 @@ hold after a session has ended.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections import deque
@@ -116,9 +117,10 @@ class Listener(Protocol):
     def replies(self) -> list[str]: ...
     def event(self, msg: Event) -> None: ...
     def answer(self, msg: Answer) -> None: ...
-    def navigate(self, path: str) -> None: ...
+    def want(self, path: str, asked: int | None = None) -> Any: ...
     def request(self, conn: Connection, msg: Request, pipe: Pipe | None) -> None: ...
     def cancel(self, request: str) -> None: ...
+    def hears(self, line: str, seq: int) -> bool: ...
 
 
 @dataclass
@@ -192,6 +194,8 @@ class Connection:
         self.session: Listener | None = None
         # What its client's messages cost the loop, when someone counts.
         self.pace: Pace | None = None
+        # What the tab calls itself, when it numbers what it says.
+        self.line: str | None = None
         self.cursor = -1
         """The last numbered message its tab has. Below zero: the tab has
         nothing that can be built on, and is sent the page as it stands."""
@@ -202,7 +206,8 @@ class Connection:
         self._poke: asyncio.Future[None] | None = None
         self._room: asyncio.Future[None] | None = None
         self._slack: asyncio.Future[None] | None = None
-        self._stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._loop = asyncio.get_running_loop()
+        self._stopped: asyncio.Future[None] = self._loop.create_future()
 
     # ------------------------------------------------------------- steps
 
@@ -249,6 +254,20 @@ class Connection:
             self._stopped.set_result(None)
 
     def _wake(self) -> None:
+        # Something can be said from a thread, by a task that runs in one. A
+        # future that is done there does not wake the loop.
+        try:
+            here = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None
+        if here is self._loop:
+            self._poked()
+            return
+        # The loop is closed when the app has stopped, and nobody listens.
+        with contextlib.suppress(RuntimeError):
+            self._loop.call_soon_threadsafe(self._poked)
+
+    def _poked(self) -> None:
         if self._poke is not None and not self._poke.done():
             self._poke.set_result(None)
 
@@ -362,16 +381,19 @@ class Connection:
     def _take(self, session: Listener, text: str) -> None:
         """One message of the tab's, handed to the step of the session it is for."""
         try:
-            _, msg = unpack_client(text)
+            seq, msg = unpack_client(text)
         except ValidationError:
             log.warning("bad message from session %s", session.id)
+            return
+        if self.line is not None and not session.hears(self.line, seq):
+            # Said again by a tab that could not know it had arrived.
             return
         if isinstance(msg, Event):
             session.event(msg)
         elif isinstance(msg, Answer):
             session.answer(msg)
         elif isinstance(msg, Navigate):
-            session.navigate(msg.path)
+            session.want(msg.path, msg.asked)
         elif isinstance(msg, Request):
             pipe = None
             if msg.name == "upload" and msg.request not in self._pipes:

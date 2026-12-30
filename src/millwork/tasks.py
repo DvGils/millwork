@@ -297,11 +297,13 @@ class Task[T]:
                 raise TypeError(
                     f"task work is a coroutine or a callable, not {type(work).__name__}"
                 )
-            if limit is None:
+            async with limit or contextlib.nullcontext():
                 result = await coro
-            else:
-                async with limit:
-                    result = await coro
+                if inspect.iscoroutine(result):
+                    # A plain function that hands over an async one's work, as
+                    # `lambda: work(s)` does. That is the work.
+                    self._session._code_runs()
+                    result = await result
         except asyncio.CancelledError:
             # However the cancellation came, work in a thread is told too.
             self._cancel_flag.set()
@@ -379,9 +381,10 @@ class Task[T]:
             # to the person and is nothing that went wrong in the app.
             if not self.quiet:
                 shown = self._error_shown()
+                say = self._session.text
+                why = shown.message if shown else say("something_went_wrong")
                 self._session.toast(
-                    f"{self.label} failed: {shown.message if shown else ''}",
-                    tone="destructive",
+                    say("task_failed", label=self.label, why=why), tone="destructive"
                 )
             if not isinstance(exc, Failed):
                 self._session._failed(

@@ -309,7 +309,7 @@ def test_a_page_that_sends_to_the_login_names_the_browser_too(tmp_path: Path) ->
     with TestClient(app.asgi) as client:
         sent = client.get("/desk", follow_redirects=False)
         assert sent.status_code == 302 and cookie_set(sent) is not None
-        assert sent.headers["cache-control"] == "private"
+        assert sent.headers["cache-control"] == "no-store"
 
 
 def test_a_sign_in_that_ran_out_takes_its_visitor_along_at_the_login_page() -> None:

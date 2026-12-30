@@ -11,7 +11,8 @@ beforeEach(() => {
 
 describe("markdown links under a path prefix", () => {
   it("maps an app path once and opens it on the session", async () => {
-    const { linkProps, transformUrl } = await import("../components/markdown");
+    const { transformUrl } = await import("../components/markdown");
+    const { linkProps } = await import("../components/anchor");
     expect(transformUrl("/pages/foo", "a")).toBe("/pages/foo");
     expect(transformUrl("/public/pic.png", "img")).toBe("/manual/public/pic.png");
     const props = linkProps("/pages/foo");
@@ -22,7 +23,7 @@ describe("markdown links under a path prefix", () => {
   });
 
   it("keeps a heading link on the page and sends the rest to a new tab", async () => {
-    const { linkProps } = await import("../components/markdown");
+    const { linkProps } = await import("../components/anchor");
     expect(linkProps("#stat")).toMatchObject({ href: "#stat", target: undefined });
     expect(linkProps("https://example.org")).toMatchObject({ href: "https://example.org", target: "_blank" });
     expect(linkProps("mailto:a@b.c").target).toBe("_blank");

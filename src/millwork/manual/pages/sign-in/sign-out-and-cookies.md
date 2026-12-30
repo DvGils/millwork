@@ -58,7 +58,7 @@ sign-ins apart. The cookie is valid on any replica with the same secret.
 
 Signing out clears the browser's cookie and ends the person's sessions on
 that process. A copy of the cookie stays valid until it expires, so the
-lifetime is the real bound, and an app with sensitive data sets `session`
+lifetime is the real bound, and an app with sensitive data sets `expires_after`
 to a working day. The socket is bound to the cookie, which means a session
 is only ever resumed by its own user. Logins and refusals are logged with
 the identifier, or with a hash of it when `log_identity="hashed"`.

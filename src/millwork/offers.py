@@ -27,13 +27,18 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from millwork.nodes import Tree
+from millwork.nodes import Tree, Whole, exact
 from millwork.protocol import Node
 
 
 class Refused(Exception):
     """A payload its component could not have sent. Its text ends a
     sentence that begins with the node."""
+
+
+class Gone(Refused):
+    """The row or the item it names is not there, where one that is there
+    and disabled is refused for that."""
 
 
 Check = Callable[[Tree, Node, Any], Any]
@@ -174,6 +179,12 @@ def _on_offer(node: Node, field: str = "options", name: str = "value") -> set[An
     }
 
 
+def _missing(node: Node, choice: str, field: str, name: str) -> type[Refused]:
+    """Why a choice is not on offer: it is gone, or it is disabled."""
+    held = [c.get(name) for c in node.props.get(field) or [] if isinstance(c, dict)]
+    return Refused if choice in held else Gone
+
+
 def _one(clears: bool, field: str = "options", name: str = "value") -> Check:
     """One of the choices, or nothing where the component can be cleared."""
 
@@ -185,7 +196,9 @@ def _one(clears: bool, field: str = "options", name: str = "value") -> Check:
         chosen = _text(payload)
         if chosen in _on_offer(node, field, name) or chosen in _held(node):
             return chosen
-        raise Refused(f"was sent {_short(chosen)}, which is not one of its choices")
+        raise _missing(node, chosen, field, name)(
+            f"was sent {_short(chosen)}, which is not one of its choices"
+        )
 
     return check
 
@@ -342,8 +355,9 @@ def _color(tree: Tree, node: Node, payload: Any) -> Any:
 
 def _name(key: Any) -> tuple[str, Any] | None:
     """A row's key as a tab holds it. There every number is a float, so 1
-    and 1.0 are one key, a whole number past 2**53 is the float nearest
-    to it, and neither is ``true``."""
+    and 1.0 are one key, and neither is ``true``. A whole number no float
+    can hold is written out."""
+    key = exact(key)
     if type(key) is bool:
         return ("flag", key)
     if type(key) in (int, float):
@@ -351,22 +365,28 @@ def _name(key: Any) -> tuple[str, Any] | None:
             return ("number", float(key))
         except OverflowError:
             return None
-    if type(key) is str:
-        return ("text", key)
+    if isinstance(key, str):
+        return ("text", str(key))
+    if isinstance(key, list | tuple):
+        return ("list", tuple(map(_name, key)))
     return None
 
 
 def _rows(node: Node, *more: Any) -> dict[tuple[str, Any], Any]:
     """The keys of a table's rows by how a tab names them."""
     keys = [*(node.props.get("keys") or []), *more]
-    return {name: key for key in keys if (name := _name(key)) is not None}
+    return {
+        name: int(key) if type(key) is Whole else key
+        for key in keys
+        if (name := _name(key)) is not None
+    }
 
 
 def _row(key: Any, rows: dict[tuple[str, Any], Any]) -> Any:
     """The key as the table has it, which is the one the page gave it."""
     name = _name(key)
     if name is None or name not in rows:
-        raise Refused(f"was sent the row {_short(key)}, which it does not have")
+        raise Gone(f"was sent the row {_short(key)}, which it does not have")
     return rows[name]
 
 
@@ -404,7 +424,9 @@ def _row_action(tree: Tree, node: Node, payload: Any) -> Any:
         raise Refused(f"was sent {_short(payload)}, which is not an action and a row")
     action, key = payload
     if _text(action) not in _on_offer(node, "row_actions", "id"):
-        raise Refused(f"was sent {_short(action)}, which is not one of its actions")
+        raise _missing(node, action, "row_actions", "id")(
+            f"was sent {_short(action)}, which is not one of its actions"
+        )
     return RowAction(action, _row(key, _rows(node)))
 
 
@@ -438,6 +460,9 @@ def _cell_edit(tree: Tree, node: Node, payload: Any) -> Any:
         if type(value) is not bool:
             raise Refused(f"was sent {_short(value)} for a yes or no")
     elif value is not None:
+        if kind == "integer" and type(value) is str and re.fullmatch(r"-?[0-9]{16,40}", value):
+            # One too long for a browser's own number comes written out.
+            return CellEdit(key=key, column=name, value=int(value))
         if type(value) not in (int, float):
             raise Refused(f"was sent {_short(value)} for a number")
         try:

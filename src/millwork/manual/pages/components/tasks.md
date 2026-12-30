@@ -164,7 +164,7 @@ and an `on_done` handler reads it as `task.error.message`. The log has
 one line for the task and no traceback, whoever watches it. A task
 nobody watches tells the person in a toast, as with any failure. A
 handler that awaits the task gets `mw.Failed` and catches it, like
-anything else a task raises.
+anything else a task raises, and `str(error)` is the message.
 
 ```python
 def read(path: Path) -> list[dict]:

@@ -59,7 +59,9 @@ export function valueExtent(rows: Row[], n: number, stacked: boolean): [number, 
 export function niceTicks(lo: number, hi: number, count = 5, whole = false): number[] {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
   if (hi < lo) [lo, hi] = [hi, lo];
-  if (hi === lo) {
+  // Values that differ by no more than their rounding are one value: there
+  // is no step between them that a number of that size can take.
+  if (hi - lo <= Math.max(Math.abs(lo), Math.abs(hi)) * 1e-9) {
     if (lo === 0) return [0, 1];
     const pad = Math.abs(lo) / 10;
     lo -= pad;
@@ -75,7 +77,8 @@ export function niceTicks(lo: number, hi: number, count = 5, whole = false): num
   const first = Math.floor(lo / step + 1e-9) * step;
   const last = Math.ceil(hi / step - 1e-9) * step;
   const ticks: number[] = [];
-  for (let v = first; v <= last + step / 2; v += step) ticks.push(Number(v.toFixed(12)));
+  const places = Math.min(100, Math.max(12, 3 - Math.floor(Math.log10(step))));
+  for (let i = 0, n = Math.round((last - first) / step); i <= n; i++) ticks.push(Number((first + i * step).toFixed(places)));
   return ticks;
 }
 

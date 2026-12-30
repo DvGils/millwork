@@ -17,6 +17,11 @@ changes. A control with `value=` shows what Python says and only changes
 when Python changes it. Give one or the other. Pass `value` when the page
 needs to read or reset the control, and `default` when it does not.
 
+A `default` is what a control starts with each time the page opens, after a
+reload as well. When Python keeps what `on_change` said, the control starts
+with that, as in `default=s.state.search`, or it would say one thing and the
+page another.
+
 ```python live
 from pydantic import BaseModel
 
@@ -56,7 +61,9 @@ the value. A slider follows the drag, and goes back when the handler
 kept the old value.
 
 A text field keeps what is typed for as long as the keyboard is in it, so
-that typing is never undone halfway. When the keyboard leaves an `Input`,
+that typing is never undone halfway. A value that changes elsewhere
+meanwhile, by a colleague say, waits until the person is done, and counts
+when they typed nothing after it. When the keyboard leaves an `Input`,
 a `Textarea` or a `NumberInput` whose `on_change` turned the text down,
 the field shows Python's value again. `s.reset(key)` puts it back at once.
 The text stays where nobody turned it down, which is when the handler
@@ -89,6 +96,12 @@ of lucide's names, the set in `mw.ICONS`, and a name outside it is refused
 when the component is made, with the closest names in the error. It can
 also be a file of the app's own, as [Icon](/components/text#icon)
 describes.
+
+When someone else removes a record while the question about it is open, the
+handler still runs after OK and can say that it is gone. It does not run when
+the button was disabled in that time. For something that may happen only once,
+such as a payment, disable the button instead of leaving it out, and check it
+in the handler as well.
 
 A button is as wide as its label, also on a line of its own, and
 `cls="w-full"` makes it as wide as where it sits. A label too long for
@@ -164,8 +177,10 @@ ui.ButtonGroup(
 validation, from `text`, `password`, `email`, `number`, `search` and
 `url`. `prefix_icon` and `suffix` decorate it, and `clearable` adds a
 clear button. A password has a button that shows what was typed, as does
-a password field in a form and on the sign-in page. `on_change` fires after a pause in typing, set by
-`debounce_ms` and 250 ms by default, and `on_submit` fires on Enter.
+a password field in a form and on the sign-in page. `on_change` fires
+after a pause in typing, set by `debounce_ms` and 250 ms by default. For
+someone who types on without one it fires after four times that. `on_submit`
+fires on Enter.
 
 An input is as wide as where it sits, and `cls="w-40"` gives it a width
 of its own. [Stack and Row](/components/layout#stack-and-row) says how
@@ -284,7 +299,11 @@ ui.Textarea(
 
 `ui.NumberInput` takes a number within `min` and `max`, stepping by `step`,
 with an optional `suffix`. It reports on blur and on Enter, and a number
-typed outside the range becomes its nearest end then.
+typed outside the range becomes its nearest end then. The arrow keys go a
+step up or down. A number is typed the way the theme's `locale` writes
+one, 12,5 where the comma is the decimal mark, whatever language the
+browser is in. The number fields of a form and the filters of a table do
+the same.
 
 ```python live
 ui.Row(

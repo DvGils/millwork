@@ -90,8 +90,294 @@ minor versions, and a release says so here when it did.
   `$` or a `;`, for an app that puts one in a command or a statement.
   `ref.path` is as plain as it was.
 
+- **The `on_submit` of a form given to `s.ask` runs.** It was passed over.
+  It runs before the question is answered, and when it raises
+  `ui.FormIssues` the question stays open with what is wrong. `on_cancel`
+  of the form and `on_close` of a dialog run as well.
+- **A `link` column opens a page of the app where it is.** It opened a new
+  tab, and with that a new session, where `ui.Link` stays in the one there
+  is. A link to another site opens a new tab as before.
+- **A text field with a star does not take an empty text.** A field like
+  `name: str`, without a default, was marked as required and saved empty.
+  One that may stay empty has a default, as in `name: str = ""`, or
+  `overrides={"/name": {"required": False}}`. A star is now only at a field
+  that has to be filled in. A switch, a slider, a list, tags, checkboxes and
+  a field that can be `None` had one and were saved without.
+- **`ui.Form` has no `dense=` any more.** It did nothing. A form that is
+  given it raises, so take it out.
+- **What a number in a form takes is said by the server.** The browser
+  refused some numbers first, in words of its own and counting its steps
+  from the lowest value, so a field from 1 in steps of 5 could not be saved
+  at all. A `step` in `overrides` is how far an arrow goes. A number that
+  has to be a multiple of something says so in the model, with
+  `multiple_of`.
+- **A press on the day a `ui.DatePicker` holds keeps that day.** It emptied
+  the picker, also a required one. `clearable=True` gives a picker a button
+  to empty it.
+- **A `ui.DatePicker(range=True)` begins a new range with the first press.**
+  The second one ends it, and only then is `on_change` called. A press
+  moved one end of the range there was, so a later start could not be
+  given, and `on_change` got a range of one day on the way.
+- **A number field is a text field to the browser.** It takes a number as
+  the theme's `locale` writes one, in any browser. An English browser left
+  out the comma of 12,5 and made it 125. Once the keyboard has left it, the
+  field shows how the number was read. The arrow keys still go a step up
+  and down, and the two small arrows at its end are gone.
+- **A `Decimal` in a form is a number field.** It was a line of text, which
+  refused 12,50 in an app that writes numbers that way and took 1.250 for
+  1.25. It has its limits, and keeps the digits that were typed.
+- **A choice goes back to its default when its session is lost.** A tab that
+  was away for longer than `session_grace`, or while the server was started
+  again, gets a new session, and a switch, a select, tabs or another control
+  with a `default` and an `on_change` starts over with it. It stood as it was
+  while Python knew nothing of it, so a switch could say something else than
+  the list under it. A field with a `default` keeps the text that was typed.
+- **`s.navigate` to another site raises.** It showed "Page not found". A
+  link or a button with that `href` leads there.
+- **The filter of a percent column takes the number that is shown.** 80 is
+  80%, as in a cell that is typed over, and `on_filter` gets 0.8 for it. It
+  took 0.8 for 80% and passed on what was typed.
+
 ### Bug fixes
 
+- A tab that comes back to a new session, after a long sleep or a restart
+  of the server, says when something the person did last may not have come
+  through, and shows a text that was sent off, to be typed again. It dropped
+  both without a word.
+- A tab that was away while someone else signed in at the same browser loads
+  its page again. It showed the name and the unsaved text of the one before
+  them, and saved that text as theirs.
+- Going back after signing out and in again ends on a page of the app. With
+  a second tab open it could end in a redirect without end.
+- A table that is wider than the sheet it is printed on takes more lines for
+  a row, and its menus and unused sort arrows stay off the paper.
+- `on_change` of a text field fires while someone types without a pause as
+  well, at least once in four times `debounce_ms`, and when the page is
+  closed or a phone puts it away. It waited for a pause, however long that
+  took, and a reload before it lost everything.
+- Text that could not be handled is shown in a notice, with a button to copy
+  it. It was gone without a word when its page or its field went while someone
+  typed, when a colleague's change closed the field, and when the server
+  restarted before it had dealt with an entry.
+- An entry that was sent as its page was being left does not turn up in the
+  field of the same name on the next page.
+- A picture or a file that is gone keeps nothing back. From the moment one
+  could not be loaded, what was typed and pressed while the line was away was
+  lost each time.
+- A read-only `ui.Input` and `ui.Textarea` take no text. Enter ran their
+  `on_submit`, and a tab that was tampered with could send them a text. What
+  someone typed just before the field turned read-only is shown to them.
+- A field with `clear_on_submit` stays empty when its handler disables it. What
+  was sent came back in it.
+- The second of two quick presses on a button in the header that goes to
+  another page is dropped on a slow line as well. It counted on the next page.
+- A `ui.Button(form=)` outside its form is greyed while the form is saved, as
+  the form's own button is.
+- A text of one's own in a `ui.Combobox` stays while it is typed when someone
+  else changes the value.
+- The browser asks before a page is loaded again with an entry on it that
+  waits for the line.
+- A press with `confirm=` does nothing when its button was disabled while the
+  question was open. The handler ran.
+- A form that was sent as its session was lost says so. It looked as it does
+  after it was saved.
+- A form that is saved twice with a cut of the line in between keeps its button
+  off until the second save is answered. It could be sent a third time.
+- A field that is stored as it is typed goes on from what was stored when its
+  session is lost.
+- What someone goes on typing is not replaced by what they typed before. That
+  happened as the line came back after more than half a minute, or went again
+  just then.
+- A date with a time in a form is chosen from the calendar, with a field for
+  the time beside it. The browser's own field went by the browser's language,
+  so 03/04 was another day than the date beside it said.
+- A tag with a comma in it stays one tag when another one is added. It
+  stands between quotes in the field.
+- A page that is open to everyone goes on as a visitor's when the person who
+  is signed in there signs out elsewhere. It said that it had ended, and
+  stood still.
+- A tab and its duplicate each have a session of their own after a reload.
+  They took it from each other in turn.
+- The number of digits, a multiple, and a date in the past or the future that
+  a form refuses are told in the theme's words. They were in English.
+- The cross of a `ui.Select` with `clearable=True` stands beside its arrow.
+- A field whose handler takes the spaces off its text leaves the one at the
+  end for as long as someone types. The next word was joined to it.
+- A `ui.Sidebar(open=)` opens and closes on a phone as Python says, and tells
+  Python when the person closes it there.
+- What is typed in a `ui.Combobox` takes the place of what it holds. It was
+  put behind it, and `allow_custom` took the two for one.
+- The composer of a chat fits a phone with commands and a paperclip, and
+  says why a file was refused on a line of its own.
+- "Reconnecting" shows over an open sheet or question, and on a phone at the
+  top, where it covers no button.
+- A draft that was begun in a session that has ended can be saved. It is
+  laid over the form as it is now, and the person looks it over and saves
+  again. Every save was refused until the page was loaded again, which lost
+  the draft, and it still is when both sides changed the same list.
+- A row that is added to a form or taken out of it, and a file that has just
+  arrived in it, stay when that happens in the same moment as another change
+  or as the page is drawn again. One of the two was lost.
+- A file that went with its session is asked for again. A form was saved
+  without it while it showed the file, and a chat message was sent without
+  its attachment.
+- A text or number field keeps what is typed in it when its value changes
+  elsewhere. The new value took its place, and the rest of the typing was
+  put behind that.
+- What is typed in a cell of a table is for its own row. When someone else
+  removed that row, the rest of the typing opened the cell of the row next
+  to it and Enter saved it there. A row that goes to another page of the
+  table takes the table with it while its cell is open.
+- A filter of a list in a table goes on showing what was chosen when the
+  last row that had it changes.
+- `s.query` in a handler is that of the address the page is on its way to,
+  so three filters that are ticked in a row each count. One was lost while
+  the page before it was still connecting.
+- Going back after signing out shows no page of the one who was signed in,
+  and no name or password that was typed in the login page.
+- An event that a component of the app's own calls `mark` or `show` arrives.
+- A row of a `ui.Sortable` that lies in a marked text can be dragged.
+- A chart fits the sheet it is printed on. Its last part was cut off.
+- `ui.Sidebar(side="right")` is at the right, with the page beside it. In
+  the dark, a primary button in a sidebar has the color it has elsewhere.
+- A form with a `SecretStr` keeps the secret when something else in it is
+  saved. It was replaced by the asterisks it is shown as.
+- A model inside a form shows what the model has for a field that `initial`
+  leaves out, and so does an optional one. A switch stood off and was saved
+  on.
+- Ticks that follow each other quickly all count, in a `ui.CheckboxGroup`,
+  a `ui.ToggleGroup`, a `ui.MultiSelect` and the rows of a `ui.Table`. The
+  second one took the first one back when it came before Python had
+  answered.
+- A field of `Decimal | None` can be emptied, an optional date keeps its
+  `min_date` and `max_date`, and `Literal["a"] | None` is a choice.
+- A date with a time in a time zone stays in it when it is changed.
+- A union in a form can go by numbers and by several tags for one model,
+  and an issue on a field with the name of a tag stands at that field.
+- A line or area chart whose values differ by no more than their rounding
+  is drawn. It kept the browser tab busy for good.
+- A reading with a gap on both sides is a dot in a line or area chart. It
+  was not drawn at all.
+- With `by=`, the values of `x` stand in the order of the series, also when
+  the first one has a gap, and `emphasis` can name a series that has no
+  rows today. The page failed.
+- A column of `Decimal` sorts by value, and a cell of it opens with the
+  number as it is typed. In a percent column, and in a language with a
+  decimal comma, a small change could be saved as another number.
+- A filter of a table that is in use stays the kind it is when the rows
+  change. A text filter could turn into a list that said "All" over an
+  empty table.
+- The search of a table finds a number and a date as they are shown.
+- A question of `s.confirm` or `s.ask` shows on a page whose root is a
+  table, a chat, a form or tabs. The handler waited for an answer to
+  something nobody saw. A page function that returns the same object each
+  time no longer shows one person's question to everyone.
+- A handler that waited for a task says nothing to the page the person has
+  gone to since. Its `s.reset` emptied the form there, and its
+  `ui.FormIssues` stood under that page's fields.
+- A draft in a form that was put back with `s.reset` stays when the page
+  gets another query.
+- `s.task(lambda: work(s))` runs an async `work`, as a handler does. It said
+  it was done without having begun.
+- A toast from the thread of a plain task shows when it is said, and
+  `s.refresh`, `s.navigate` and `s.highlight` work there.
+- A tab that is loaded again keeps the host awake while a task runs.
+- In a long thread a chat keeps up with the reply. It read every message
+  again for each word, which took half a minute for 200 messages.
+- What `reply.error` says is always there to read. It was folded away with
+  the steps.
+- An output of a tool that JSON cannot hold, a picture from a database say,
+  no longer keeps the page from being drawn.
+- Messages that are loaded into a chat are that session's own copy. An edit
+  or feedback changed the app's object, for every session that had it.
+- `s.chat(key).load()` keeps as many messages as `max_messages` says, and not
+  200.
+- What a reply suggested goes when the thread is cleared, when another one
+  is loaded and when it is answered again.
+- An Enter that ends a word being composed, in Japanese say, sends nothing.
+- A numbered list in Markdown goes on counting after a code block, and a
+  footnote leads to the note under its own text.
+- A step that was under way when a reply was stopped no longer turns.
+- A link or a handler that goes from a public page to one that needs a
+  sign-in leads to the login page, and from there to that page. It ended
+  the session. Signing in on the way to a route of the app's own keeps the
+  query and the spelling of its address.
+- The login page says why a sign-in was refused only in the app's words. The
+  text came from the address, where anyone could write one.
+- Two apps under prefixes on one domain each keep their session in a tab.
+- Pressing Back twice on a slow connection leaves the history as it was,
+  and going back to a page that fails leaves the address of the page that
+  stays.
+- A dialog in a hidden `ui.Tab` or `ui.AccordionItem` stays closed.
+- A `ui.Sidebar(default_open=False)` has a button to open it on a wide
+  screen, and Ctrl+B folds a sidebar. It could not be opened there. A cookie
+  that nothing read is no longer set.
+- `millwork docs --theme` finds a file next to where it is run.
+- A press on a page that is being left is not one on the next page. With a
+  slow connection the page a person leaves stays on the screen for a
+  moment, and a press on its Delete reached the Delete of the page the
+  session was on already, another order's.
+- What a person did as their connection went away is no longer lost. The
+  tab sends it again once it is back. A field went on showing what was
+  typed, and Python never heard of it.
+- What is typed while the page is asked for again with another query is
+  kept, and so is a form that is sent with something else in it. In a
+  search box that puts its text in the address, a letter typed while the
+  results were on their way was shown and never searched for.
+- A draft goes on when the page gets another query. A form that had
+  opened with something else by then could not be saved, and said that it
+  had changed too often.
+- What is typed in a form while it is being saved stays. When the handler
+  stored the record the form opens with, it was replaced by that.
+- The button of a toast works while the next page is on its way. An Undo
+  in a toast of a handler that also goes to another page did nothing.
+- A form keeps what is filled in when it is drawn again for something else.
+  After a save, a label or a help text that changed emptied it.
+- A file that is refused while it is still being sent no longer leaves its
+  field stuck with the name of the file.
+- A `ui.NumberInput` that is only passed through with Tab says nothing. Its
+  `on_change` ran each time, and could put back an older number over one
+  that someone else had just stored.
+- A `number` field of a form takes a zero after the point. Typing 12.05
+  gave 125, and a minus before a zero was lost.
+- A `tags` field takes a comma. Typing `red, green` gave the one tag
+  `redgreen`.
+- A file that `initial` holds comes back when the form is saved. It was
+  shown and came back as `None`, and a list of files was refused.
+- A form that is saved while a file is on its way waits for the file. It
+  went without. When the file is refused the form stays where it is.
+- A file that is on its way to a row of a list goes with the row when
+  another is removed. It went to the row that took its place.
+- A file field takes no second choice while a file is on its way, which
+  its label let through and which lost the first. A file that is removed
+  meanwhile no longer comes back, and the label of a form that only shows
+  opens no picker.
+- A choice that was not made in a required `str` field with `choices` is
+  asked for. It came through as an empty text.
+- A `multiselect` whose choices are numbers can be used. Every choice was
+  refused.
+- A slider for a field that has no default starts at its lowest value and
+  says so. It showed one and was refused as empty.
+- A whole number of more than 15 digits, such as an id of 64 bits, is
+  shown as it is in a table and in a form, and comes back as it is. The
+  last digits were rounded, and two rows whose keys were next to each
+  other were taken for one.
+- The calendar of a date picker follows the theme's `locale`: its months,
+  its days and the day a week starts on. It was in English.
+- `cls` works on `ui.Download`, `ui.Tab`, `ui.AccordionItem` and
+  `ui.Sidebar`, `separator_after` in the menu of a `ui.FileCard`,
+  `searchable=False` on `ui.MultiSelect`, and `description` on a
+  `ui.Switch` without a label. They did nothing.
+- The tones `muted`, `primary` and `accent` of a `ui.Alert` have a look of
+  their own, a dashed line and gray text, a line in the primary color and
+  the accent color behind it. They looked like the default.
+- The bar of a task that is done is full, wherever the work last put it.
+- Texts that were always English are the theme's, such as `running` and
+  `waiting` beside a bar without a percentage, `task_failed` in the toast
+  of a task that failed, `no_rows` in an empty table, and `notifications`
+  for a screen reader.
+- The radio buttons, checkboxes, toggles and sliders of a form are called
+  by their field's label for a screen reader.
 - A file that the browser cannot read is refused with a reason, and the
   next one is sent. A folder dropped on a `ui.FileUpload` left it disabled
   for good, and a file that was deleted or may not be opened did so too, in

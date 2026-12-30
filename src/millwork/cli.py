@@ -203,7 +203,9 @@ def main(argv: list[str] | None = None) -> int:
         from millwork.manual import make_app
 
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-        manual = make_app(theme=args.theme)
+        # As the command names it, from the folder it is run in.
+        theme = Path(args.theme).resolve() if args.theme else None
+        manual = make_app(theme=theme)
         manual.proxied = args.proxied or bool(args.uds)
         return serve(
             manual.asgi,

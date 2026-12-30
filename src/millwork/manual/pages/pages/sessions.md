@@ -141,6 +141,18 @@ grace period. `App(session_grace=300)` sets that in seconds. A tab that
 reconnects within it, after a reload, a sleep or a dropped network, gets
 its session back with everything in it, and no hook runs.
 
+A tab that is back later than that, or after the server was started again,
+gets a new session on the same page. A form keeps its draft. A field with
+`value=` shows what the new session has, and a field with `default=` keeps
+its text. A switch, a select or another choice with a `default` and an
+`on_change` goes back to its default, since Python knows nothing of the
+choice any more.
+
+What the last session had not answered is not done on the new page, which
+can be on another record by then. The person sees a notice, as
+[described below](#when-the-connection-drops). Files that were chosen before
+the new session have to be chosen again.
+
 Everything includes what the page had open. A sheet or a dialog whose
 `open` is a field of the state is open again after a reload, because the
 state still says so.
@@ -159,11 +171,31 @@ session ends. An app that shows other people who is around, the members
 of a room, reads it for each session it knows when it draws the list. No
 hook runs when it changes, so such a list is as fresh as the last render.
 
+## When the connection drops
+<!-- keywords: offline, reconnect, lost text, unsaved, draft, notice, not sent, copy, reload, submitted twice -->
+
+A press, an entry or a form that was sent is handled once, also when the
+connection drops for a moment. The tab sends it again if the server did not
+get it, and the server skips what it already has. What someone is typing
+stays in its field.
+
+After `session_grace` the session is gone. The tab cannot know whether the
+last thing was still handled, so a notice says that it may not have come
+through. If the text is no longer in its field, the notice shows it with a
+button to copy it. A password is never shown.
+
+Some text cannot be brought back:
+
+- Text that was not sent is gone when the person leaves the page or reloads it.
+- Text that was on its way when the sign-in expired is gone.
+- When two people type in the same field, the last text to arrive replaces the
+  other one.
+
 ## Ending a session
 
-A session also ends when the app calls `s.end(message)`, when a sign-out
-ends it, and when the server stops. A session is over the moment `s.end`
-is called, and nothing after that line runs in a handler or a task of that
+A session also ends when the app calls `await s.end(message)`, when a
+sign-out ends it, and when the server stops. A session is over at that call,
+and nothing after that line runs in a handler or a task of that
 session. A session that has ended runs nothing more, so a task started on
 it afterwards is canceled at once.
 

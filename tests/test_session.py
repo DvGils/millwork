@@ -3,16 +3,22 @@
 import asyncio
 import json
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import millwork as mw
 from millwork import ui
+from millwork.chat import Thread
+from millwork.protocol import Event
+from millwork.testing import TestApp
 
 
 class State(BaseModel):
@@ -425,6 +431,8 @@ def test_connect_failures_land_on_the_error_page_or_end_the_socket(tmp_path: Pat
                 "message": "The page failed to start.",
                 "fatal": False,
             }
+            # Its own buttons can have put another address in the tab.
+            assert recv(ws)["args"] == {"path": "/item/ok"}
             assert app.sessions[info["id"]].path == "/item/ok"
             send(ws, {"type": "navigate", "path": "/item/missing"})
             assert recv(ws)["args"]["title"] == "Page not found"
@@ -1240,3 +1248,757 @@ def test_a_gzipped_file_is_held_once_whatever_it_is_called_and_few_are_held(
         file.write_bytes(b"export const n = %d;\n" % i * 100)
         assert assets._gzip(str(file), file.stat()) is not None
     assert len(assets._gzipped) == _GZIPPED_KEPT
+
+
+def test_what_was_on_its_way_as_a_connection_went_is_heard_once(tmp_path: Path) -> None:
+    app = mw.App("line", public=None, bundle_dir=tmp_path)
+    heard: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Input(key="in", on_change=lambda s, text: heard.append(text)))
+
+    def say(ws: Any, seq: int, text: str) -> None:
+        event = {"type": "event", "node": "root/in", "name": "change", "payload": text}
+        ws.send_json({"seq": seq, "msg": event})
+
+    def hello(ws: Any, line: str, **more: Any) -> dict[str, Any]:
+        first = {"type": "hello", "path": "/", "protocol": 5, "line": line, **more}
+        ws.send_json({"seq": more.pop("n", 1), "msg": first})
+        told: dict[str, Any] = ws.receive_json()["msg"]
+        assert told["type"] == "session"
+        return told
+
+    def until(count: int) -> None:
+        for _ in range(200):
+            if len(heard) >= count:
+                break
+            time.sleep(0.01)
+
+    with TestClient(app.asgi) as client:
+        with client.websocket_connect("/_mw/ws") as ws:
+            told = hello(ws, "one")
+            assert told["heard"] == 0
+            say(ws, 2, "a")
+            say(ws, 3, "b")
+            until(2)
+        again = {"session": told["id"], "resume": told["resume"], "seq": 1}
+        with client.websocket_connect("/_mw/ws") as ws:
+            # The tab said 2 to 5, and 4 and 5 were lost. It says 3 once more
+            # for a tab that did not wait to be told.
+            assert hello(ws, "one", **again)["heard"] == 3
+            for seq, text in ((3, "b"), (4, "c"), (5, "d")):
+                say(ws, seq, text)
+            until(4)
+        # A page that is loaded again starts its numbers over.
+        with client.websocket_connect("/_mw/ws") as ws:
+            assert hello(ws, "two", **{**again, "seq": 0})["heard"] == 0
+            say(ws, 2, "e")
+            until(5)
+        # And the first can take the session back, when the other was a copy.
+        with client.websocket_connect("/_mw/ws") as ws:
+            assert hello(ws, "one", **again)["heard"] == 5
+            say(ws, 5, "d")
+            say(ws, 6, "f")
+            until(6)
+        # One that so many others came after is not asked for anything again.
+        for n in range(9):
+            with client.websocket_connect("/_mw/ws") as ws:
+                hello(ws, f"copy {n}", **{**again, "seq": 0})
+        with client.websocket_connect("/_mw/ws") as ws:
+            assert hello(ws, "one", **again)["heard"] is None
+    time.sleep(0.05)
+    assert heard == ["a", "b", "c", "d", "e", "f"]
+
+
+def test_a_page_with_another_query_is_the_page_that_was_come_to_before(tmp_path: Path) -> None:
+    app = mw.App("numbers", public=None, bundle_dir=tmp_path)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text(s.query.get("q", "")))
+
+    @app.page("/other")
+    def other(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("other"))
+
+    @app.page("/on")
+    def on(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("never drawn"))
+
+    on.connect(lambda s: s.navigate("/?q=on"))
+
+    def mounted(ws: Any) -> tuple[bool, bool]:
+        """Whether this is a new visit, and whether it is another page."""
+        nonlocal at
+        while (msg := ws.receive_json()["msg"])["type"] != "mount":
+            pass
+        before, at = at, msg["visit"]
+        return at > before, msg["since"] > before
+
+    at = 0
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_json({"seq": 1, "msg": {"type": "hello", "path": "/", "protocol": 5}})
+        assert mounted(ws) == (True, True)
+        another = []
+        for n, path in enumerate(["/?q=a", "/on", "/other", "/", "/missing"]):
+            ws.send_json({"seq": n + 2, "msg": {"type": "navigate", "path": path}})
+            new, other_page = mounted(ws)
+            assert new
+            another.append(other_page)
+    # Another query, and a page that sent it back before it was drawn, leave
+    # it on the page it was. The same page come back to is another one.
+    assert another == [False, False, True, True, True]
+
+
+def test_what_comes_in_is_for_the_page_it_was_done_on(tmp_path: Path) -> None:
+    app = mw.App("done on", public=None, bundle_dir=tmp_path)
+    done: list[str] = []
+
+    class Search(BaseModel):
+        q: str = ""
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        view = s.query.get("view", "all")
+
+        def note(what: str) -> Any:
+            return lambda s, value: done.append(f"{what} {value} in {view}")
+
+        async def search(s: mw.Session, search: Search) -> None:
+            done.append(f"search {search.q} in {view}")
+
+        return ui.Page(
+            ui.Button("Clear", key="clear", on_click=note("clear")),
+            ui.Input(key="note", on_change=note("note")),
+            ui.Form(Search, key="form", on_submit=search),
+        )
+
+    @home.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.1 if s.query else 0)
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        seq = 0
+        heard: list[str] = []
+
+        def say(**msg: Any) -> None:
+            nonlocal seq
+            seq += 1
+            ws.send_json({"seq": seq, "msg": msg})
+
+        def until(kind: str) -> dict[str, Any]:
+            while True:
+                msg: dict[str, Any] = ws.receive_json()["msg"]
+                if msg["type"] == "command":
+                    taken = msg["args"].get("taken", True)
+                    heard.append(msg["name"] if taken else "not taken")
+                if msg["type"] == kind:
+                    return msg
+
+        def do(node: str, name: str, payload: Any = None, visit: int = 1) -> None:
+            what = {"node": f"root/{node}", "name": name, "payload": payload}
+            say(type="event", **what, tag=str(seq), visit=visit)
+
+        say(type="hello", path="/", protocol=5)
+        assert until("mount")["visit"] == 1
+        do("form", "submit", {"q": "red"})
+        while "form_issues" not in heard:
+            until("command")
+        assert done == ["search red in all"]
+        done.clear()
+        heard.clear()
+
+        # While the page is on its way, and all of it said on the page as it
+        # was: what was entered goes along, what was pressed does not.
+        say(type="navigate", path="/?view=open")
+        do("clear", "click")
+        do("note", "change", "a")
+        do("form", "submit", {"q": "red"})
+        do("form", "submit", {"q": "redder"})
+        assert until("mount")["visit"] == 2
+        while "form_issues" not in heard:
+            until("command")
+        assert done == ["note a in open", "search redder in open"]
+        # The form is told that the one before it came to nothing.
+        assert "not taken" in heard
+        done.clear()
+
+        # The same once the page is there, from a tab that has not drawn it.
+        do("clear", "click")
+        do("note", "change", "b")
+        do("clear", "click", visit=2)
+        for _ in range(200):
+            if len(done) == 2:
+                break
+            time.sleep(0.01)
+        assert done == ["note b in open", "clear None in open"]
+
+
+def test_the_button_of_a_toast_works_while_the_next_page_is_on_its_way(tmp_path: Path) -> None:
+    app = mw.App("undo", public=None, bundle_dir=tmp_path)
+    done: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def delete(s: mw.Session, _: None) -> None:
+            s.toast("Deleted", action=("Undo", lambda s, _: done.append("undone")))
+            s.navigate("/list")
+
+        return ui.Page(ui.Button("Delete", key="delete", on_click=delete))
+
+    @app.page("/list")
+    def listed(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("list"))
+
+    @listed.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.2)
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_json({"seq": 1, "msg": {"type": "hello", "path": "/", "protocol": 5}})
+        while ws.receive_json()["msg"]["type"] != "mount":
+            pass
+        press = {"type": "event", "node": "root/delete", "name": "click", "visit": 1}
+        ws.send_json({"seq": 2, "msg": press})
+        while (msg := ws.receive_json()["msg"]).get("name") != "toast":
+            pass
+        undo = {"type": "event", "node": f"toast:{msg['args']['action']['id']}", "name": "action"}
+        for seq in (3, 4):
+            ws.send_json({"seq": seq, "msg": {**undo, "visit": 1}})
+        for _ in range(200):
+            if done:
+                break
+            time.sleep(0.01)
+        time.sleep(0.05)
+    assert done == ["undone"]
+
+
+def test_a_press_on_the_header_waits_for_the_page_that_is_on_its_way(tmp_path: Path) -> None:
+    app = mw.App("header", public=None, bundle_dir=tmp_path)
+    done: list[str] = []
+
+    def page(name: str) -> ui.Component:
+        def new(s: mw.Session, _: None) -> None:
+            done.append(f"new on {name}")
+            s.navigate("/list")
+
+        header = ui.Header(
+            ui.Button("Help", key="help", on_click=lambda s, _: done.append(f"help on {name}")),
+            ui.Button("New", key="new", on_click=new),
+            ui.Input(key="find", on_change=lambda s, v: done.append(f"{v} on {name}")),
+            key="top",
+        )
+        return ui.Page(ui.Text(name), header=header)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return page("home")
+
+    @app.page("/list")
+    def listed(s: mw.Session) -> ui.Component:
+        return page("list")
+
+    @listed.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.15)
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        seq = 0
+
+        def say(**msg: Any) -> None:
+            nonlocal seq
+            seq += 1
+            ws.send_json({"seq": seq, "msg": msg})
+
+        def mounted() -> dict[str, Any]:
+            while (msg := ws.receive_json()["msg"])["type"] != "mount":
+                pass
+            return dict(msg)
+
+        say(type="hello", path="/", protocol=5)
+        nodes = mounted()["nodes"]
+        at = {n["props"].get("label"): i for i, n in nodes.items() if n["type"] == "Button"}
+        [at_field] = [i for i, n in nodes.items() if n["type"] == "Input"]
+
+        # A link was followed, which takes nothing back of a press on the header.
+        say(type="navigate", path="/list")
+        time.sleep(0.05)
+        say(type="event", node=at["Help"], name="click", payload=None, visit=1)
+        mounted()
+        for _ in range(200):
+            if done:
+                break
+            time.sleep(0.01)
+        assert done == ["help on list"]
+
+        # A double click on a button that goes to another page is one press.
+        say(type="navigate", path="/")
+        visit = mounted()["visit"]
+        done.clear()
+        say(type="event", node=at["New"], name="click", payload=None, visit=visit)
+        time.sleep(0.05)
+        say(type="event", node=at["New"], name="click", payload=None, visit=visit)
+        mounted()
+        time.sleep(0.1)
+        assert done == ["new on home"]
+        # Also when it comes in once the page is there, on a line that takes
+        # its time. Another press, made on that page, is a new one.
+        say(type="event", node=at["New"], name="click", payload=None, visit=visit)
+        time.sleep(0.1)
+        assert done == ["new on home"]
+        # A first press on another button is no part of it.
+        say(type="event", node=at["Help"], name="click", payload=None, visit=visit)
+        for _ in range(200):
+            if len(done) == 2:
+                break
+            time.sleep(0.01)
+        assert done.pop() == "help on list"
+        # What was typed in the header meanwhile is no second press.
+        say(type="event", node=at_field, name="change", payload="abc", visit=visit)
+        say(type="event", node=at["Help"], name="click", payload=None, visit=visit + 1)
+        for _ in range(200):
+            if len(done) == 3:
+                break
+            time.sleep(0.01)
+        assert done == ["new on home", "abc on list", "help on list"]
+
+
+async def test_a_handler_that_took_its_time_says_nothing_to_the_next_page() -> None:
+    class Note(BaseModel):
+        text: str = ""
+
+    app = mw.App("late", public=None, components=None)
+
+    @app.page("/orders/{n}")
+    def order(s: mw.Session) -> ui.Component:
+        async def store(s: mw.Session, note: Note) -> None:
+            await s.task(asyncio.sleep, 0.05)
+            s.reset("note")
+            s.focus("note")
+            if note.text == "wrong":
+                raise ui.FormIssues([("/text", "Not that.")])
+
+        return ui.Page(ui.Form(Note, key="note", on_submit=store))
+
+    for text, stays in (("fine", True), ("fine", False), ("wrong", True), ("wrong", False)):
+        async with TestApp(app).open("/orders/1") as page:
+            page.session.event(
+                Event(node="root/note", name="submit", payload={"text": text}, visit=1)
+            )
+            await asyncio.sleep(0.01)
+            path = "/orders/1?view=all" if stays else "/orders/2"
+            page.session.want(path)
+            await asyncio.sleep(0.15)
+            await page.settle()
+            said = {m.name for m in page.messages if m.type == "command"}
+            here = {"reset", "focus"} | ({"form_issues"} if text == "wrong" else set())
+            assert here & said == (here if stays else set()), (text, stays)
+
+
+def test_what_a_thread_says_is_heard_as_it_is_said() -> None:
+    app = mw.App("thread", public=None, components=None)
+    done: list[str] = []
+    hold = threading.Event()
+
+    async def work(s: mw.Session) -> str:
+        done.append("worked")
+        return "made"
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def slowly() -> None:
+            mw.session().toast("Halfway")
+            mw.session().highlight("go")
+            mw.session().refresh()
+            hold.wait(0.4)
+
+        def go(s: mw.Session, _: None) -> None:
+            s.task(slowly)
+
+        def later(s: mw.Session, _: None) -> None:
+            s.task(lambda: work(s), on_done=lambda s, task: done.append(task.result))
+
+        return ui.Page(
+            ui.Button("Go", key="go", on_click=go), ui.Button("Later", key="later", on_click=later)
+        )
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_json({"seq": 1, "msg": {"type": "hello", "path": "/", "protocol": 5}})
+        while ws.receive_json()["msg"]["type"] != "mount":
+            pass
+        press = {"type": "event", "node": "root/go", "name": "click", "visit": 1}
+        ws.send_json({"seq": 2, "msg": press})
+        began = time.monotonic()
+        while ws.receive_json()["msg"].get("name") != "toast":
+            pass
+        assert time.monotonic() - began < 0.3
+        # The work of a function that hands over an async one's is that work.
+        ws.send_json({"seq": 3, "msg": {**press, "node": "root/later"}})
+        for _ in range(200):
+            if len(done) == 2:
+                break
+            time.sleep(0.01)
+        assert done == ["worked", "made"]
+
+
+def test_a_tab_that_is_loaded_again_hears_that_work_is_under_way(tmp_path: Path) -> None:
+    app = mw.App("busy", public=None, bundle_dir=tmp_path)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("home"))
+
+    home.connect(lambda s: s.task(asyncio.sleep, 5))
+
+    def busy(ws: Any) -> bool:
+        for _ in range(4):
+            msg = ws.receive_json()["msg"]
+            if msg.get("name") == "activity":
+                return bool(msg["args"]["busy"])
+        return False
+
+    hello = {"type": "hello", "path": "/", "protocol": 5}
+    with TestClient(app.asgi) as client:
+        with client.websocket_connect("/_mw/ws") as ws:
+            ws.send_json({"seq": 1, "msg": hello})
+            told = ws.receive_json()["msg"]
+            assert busy(ws)
+        again = {"session": told["id"], "resume": told["resume"], "seq": 0}
+        with client.websocket_connect("/_mw/ws") as ws:
+            ws.send_json({"seq": 1, "msg": {**hello, **again}})
+            assert busy(ws)
+
+
+async def test_one_page_object_for_everyone_keeps_nobodys_question() -> None:
+    app = mw.App("shared", public=None, components=None)
+
+    async def ask(s: mw.Session, _: None) -> None:
+        await s.confirm("Really?")
+
+    kept = ui.Page(ui.Button("Ask", key="ask", on_click=ask))
+    app.page("/")(lambda s: kept)
+    async with TestApp(app).open("/") as page:
+        await page.click("ask")
+        assert "Really?" in str(page.tree)
+        async with TestApp(app).open("/") as other:
+            assert "Really?" not in str(other.tree)
+
+
+def test_a_loaded_thread_is_each_sessions_own_and_as_long_as_it_may_be() -> None:
+    kept = [mw.UIMessage(id=str(n), role="user", parts=[]) for n in range(600)]
+    one, two = Thread(), Thread()
+    one.load(kept)
+    two.load(kept)
+    one.messages[0].parts.append({"type": "text", "text": "mine"})
+    assert two.messages[0].parts == kept[0].parts == []
+    # How many are kept is for the Chat to say, which is drawn after this.
+    assert len(one.messages) == 600
+    one.suggestions.append("More")
+    one.load([])
+    assert one.suggestions == []
+
+
+async def test_what_a_reply_or_a_thread_says_of_a_component_is_of_its_page() -> None:
+    app = mw.App("said", public=None, components=None)
+    go = asyncio.Event()
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            await go.wait()
+            s.reset("note")
+            s.focus("note")
+            s.highlight("note")
+            await reply.text("Done")
+
+    def work() -> None:
+        s = mw.session()
+        s.navigate("/result")
+        s.focus("note")
+        s.highlight("note")
+
+    @app.page("/{name}")
+    def page_of(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Input(key="note"),
+            ui.Chat(key="chat", on_message=answer),
+            ui.Button("Work", key="work", on_click=lambda s, _: s.task(work)),
+        )
+
+    def said(page: Any) -> set[str]:
+        return {m.name for m in page.messages if m.type == "command"} & {"reset", "focus", "marks"}
+
+    async with TestApp(app).open("/one") as page:
+        page.session.event(Event(node="root/chat", name="message", payload={"text": "Hi"}))
+        await asyncio.sleep(0.02)
+        await asyncio.wait_for(page.session.want("/two"), 5)
+        go.set()
+        await asyncio.sleep(0.1)
+        await page.settle()
+        assert said(page) == set()
+    for _ in range(10):
+        async with TestApp(app).open("/one") as page:
+            await page.click("work")
+            for _ in range(200):
+                if page.session.path == "/result" and "focus" in said(page):
+                    break
+                await asyncio.sleep(0.01)
+            assert "focus" in said(page) and page.session.path == "/result"
+
+
+async def test_filters_that_are_ticked_in_a_row_each_add_their_own() -> None:
+    app = mw.App("filters", public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def add(name: str) -> Any:
+            def handler(s: mw.Session, on: bool) -> None:
+                s.navigate(f"/?{urlencode({**dict(s.query), name: '1'})}")
+
+            return handler
+
+        return ui.Page(*(ui.Checkbox(key=k, label=k, on_change=add(k)) for k in "abc"))
+
+    @home.connect
+    async def load(s: mw.Session) -> None:
+        await asyncio.sleep(0.05)
+
+    async with TestApp(app).open("/") as page:
+        for key in "abc":
+            page.session.event(Event(node=f"root/{key}", name="change", payload=True, visit=1))
+        for _ in range(200):
+            if page.session.path == "/?a=1&b=1&c=1" and page.session.ready:
+                break
+            await asyncio.sleep(0.01)
+        assert page.session.path == "/?a=1&b=1&c=1"
+
+
+async def test_a_session_goes_to_pages_of_its_own_app() -> None:
+    app = mw.App("own", public=None, components=None)
+    app.page("/")(lambda s: ui.Page(ui.Button("Go", key="go", on_click=go)))
+
+    def go(s: mw.Session, _: None) -> None:
+        for path in ("https://example.org/a", "//example.org"):
+            with pytest.raises(ValueError, match=r"is not a page of this app.*ui\.Link"):
+                s.navigate(path)
+        s.navigate("/?back=https://example.org")
+
+    async with TestApp(app).open("/") as page:
+        await page.click("go")
+        assert page.session.path == "/?back=https://example.org"
+
+
+def test_every_event_is_answered_once_whatever_becomes_of_it() -> None:
+    class Card(BaseModel):
+        name: str = ""
+
+        @field_validator("name")
+        @classmethod
+        def known(cls, name: str) -> str:
+            return {"a": name}[name]  # A mistake of the app's.
+
+    app = mw.App("answers", public=None, components=None)
+
+    async def slowly() -> bytes:
+        return b"x"
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def undo(s: mw.Session, _: None) -> None: ...
+
+        return ui.Page(
+            ui.Button(
+                "Toast", key="b", on_click=lambda s, _: s.toast("Done", action=("Undo", undo))
+            ),
+            ui.Button("Raises", key="raises", on_click=lambda s, _: 1 / 0),
+            ui.Button("Asks", key="asks", on_click=undo, confirm="Sure?"),
+            ui.Download("Slow", key="slow", filename="a.txt", content=slowly),
+            ui.Download("Fast", key="fast", filename="a.txt", content=lambda: b"x"),
+            ui.Form(Card, key="form", on_submit=undo),
+            ui.Chat(key="chat", on_message=undo, on_stop=undo),
+        )
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        hello(ws)
+        while recv(ws)["type"] != "mount":
+            pass
+        seq = 1
+        answers: list[str] = []
+        toast = ""
+
+        def do(node: str, name: str, payload: Any = None) -> str:
+            nonlocal seq
+            seq += 1
+            what = {"type": "event", "node": node, "name": name, "payload": payload}
+            send(ws, {**what, "tag": str(seq)}, seq)
+            return str(seq)
+
+        def until(tag: str) -> None:
+            nonlocal toast
+            while tag not in answers:
+                msg = recv(ws)
+                if msg.get("name") == "heard":
+                    answers.append(msg["args"]["tag"])
+                elif msg.get("name") == "toast" and msg["args"].get("action"):
+                    toast = msg["args"]["action"]["id"]
+
+        until(do("root/b", "click"))
+        for node, name, payload in (
+            (f"toast:{toast}", "action", None),
+            (f"toast:{toast}", "action", None),
+            ("root/raises", "click", None),
+            ("root/slow", "download", None),
+            ("root/fast", "download", None),
+            ("root/form", "submit", {"name": "b"}),
+            ("root/chat", "stop", None),
+            ("root/chat", "edit", {"id": "none", "text": "a"}),
+            ("root/gone", "click", None),
+        ):
+            until(do(node, name, payload))
+        until(do("root/b", "click"))
+        assert len(answers) == len(set(answers)) == 11
+
+
+async def test_a_press_is_looked_at_again_once_its_question_is_answered() -> None:
+    held = {"paid": False, "gone": False}
+    app = mw.App("bill", public=None, components=None)
+    changed = mw.Signal()
+    done: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def pay(s: mw.Session, _: None) -> None:
+            done.append("paid")
+
+        button = ui.Button("Pay", key="pay", on_click=pay, confirm="Pay it?", disabled=held["paid"])
+        return ui.Page(ui.Text("The bill"), *([] if held["gone"] else [button]))
+
+    @home.connect
+    def follow(s: mw.Session) -> None:
+        s.follow(changed)
+
+    for what in (None, "paid", "gone"):
+        held.update(paid=False, gone=False)
+        done.clear()
+        async with TestApp(app).open("/") as page:
+            await page.click("pay")
+            if what:
+                held[what] = True
+                changed.fire()
+            await page.answer(True)
+        # Of one that is gone the handler can say so.
+        assert done == ([] if what == "paid" else ["paid"]), what
+
+
+async def test_a_row_and_an_item_that_go_during_their_question_are_for_the_handler() -> None:
+    held = {"rows": ["a", "b"], "item": "on"}
+    app = mw.App("rows", public=None, components=None)
+    changed = mw.Signal()
+    done: list[object] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def hear(s: mw.Session, value: object) -> None:
+            done.append(value)
+
+        item = ui.MenuItem(
+            id="drop", label="Drop", confirm="Sure?", disabled=held["item"] == "disabled"
+        )
+        keep = ui.MenuItem(id="keep", label="Keep")
+        items = [keep] if held["item"] == "gone" else [item, keep]
+        return ui.Page(
+            ui.Table(
+                rows=[{"id": key} for key in held["rows"]],
+                row_key="id",
+                key="table",
+                row_actions=items,
+                on_action=hear,
+            ),
+            ui.DropdownMenu(trigger=ui.Button("More"), key="menu", items=items, on_select=hear),
+        )
+
+    @home.connect
+    def follow(s: mw.Session) -> None:
+        s.follow(changed)
+
+    action = ui.RowAction("drop", "a")
+    for change, heard in (
+        ({}, [action, "drop"]),
+        ({"rows": ["b"]}, [action, "drop"]),
+        ({"item": "gone"}, [action, "drop"]),
+        ({"item": "disabled"}, []),
+    ):
+        done.clear()
+        for node, name, value in (("table", "action", ["drop", "a"]), ("menu", "select", "drop")):
+            held.update(rows=["a", "b"], item="on")
+            async with TestApp(app).open("/") as page:
+                await page.event(node, name, value)
+                held.update(change)
+                changed.fire()
+                await page.answer(True)
+        assert done == heard, change
+
+
+async def test_a_field_that_is_read_only_takes_nothing_from_a_tab() -> None:
+    app = mw.App("reads", public=None, components=None)
+    heard: list[object] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def hear(s: mw.Session, value: object) -> None:
+            heard.append(value)
+
+        return ui.Page(
+            ui.Input(value="a", key="line", read_only=True, on_change=hear, on_submit=hear),
+            ui.Textarea(value="b", key="text", read_only=True, on_change=hear, on_submit=hear),
+        )
+
+    async with TestApp(app).open("/") as page:
+        for node in ("line", "text"):
+            for name in ("change", "submit"):
+                with pytest.raises(LookupError, match="is read-only"):
+                    await page.event(node, name, "theirs")
+    assert heard == []
+
+
+@pytest.mark.parametrize("off", ["read_only", "disabled"])
+async def test_a_field_that_is_emptied_as_it_is_sent_says_so_once_it_is_off(off: str) -> None:
+    class Asked(BaseModel):
+        text: str = ""
+        busy: bool = False
+
+    app = mw.App("asks", state=Asked, public=None, components=None)
+    asked: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session[Asked]) -> ui.Component:
+        def keep(s: mw.Session[Asked], text: str) -> None:
+            s.state.text = text
+
+        def ask(s: mw.Session[Asked], text: str) -> None:
+            asked.append(text)
+            s.state.busy = True
+
+        return ui.Page(
+            ui.Input(
+                key="q",
+                value=s.state.text,
+                clear_on_submit=True,
+                on_change=keep,
+                on_submit=ask,
+                **{off: s.state.busy},
+            )
+        )
+
+    async with TestApp(app).open("/") as page:
+        await page.event("q", "change", "Why?")
+        await page.event("q", "submit", "Why?")
+        assert page.state.busy
+        # Right behind it comes the new value of the field, which is empty.
+        await page.event("q", "change", "")
+        assert (asked, page.state.text) == (["Why?"], "")
+        # A text is still refused.
+        with pytest.raises(LookupError, match=f"is {off.replace('_', '-')}"):
+            await page.event("q", "change", "theirs")
+        with pytest.raises(LookupError, match=f"is {off.replace('_', '-')}"):
+            await page.event("q", "submit", "")

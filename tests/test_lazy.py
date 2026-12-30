@@ -458,12 +458,12 @@ async def test_saying_which_tab_is_open_runs_no_handler_and_is_checked(tmp_path:
     async with TestApp(make(tmp_path, tabs)).open("/") as page:
         s = page.session
         for said in ("b", "b", "nowhere", 7, None):
-            await page.event("tabs", "show", said)
+            await page.event("tabs", "@show", said)
         assert s.state.got == []
         assert s._showing == {"root/tabs": "b"}
         # A tab that cannot be chosen is still one the browser can be on,
         # opened on as the default, and then the browser's word goes.
-        await page.event("tabs", "show", "c")
+        await page.event("tabs", "@show", "c")
         assert s._showing == {"root/tabs": "c"} and s.state.got == []
         # A person choosing a tab is a change, which the handler hears once.
         await page.change("tabs", "a")
@@ -588,7 +588,7 @@ async def test_a_tab_opened_while_a_move_to_another_page_fails_is_the_open_one(
         tabs = page.find("tabs").id
         s.navigate("/report")
         await asyncio.sleep(0.01)
-        s.event(Event(node=tabs, name="show", payload="b"))
+        s.event(Event(node=tabs, name="@show", payload="b"))
         await asyncio.sleep(0.01)
         gate.set()
         await page.settle()
@@ -669,7 +669,7 @@ async def test_an_event_from_a_kept_part_keeps_its_place_in_line(tmp_path: Path)
         await asyncio.sleep(0.01)
         # With something slow running, the person opens tab B, types and
         # presses save, in that order.
-        s.event(Event(node=page.find("t").id, name="show", payload="b"))
+        s.event(Event(node=page.find("t").id, name="@show", payload="b"))
         s.event(Event(node=name, name="change", payload="new"))
         s.event(Event(node=page.find("save").id, name="click"))
         await asyncio.sleep(0.01)

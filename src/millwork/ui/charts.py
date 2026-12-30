@@ -116,6 +116,34 @@ def _series_spec(y: Any) -> list[dict[str, str]]:
     raise TypeError("y is a column name, a list of them, or a mapping of column to label")
 
 
+def _in_order(behind: dict[Any, set[Any]]) -> list[Any]:
+    """The x values of several series on one axis: each series in its own
+    order, so that one with a gap does not put the others out of theirs, and
+    as they came where that leaves a choice. Series that contradict one
+    another are as they came as well."""
+    came = {x: n for n, x in enumerate(behind)}
+    waits = dict.fromkeys(behind, 0)
+    for x, after in behind.items():
+        for y in after:
+            waits[y] += y != x
+    out: list[Any] = []
+    ready = [(n, x) for x, n in came.items() if not waits[x]]
+    left = set(behind)
+    while left:
+        if not ready:
+            return list(behind)
+        n, x = min(ready, key=lambda r: r[0])
+        ready.remove((n, x))
+        left.discard(x)
+        out.append(x)
+        for y in behind[x]:
+            if y != x:
+                waits[y] -= 1
+                if not waits[y]:
+                    ready.append((came[y], y))
+    return out
+
+
 class _Chart(Component):
     """What every chart shares: rows, the x column, series, formats, a click.
     ``animate`` lets the chart draw itself when it is first shown, and move
@@ -192,7 +220,9 @@ class _Chart(Component):
             raise ValueError("series keys repeat")
         if "x" in keys:
             raise ValueError("a series cannot be called 'x'; that name is the category")
-        if self.emphasis is not None and self.emphasis not in keys:
+        # With `by` the series are the rows', and one that has none today is
+        # still a name.
+        if self.emphasis is not None and self.emphasis not in keys and self.by is None:
             raise ValueError(f"emphasis names a series; {self.emphasis!r} is not one of {keys}")
         if dicts and self.by is None:
             missing = [k for k in keys if k not in dicts[0]]
@@ -222,13 +252,21 @@ class _Chart(Component):
             return [{"x": r.get(self.x), **{k: r.get(k) for k in keys}} for r in dicts]
         value = str(self.y)
         order: dict[Any, dict[str, Any]] = {}
+        # Which x comes right behind which, in each series by itself.
+        behind: dict[Any, set[Any]] = {}
+        last: dict[str, Any] = {}
         for r in dicts:
-            x = r.get(self.x)
+            x, name = r.get(self.x), r.get(self.by)
             try:
-                point = order.setdefault(x, {"x": x})
+                point = order.get(x)
             except TypeError:
                 raise ValueError(f"with by=, x values must be hashable, not {x!r}") from None
-            name = r.get(self.by)
+            if point is None:
+                point = order[x] = {"x": x}
+                behind[x] = set()
+            if str(name) in last:
+                behind[last[str(name)]].add(x)
+            last[str(name)] = x
             if name is None:
                 continue
             if str(name) in point:
@@ -236,7 +274,7 @@ class _Chart(Component):
                     f"two rows have {self.x}={x!r} and {self.by}={name!r}; group the rows first"
                 )
             point[str(name)] = r.get(value)
-        return [{"x": p["x"], **{k: p.get(k) for k in keys}} for p in order.values()]
+        return [{"x": x, **{k: order[x].get(k) for k in keys}} for x in _in_order(behind)]
 
     def series(self) -> list[dict[str, Any]]:
         """The series on the wire: ``{key, label, color}`` in drawing order."""
@@ -486,6 +524,9 @@ class PieChart(Component):
                 continue
             if not isinstance(v, int | float):
                 raise ValueError(f"a slice's value is a number, not {v!r}")
+            if v != v:
+                # No number is no slice, as nothing is.
+                continue
             if v < 0:
                 raise ValueError(
                     f"a pie has no negative slice; {self.x}={r.get(self.x)!r} is {v!r}"

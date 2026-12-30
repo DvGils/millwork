@@ -4,7 +4,7 @@
 // the state and the control shows exactly that; the draft lives here only
 // when the key is absent.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useInField } from "./in-field";
 import type { Renderer } from "../render";
@@ -13,8 +13,10 @@ import { has, inRange, placed } from "../lib";
 import { icon } from "../icons";
 import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { typedOption } from "./typed-option";
-import { answerDue, caughtUp, type Told } from "../owned";
-import { t } from "../theme";
+import { OwnedText } from "../owned";
+import { locale, t } from "../theme";
+import { numberOf, written } from "../cell-edit";
+import { NumberText } from "./number-field";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
 import {
   Select as UiSelect,
@@ -37,7 +39,8 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { emit as wsEmit, emitAsked, holdBack, request, type Ongoing } from "../ws";
+import { useAnew } from "../store";
+import { asOf, drawnPage, emitAsked, holdBack, isSecret, lostChange, noteGone, request, spot, unsaved, type Lost, type Ongoing } from "../ws";
 import { Label } from "@/components/ui/label";
 
 interface Opt {
@@ -100,93 +103,196 @@ export function PasswordInput({ className, type: _type, ...props }: React.Compon
 // A draft kept here. Controlled: the server's value is taken over whenever it
 // changes (by content, so a value rebuilt on every render does not loop) and
 // what the user does in between stays until then. Uncontrolled: the draft
-// starts at `initial` and is the component's own. A field that shows what is
-// typed before the server has it calls `tell` with each value it sends, so
-// that the server's answer to it does not wipe out what was typed since.
-// `giveUp` shows the server's value again and waits for no answer any more.
-export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: T) => void, (v: T) => void, () => void] {
+// starts at `initial` and is the component's own.
+export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: T) => void] {
   const [draft, setDraft] = useState<T>(controlled ? value : initial);
   const key = JSON.stringify(value);
   const seen = useRef(key);
-  const told = useRef<Told[]>([]);
   useEffect(() => {
     if (!controlled || seen.current === key) return;
     seen.current = key;
-    const next = caughtUp(told.current, key, performance.now());
-    told.current = next.told;
-    if (next.take) setDraft(value);
+    setDraft(value);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlled, key]);
-  const tell = useCallback(
-    (v: T) => {
-      const sent = JSON.stringify(v);
-      const now = performance.now();
-      // What the server holds already it will not send back.
-      if (controlled && answerDue(told.current, seen.current, sent, now)) told.current.push({ key: sent, at: now });
-    },
-    [controlled],
-  );
-  const held = useRef(value);
-  held.current = value;
-  const giveUp = useCallback(() => {
-    told.current = [];
-    setDraft(held.current);
-  }, []);
-  return [draft, setDraft, tell, giveUp];
+  return [draft, setDraft];
 }
 
-// A text that the server owns and did not take. The field keeps what is
-// typed for as long as the keyboard is in it, since the next letter may make
-// it right. Once the keyboard has left and the page has had the last word on
-// what was typed, the field shows what the server holds. Without that word
-// the text stays: when the handler raised or left the storing to work that
-// still runs, when the connection went away, and in a field that tells the
-// server nothing as it is typed in. It is never lost to a mishap.
-export function useTurnedDown(node: string, owned: boolean, giveUp: () => void) {
-  const inside = useRef(false);
-  // The changes made by hand, counted: how many there were, up to which one
-  // the page has had its say, and up to which one the field went by that.
-  const typed = useRef(0);
-  const judged = useRef(0);
-  const settled = useRef(0);
-  const last = useRef<{ mine: number; through: boolean } | null>(null);
-  const settle = () => {
-    if (inside.current || judged.current !== typed.current || settled.current === typed.current) return;
-    settled.current = typed.current;
-    giveUp();
+// The same for a text that is typed, which says a change at a time while the
+// person goes on typing. `onServer` hears when the server's value has taken
+// the place of what was typed.
+export function useOwnedText(node: string, controlled: boolean, value: string, initial: string, listens: boolean, onServer?: () => void, reads: (payload: unknown) => string = String) {
+  const [draft, setDraft] = useState(controlled ? value : initial);
+  const [own] = useState(() => new OwnedText(controlled ? value : initial));
+  const settle = (taken: boolean) => {
+    if (!taken) return;
+    setDraft(own.held);
+    onServer?.();
   };
+  const anew = useAnew();
+  const seen = useRef(anew);
+  // A password is told of and not shown.
+  const [secret] = useState(() => isSecret(node));
+  // The next page can have a field by the same name, which is this one still.
+  const typedOn = useRef(drawnPage());
+  const run = () => `${own.name} ${own.run} ${typedOn.current}`;
+  const say = (text: string, payload: unknown = text) => {
+    const mine = own.says(text);
+    void emitAsked(node, "change", payload, secret ? null : text, run()).then((through) => {
+      if (controlled) settle(own.answered(mine, through));
+    });
+  };
+  // A text that Python hears of when it is sent, and not as it is typed.
+  const kept = () => (!listens && !secret && own.kept && draft ? [draft] : []);
+  useHolds(node, kept);
+  // Who follows a link or sends it has left the field, and who types on in it
+  // as the next page comes has not.
+  useTyping(node, () => (isIn(node) ? kept() : []));
+  useEffect(() => {
+    if (seen.current === anew) {
+      if (controlled) settle(own.hears(value));
+      return;
+    }
+    // Another session has the page.
+    seen.current = anew;
+    // A text that Python was never told of is the tab's alone.
+    if (!listens && own.byHand) return;
+    const now = controlled ? value : initial;
+    const began = !controlled && own.held === now;
+    // What was typed while there was no session at all is told to this one
+    // when it holds a text of this tab's: it goes on from there.
+    const unheard = lostChange(node);
+    if (unheard && reads(unheard.payload) === draft && (own.isOwn(now) || began)) {
+      own.held = now;
+      unheard.back = true;
+      return say(draft, unheard.payload);
+    }
+    const typed = run();
+    const { take, gone } = own.startsAnew(now, draft, !controlled);
+    if (take) {
+      setDraft(now);
+      onServer?.();
+    }
+    if (unheard) unheard.back = !gone;
+    if (gone && draft) noteGone(node, secret ? null : draft, undefined, typed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlled, value, anew]);
+  // The person went back with the keyboard in the field, and it goes along.
+  useEffect(() => {
+    const on = () => own.sent();
+    window.addEventListener("mw:popped", on);
+    return () => window.removeEventListener("mw:popped", on);
+  }, [own]);
   return {
-    typing: () => {
-      typed.current += 1;
+    current: draft,
+    own,
+    show: setDraft,
+    // `due` when it is told in a moment.
+    type: (next: string, due = false) => {
+      own.types(due);
+      typedOn.current = drawnPage();
+      setDraft(next);
     },
-    say: (payload: unknown) => {
-      if (!owned) return wsEmit(node, "change", payload);
-      const told = { mine: typed.current, through: false };
-      last.current = told;
-      void emitAsked(node, "change", payload).then((through) => {
-        if (!through) return;
-        told.through = true;
-        judged.current = Math.max(judged.current, told.mine);
-        settle();
-      });
+    say,
+    onFocus: () => own.enters(),
+    onBlur: (e: React.FocusEvent) => settle(own.leaves(document.activeElement === e.currentTarget)),
+  };
+}
+
+// A field for a longer text that is emptied as it is sent. When the page did
+// not take it, it is put back, unless there is another one by then. A line for
+// one entry after another is not given one back: the next is typed behind it.
+export function usePutBack(node: string, empties: boolean, current: string, put: (text: string) => void) {
+  const live = useRef(current);
+  live.current = current;
+  const returned = useReturned(node, current);
+  useUnheard(node, "submit", (lost) => {
+    if (!empties || live.current !== "" || typeof lost.payload !== "string") return;
+    live.current = lost.payload;
+    lost.back = true;
+    returned(lost.payload);
+    put(lost.payload);
+  });
+}
+
+// What was typed in a component that Python is not told of until it is sent.
+// When the session ends and the component goes with it, the person is shown
+// it. An empty text stands for something that was lost and cannot be read.
+export function useHolds(node: string, texts: () => string[]) {
+  const live = useRef(texts);
+  live.current = texts;
+  useEffect(() => {
+    unsaved.set(node, () => live.current());
+    return () => void unsaved.delete(node);
+  }, [node]);
+}
+
+// What is typed in a component right now, which says it when it is left. When
+// the component goes before that, the person is shown it.
+export function useTyping(node: string | undefined, text: () => string | string[]) {
+  const live = useRef(text);
+  live.current = text;
+  // Before it is off the page, while the keyboard is still in it.
+  useLayoutEffect(
+    () => () => {
+      const left = live.current();
+      if (left.length) noteGone(node, left);
     },
-    // The field holds again what it last said, so there is nothing to say:
-    // the word on that goes for this change too.
-    again: () => {
-      const told = last.current;
-      if (!told) return;
-      told.mine = typed.current;
-      if (told.through) judged.current = Math.max(judged.current, told.mine);
-    },
-    onFocus: () => {
-      inside.current = true;
-    },
-    // A window that loses the keyboard leaves it in the field, for when the
-    // person comes back.
-    onBlur: (e: React.FocusEvent) => {
-      inside.current = document.activeElement === e.currentTarget;
-      settle();
-    },
+    [node],
+  );
+}
+
+// Whether the keyboard is in a field of a component.
+const isIn = (node: string) => {
+  const at = document.activeElement;
+  return Boolean(at?.matches("input, textarea") && at.closest(`[data-node="${CSS.escape(node)}"]`));
+};
+
+// A text that was sent and is put back is no draft: who sent it can have gone
+// on without a look at it. When it goes with that in it, it is shown.
+export function useReturned(node: string, current: string): (text: string) => void {
+  const back = useRef("");
+  // It was sent again, or taken out.
+  useEffect(() => {
+    if (!current.includes(back.current)) back.current = "";
+  }, [current]);
+  useTyping(node, () => (back.current && current.includes(back.current) ? current : ""));
+  return (text) => {
+    back.current = text;
+  };
+}
+
+// What a component does when an event of its own came to nothing: the page
+// did not take it, or it was for a session that has ended.
+export function useUnheard(node: string, name: string, then: (lost: Lost) => void) {
+  const live = useRef(then);
+  live.current = then;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const { detail } = e as CustomEvent<Lost>;
+      if (detail.node === node && detail.name === name) live.current(detail);
+    };
+    window.addEventListener("mw:unheard", on);
+    return () => window.removeEventListener("mw:unheard", on);
+  }, [node, name]);
+}
+
+// A field that says a whole list, of which a person changes one part at a
+// time: ticks, chips, buttons. The next tick can come before the page shows
+// the one before it, so it is laid on what was said last, for as long as the
+// session is not done with that.
+export function useListSaid(node: string, shown: string[]): (next: string[]) => string[] {
+  const last = useRef<string[] | null>(null);
+  return (next) => {
+    const from = last.current ?? shown;
+    const added = next.filter((v) => !shown.includes(v));
+    const gone = shown.filter((v) => !next.includes(v));
+    // Neither: they were put in another order.
+    const list = added.length || gone.length ? [...from.filter((v) => !gone.includes(v) && !added.includes(v)), ...added] : next;
+    last.current = list;
+    void emitAsked(node, "change", list).then(() => {
+      if (last.current === list) last.current = null;
+    });
+    return list;
   };
 }
 
@@ -198,10 +304,13 @@ export interface Debounced {
 // A debounce timer. `flush` runs what is pending now: before a submit, when
 // the component goes away, and before anything else the tab sends, so the
 // last change is never lost and never arrives after what followed it.
+// How many times that pause a change is held back at most.
+const LONGEST = 4;
 export function useDebounced(ms: number): Debounced {
   const timer = useRef<number | null>(null);
   const pending = useRef<(() => void) | null>(null);
   const release = useRef<(() => void) | null>(null);
+  const begun = useRef(0);
   const flush = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = null;
@@ -215,9 +324,14 @@ export function useDebounced(ms: number): Debounced {
   const later = useCallback(
     (fn: () => void) => {
       if (timer.current) window.clearTimeout(timer.current);
-      pending.current = fn;
+      else begun.current = performance.now();
+      // It is of the page it was typed on, also when that has gone by the
+      // time it is said.
+      const at = spot();
+      pending.current = () => asOf(at, fn);
       release.current ??= holdBack(flush);
-      timer.current = window.setTimeout(flush, ms);
+      // Who types on and on is heard as well, now and then.
+      timer.current = window.setTimeout(flush, Math.min(ms, Math.max(0, begun.current + LONGEST * ms - performance.now())));
     },
     [flush, ms],
   ) as Debounced;
@@ -269,7 +383,7 @@ export const Select: Renderer = ({ props, emit }) => {
       <SelectTrigger
         {...said}
         {...(blank ? CHOSEN : undefined)}
-        className={cn("w-full", clearable && "pr-8", props.cls as string)}
+        className={cn("w-full", clearable && "*:data-[slot=select-value]:pr-6", props.cls as string)}
         onKeyDownCapture={() => {
           // Until the key has been dealt with, which is within this task.
           keyed.current = true;
@@ -356,9 +470,9 @@ export const Switch: Renderer = ({ node, props, emit }) => {
           if (props.on_change) emit("change", next);
         }}
       />
-      {props.label ? (
+      {props.label || props.description ? (
         <div className="grid gap-0.5 leading-none">
-          <Label htmlFor={id}>{String(props.label)}</Label>
+          {props.label ? <Label htmlFor={id}>{String(props.label)}</Label> : null}
           {props.description ? <p className="text-xs text-muted-foreground">{String(props.description)}</p> : null}
         </div>
       ) : null}
@@ -385,11 +499,15 @@ export function Count({ id, length, max }: { id?: string; length: number; max?: 
 
 // Text controls: a controlled one shows the server's value and emits each change
 // (debounced); an uncontrolled one keeps its draft and emits the same way.
-export const Textarea: Renderer = ({ node, props, emit }) => {
+export const Textarea: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
-  const [current, setDraft, tell, giveUp] = useOwned<string>(controlled, String(props.value ?? ""), String(props.default ?? ""));
-  const { typing, say, onFocus, onBlur } = useTurnedDown(node.id, controlled, giveUp);
+  const { current, own, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, String(props.value ?? ""), String(props.default ?? ""), Boolean(props.on_change));
   const later = useDebounced(typeof props.debounce_ms === "number" ? props.debounce_ms : 250);
+  const change = (next: string) => {
+    type(next);
+    if (props.on_change) say(next);
+  };
+  usePutBack(node.id, Boolean(props.clear_on_submit), current, change);
   const max = limitOf(props.max_length);
   const countId = useId();
   const counted = Boolean(props.counter);
@@ -420,28 +538,20 @@ export const Textarea: Renderer = ({ node, props, emit }) => {
       className={cn(props.autosize ? "field-sizing-content min-h-[min(60dvh,max(4rem,calc(var(--rows)*1lh+1rem+2px)))]" : "resize-y", counted ? cn("grow", rest) : (props.cls as string))}
       onChange={(e) => {
         const next = e.target.value;
-        setDraft(next);
-        typing();
-        if (props.on_change)
-          later(() => {
-            tell(next);
-            say(next);
-          });
+        type(next, Boolean(props.on_change));
+        if (props.on_change) later(() => say(next));
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && props.on_submit) {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && props.on_submit && !props.read_only) {
           later.flush();
-          emit("submit", current);
+          // Answered, so that one that was heard is known from one that was not.
+          void emitAsked(node.id, "submit", current, current);
+          own.sent(true);
           if (props.clear_on_submit) {
             // Emptied here and now, for the next entry: a handler that
             // cleared the value would do it a round trip later, on top of
             // what was typed meanwhile.
-            setDraft("");
-            typing();
-            if (props.on_change) {
-              tell("");
-              say("");
-            }
+            change("");
           }
         }
       }}
@@ -459,58 +569,59 @@ export const Textarea: Renderer = ({ node, props, emit }) => {
 export const NumberInput: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
   const said = useInField();
-  const [current, setDraft, tell, giveUp] = useOwned<string>(
-    controlled,
-    props.value === null || props.value === undefined ? "" : String(props.value),
-    typeof props.default === "number" ? String(props.default) : "",
-  );
-  const parse = (s: string): number | null => {
-    if (s === "") return null;
-    const n = Number(s);
-    return Number.isNaN(n) ? null : n;
-  };
-  // Enter reports, and so does leaving the field. The value the server last
-  // heard is not sent again, so Enter and then Tab is one change, not two.
-  const sent = useRef<number | null | undefined>(undefined);
+  // The value the server last heard is not sent again, so Enter and then Tab
+  // is one change, not two. Once the server's own value is there the same
+  // number may be tried again.
+  const sent = useRef<number | string | null | undefined>(undefined);
+  const [wrong, setWrong] = useState(false);
+  const { current, own, show, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, written(props.value, locale()), written(props.default, locale()), Boolean(props.on_change), () => {
+    sent.current = undefined;
+    setWrong(false);
+  }, (payload) => written(payload, locale()));
+  useTyping(node.id, () => (props.on_change && own.unsaid ? current : ""));
   useEffect(() => {
     sent.current = undefined;
   }, [props.value]);
-  const { typing, say, again, onFocus, onBlur } = useTurnedDown(node.id, controlled, () => {
-    // The same number may be tried again.
-    sent.current = undefined;
-    giveUp();
-  });
   const start = controlled ? props.value : props.default;
+  const min = typeof props.min === "number" ? props.min : undefined;
+  const max = typeof props.max === "number" ? props.max : undefined;
+  // Enter reports, and so does leaving the field with something typed in it.
   const report = () => {
-    if (!props.on_change) return;
-    const typed = parse(current);
-    const value = inRange(typed, props.min, props.max, typeof start === "number" ? start : null);
-    if (value !== typed) setDraft(String(value));
-    if (sent.current !== undefined && sent.current === value) return again();
-    sent.current = value;
-    // As the server's value reads here: a number as text, none as no text.
-    tell(value === null ? "" : String(value));
-    say(value);
+    const read = numberOf(current, locale());
+    setWrong(read === undefined);
+    if (!props.on_change || read === undefined) return current;
+    const value = typeof read === "string" ? read : inRange(read, props.min, props.max, typeof start === "number" ? start : null);
+    const text = value === read ? current : written(value, locale());
+    if (text !== current) type(text);
+    if (sent.current !== undefined && sent.current === value) own.repeats();
+    else {
+      sent.current = value;
+      // As the server's value reads here, once it comes back.
+      say(written(value, locale()), value);
+    }
+    return text;
   };
   return (
     <div className={cn("flex items-center gap-2", props.cls as string)} data-press="">
-      <UiInput
+      <NumberText
         {...said}
-        type="number"
-        value={current}
-        min={typeof props.min === "number" ? props.min : undefined}
-        max={typeof props.max === "number" ? props.max : undefined}
+        text={current}
+        min={min}
+        max={max}
         step={typeof props.step === "number" ? props.step : undefined}
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
         disabled={Boolean(props.disabled)}
         autoFocus={Boolean(props.autofocus)}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          typing();
+        aria-invalid={wrong || said["aria-invalid"] || undefined}
+        onText={(next) => {
+          type(next);
+          setWrong(false);
         }}
         onFocus={onFocus}
         onBlur={(e) => {
-          report();
+          const text = own.unsaid ? report() : current;
+          const read = numberOf(text, locale());
+          if (read !== undefined) show(written(read, locale()));
           onBlur(e);
         }}
         onKeyDown={(e) => {
@@ -529,7 +640,7 @@ export const NumberInput: Renderer = ({ node, props }) => {
 // text, and the typed text when it is the only row or the one moved to. With
 // `on_search` the list is the answer to an earlier keystroke, so no row is lit
 // until one is moved to, and Enter with none lit takes the text as typed.
-export const Combobox: Renderer = ({ node, props, emit }) => {
+export const Combobox: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
   const said = useInField();
   const [current, setDraft] = useOwned<string | null>(controlled, (props.value as string | null) ?? null, (props.default as string | null) ?? null);
@@ -578,10 +689,30 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
   // typed, so leaving the field after one sends nothing more, also while a
   // controlled value has yet to follow.
   const typedSince = useRef(false);
-  const choose = (next: string | null) => {
+  // What it holds is not changed under the hands of someone who types.
+  const stands = useRef(selected);
+  if (!typedSince.current) stands.current = selected;
+  // Left without a choice, it shows what it holds by now.
+  const [, again] = useState(0);
+  const done = () => {
+    typedSince.current = false;
+    again((n) => n + 1);
+  };
+  const own = () => (allowCustom && typedSince.current ? text.trim() : "");
+  useTyping(node.id, own);
+  const shut = Boolean(props.disabled);
+  useEffect(() => {
+    const left = own();
+    if (!shut || !left) return;
+    typedSince.current = false;
+    noteGone(node.id, left);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shut]);
+  // `words` is what was typed for it, to be shown when nobody heard it.
+  const choose = (next: string | null, words = "") => {
     typedSince.current = false;
     if (!controlled) setDraft(next);
-    if (props.on_change) emit("change", next);
+    if (props.on_change) void emitAsked(node.id, "change", next, words);
   };
   // Text that is typed and left becomes the value when custom entries are
   // allowed, as the option it names or as it stands. An option that is
@@ -591,14 +722,14 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
     if (!allowCustom || !typedSince.current || !left || left === (selected?.label ?? selected?.value)) return;
     const match = found.find((o) => o.value === left || o.label === left);
     if (match?.disabled) return;
-    choose(match ? match.value : left);
+    choose(match ? match.value : left, left);
   };
   const lit = useRef(false);
 
   return (
     <UiCombobox
       items={items}
-      value={selected}
+      value={stands.current}
       onValueChange={(v) => choose(v ? (v as Opt).value : null)}
       // The typed row stays whatever is typed. With `on_search` the server
       // has done the matching.
@@ -623,12 +754,21 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
         showClear={Boolean(props.clearable) && current !== null}
         className={cn("w-full", props.cls as string)}
-        onBlur={commitCustom}
+        // What is typed takes the place of what it holds.
+        onFocus={(e: React.FocusEvent<HTMLInputElement>) => {
+          const field = e.currentTarget;
+          window.setTimeout(() => document.activeElement === field && !typedSince.current && field.select());
+        }}
+        onBlur={() => {
+          commitCustom();
+          done();
+        }}
         onChange={() => {
           typedSince.current = true;
         }}
         onKeyDown={(e: React.KeyboardEvent) => {
           if (e.key === "Enter" && !lit.current) commitCustom();
+          if (e.key === "Escape") done();
         }}
       />
       <ComboboxContent>

@@ -47,7 +47,8 @@ export const dateTimeFormat = { format: (d: Date) => dateFormats().dateTime.form
 // `axis` is for a tick: a currency in whole units, since a scale needs no cents.
 export function formatNumber(value: unknown, format?: string | null, axis = false): string {
   if (value === null || value === undefined || value === "") return "";
-  const n = Number(value);
+  // A whole number that is too long for a browser's own came as text.
+  const n = typeof value === "string" && /^-?\d{16,}$/.test(value) ? BigInt(value) : Number(value);
   if (Number.isNaN(n)) return String(value);
   switch (format) {
     case "integer":

@@ -9,7 +9,9 @@ import { has, placed } from "../lib";
 import { icon } from "../icons";
 import { t } from "../theme";
 import { useInField } from "./in-field";
-import { Count, limitOf, PasswordInput, useDebounced, useOwned, useTurnedDown } from "./inputs";
+import { useSaving } from "../saving";
+import { emitAsked } from "../ws";
+import { Count, limitOf, PasswordInput, useDebounced, useOwnedText } from "./inputs";
 import { Button as UiButton, buttonVariants } from "@/components/ui/button";
 import { anchorProps } from "./anchor";
 import { Input as UiInput } from "@/components/ui/input";
@@ -50,6 +52,7 @@ const fits = (size: unknown, cls: unknown) => cn("w-fit max-w-full whitespace-no
 
 export const Button: Renderer = ({ props, emit }) => {
   const Icon = icon(props.icon);
+  const saving = useSaving(props.form ? String(props.form) : null);
   const label = String(props.label ?? "");
   // `confirm` is the server's business: the session asks before running the handler.
   const click = () => {
@@ -88,7 +91,7 @@ export const Button: Renderer = ({ props, emit }) => {
     <UiButton
       variant={buttonVariant[String(props.variant ?? "primary")]}
       size={buttonSize[String(props.size ?? "md")]}
-      disabled={Boolean(props.disabled) || Boolean(props.loading)}
+      disabled={Boolean(props.disabled) || Boolean(props.loading) || saving}
       title={props.tooltip ? String(props.tooltip) : undefined}
       onClick={props.on_click ? click : undefined}
       className={fits(props.size, props.cls)}
@@ -101,10 +104,9 @@ export const Button: Renderer = ({ props, emit }) => {
 };
 
 // Input: on the wire `value` means server-owned (shown as is); `default` keeps a draft here.
-export const Input: Renderer = ({ node, props, emit }) => {
+export const Input: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
-  const [current, setDraft, tell, giveUp] = useOwned<string>(controlled, String(props.value ?? ""), String(props.default ?? ""));
-  const { typing, say, onFocus, onBlur } = useTurnedDown(node.id, controlled, giveUp);
+  const { current, own, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, String(props.value ?? ""), String(props.default ?? ""), Boolean(props.on_change));
   const later = useDebounced(typeof props.debounce_ms === "number" ? props.debounce_ms : 250);
   const Prefix = icon(props.prefix_icon);
   const Clear = icon("x");
@@ -123,16 +125,15 @@ export const Input: Renderer = ({ node, props, emit }) => {
   // neighbours, so a class does with a count what it does without one.
   const cls = props.cls as string;
   const { box, rest } = placed(counted ? cls : "");
-  const own = counted ? rest : cls;
+  const mine = counted ? rest : cls;
   const clearable = Boolean(props.clearable) && current !== "" && !props.disabled && !props.read_only;
   const fieldRef = useRef<HTMLInputElement>(null);
+  const change = (next: string) => {
+    type(next);
+    if (props.on_change) say(next);
+  };
   const clear = () => {
-    setDraft("");
-    typing();
-    if (props.on_change) {
-      tell("");
-      say("");
-    }
+    change("");
     // The button goes away with the text, and the focus would go with it.
     fieldRef.current?.focus();
   };
@@ -154,21 +155,18 @@ export const Input: Renderer = ({ node, props, emit }) => {
       onBlur={onBlur}
       onChange={(e) => {
         const next = e.target.value;
-        setDraft(next);
-        typing();
-        if (props.on_change)
-          later(() => {
-            tell(next);
-            say(next);
-          });
+        type(next, Boolean(props.on_change));
+        if (props.on_change) later(() => say(next));
       }}
       onKeyDown={(e) => {
         // An Enter that takes a word from an input method is not the
         // person's Enter: the text is not what they mean yet.
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Enter" && props.on_submit) {
+        if (e.key === "Enter" && props.on_submit && !props.read_only) {
           later.flush();
-          emit("submit", current);
+          // Answered, so that one that was heard is known from one that was not.
+          void emitAsked(node.id, "submit", current, secret ? null : current);
+          own.sent(true);
           // Emptied here and now, for the next entry: a handler that cleared
           // the value would do it a round trip later, on top of what was
           // typed meanwhile.
@@ -181,7 +179,7 @@ export const Input: Renderer = ({ node, props, emit }) => {
         Prefix && "pl-8",
         props.clearable ? (secret ? "pr-14" : "pr-8") : undefined,
         props.clearable ? "[&::-webkit-search-cancel-button]:appearance-none" : undefined,
-        !wrapped && own,
+        !wrapped && mine,
       )}
     />
   );
@@ -201,7 +199,7 @@ export const Input: Renderer = ({ node, props, emit }) => {
   // The icon and the clear button stay centred on the input itself, in a row
   // of their own.
   const row = (
-    <div className={cn("relative flex items-center gap-2", own)} data-press="">
+    <div className={cn("relative flex items-center gap-2", mine)} data-press="">
       {Prefix ? <Prefix className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" /> : null}
       {field}
       {clearable && Clear ? (

@@ -26,8 +26,6 @@ import {
 import { PanelLeftIcon } from "lucide-react"
 import { t } from "@/theme"
 
-const SIDEBAR_COOKIE_NAME = "sidebar_state"
-const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
 const SIDEBAR_WIDTH = "16rem"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "3rem"
@@ -57,6 +55,7 @@ function useSidebar() {
 function SidebarProvider({
   defaultOpen = true,
   open: openProp,
+  led = false,
   onOpenChange: setOpenProp,
   className,
   style,
@@ -66,9 +65,11 @@ function SidebarProvider({
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  // Whether someone else says when it is open, on a phone as well.
+  led?: boolean
 }) {
   const isMobile = useIsMobile()
-  const [openMobile, setOpenMobile] = React.useState(false)
+  const [openMobile, setPanel] = React.useState(false)
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -82,17 +83,31 @@ function SidebarProvider({
       } else {
         _setOpen(openState)
       }
-
-      // This sets the cookie to keep the sidebar state.
-      document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
     },
     [setOpenProp, open]
   )
 
+  // On a phone it is a panel over the page, which is shut as the page opens.
+  // From then on it goes along with who says when the sidebar is open.
+  const live = React.useRef({ led, open, openMobile, tell: setOpenProp })
+  live.current = { led, open, openMobile, tell: setOpenProp }
+  const setOpenMobile = React.useCallback((value: boolean) => {
+    const { led, open, openMobile, tell } = live.current
+    if (value === openMobile) return
+    setPanel(value)
+    if (led && value !== open) tell?.(value)
+  }, [])
+  const was = React.useRef(open)
+  React.useEffect(() => {
+    if (was.current === open) return
+    was.current = open
+    if (led && isMobile) setPanel(open)
+  }, [led, open, isMobile])
+
   // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
-    return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
-  }, [isMobile, setOpen, setOpenMobile])
+    return isMobile ? setOpenMobile(!openMobile) : setOpen((open) => !open)
+  }, [isMobile, openMobile, setOpen, setOpenMobile])
 
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
@@ -171,6 +186,7 @@ function Sidebar({
         data-slot="sidebar"
         className={cn(
           "flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground",
+          side === "right" && "order-last",
           className
         )}
         {...props}
@@ -208,7 +224,7 @@ function Sidebar({
 
   return (
     <div
-      className="group peer hidden text-sidebar-foreground md:block"
+      className="group peer hidden text-sidebar-foreground data-[side=right]:order-last md:block"
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
       data-variant={variant}

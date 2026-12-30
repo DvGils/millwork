@@ -92,8 +92,13 @@ export function signOutUrl(next?: unknown): string {
   return typeof next === "string" && next ? safeUrl(next) : mw("/login");
 }
 
-// Sign out, then leave the page whether or not the server answered.
+// Sign out, then leave the page whether or not the server answered. The
+// session of this tab ends with the others, and where that would send the
+// tab is not where the person who signs out goes.
+let leaving = false;
+export const isSigningOut = () => leaving;
 export async function signOut(): Promise<void> {
+  leaving = true;
   let next: unknown = null;
   try {
     const response = await fetch(mw("/auth/logout"), { method: "POST" });
@@ -102,6 +107,12 @@ export async function signOut(): Promise<void> {
     next = null;
   }
   window.location.assign(signOutUrl(next));
+}
+
+// A field that says what was typed in it as the keyboard leaves it, says so now.
+export function leaveField() {
+  const at = document.activeElement;
+  if (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) at.blur();
 }
 
 // Whether two paths name the same page. One may be spelled as the address bar
@@ -126,14 +137,14 @@ export function mw(path: string): string {
 
 // A "." or ".." segment in any spelling, which a browser resolves before it
 // asks the server and which could climb out of the app's prefix. A segment
-// that does not decode counts as one.
+// that does not decode, 50% say, is none.
 export function hasDotSegment(path: string): boolean {
   return path.split(/[?#]/, 1)[0].split("/").some((seg) => {
     let plain = seg;
     try {
       plain = decodeURIComponent(seg);
     } catch {
-      return true;
+      return false;
     }
     return plain === "." || plain === "..";
   });

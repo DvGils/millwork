@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { Render, Slot } from "../render";
-import { useHiddenAbove } from "../veil";
+import { HiddenAbove, useHiddenAbove } from "../veil";
 import { emitHeard, useStatus } from "../ws";
 import { FieldAround, useInField } from "./in-field";
+import { useListSaid } from "./inputs";
 import { useMounts, useNode } from "../store";
 import { cn } from "cn";
-import { has } from "../lib";
+import { has, leaveField } from "../lib";
 import { besideIt, isUrgent, URGENT, useUrgent } from "./surfaces";
 import { PageBody, pageBodyClass } from "./page-body";
 import { InSidebar, PageNavContext, type PageNav } from "./anchor";
@@ -94,6 +95,7 @@ export function PageWithSidebar({
   header?: unknown;
 }) {
   const sidebar = useNode(sidebarId);
+  const [own, setOwn] = useState(sidebar?.props.default_open !== false);
   if (!sidebar) return null;
   const p = sidebar.props;
   const controlled = has(p, "open");
@@ -103,9 +105,10 @@ export function PageWithSidebar({
   const hidden = Boolean(p.hidden);
   return (
     <SidebarProvider
-      open={controlled ? Boolean(p.open) : undefined}
-      defaultOpen={!controlled ? p.default_open !== false : undefined}
+      led={controlled}
+      open={controlled ? Boolean(p.open) : own}
       onOpenChange={(open) => {
+        if (!controlled) setOwn(open);
         if (p.on_toggle && !hidden) window.__mwEmit?.(sidebarId, "toggle", open);
       }}
       className="mw-shell h-dvh"
@@ -118,6 +121,7 @@ export function PageWithSidebar({
               <UiSidebar
                 side={p.side === "right" ? "right" : "left"}
                 collapsible={(p.collapsible as "offcanvas" | "icon" | "none") ?? "offcanvas"}
+                className={p.cls as string}
               >
                 <PanelLinks links={links} />
                 {p.title ? (
@@ -138,9 +142,10 @@ export function PageWithSidebar({
               <Slot value={header} />
               {/* A header that shows has the button that opens the sidebar
                   on a narrow screen. A page without one gets a bar for it,
-                  unless the sidebar never folds away. */}
-              {links === null && p.collapsible !== "none" && !hidden ? (
-                <div className="flex items-center gap-2 border-b px-3 py-2 md:hidden print:hidden">
+                  unless the sidebar never folds away. On a wide screen a
+                  sidebar that starts closed and is nobody's to open has it. */}
+              {p.collapsible !== "none" && !hidden && (links === null || (!controlled && !own)) ? (
+                <div className={cn("items-center gap-2 border-b px-3 py-2 print:hidden", links === null ? "flex" : "hidden md:flex", (controlled || own) && "md:hidden")}>
                   <SidebarTrigger />
                 </div>
               ) : null}
@@ -280,18 +285,22 @@ export const Accordion: Renderer = ({ node, props, emit }) => {
 
 function AccordionEntry({ id }: { id: string }) {
   const item = useNode(id);
+  const above = useHiddenAbove();
   if (!item) return null;
   return (
     <UiAccordionItem
       data-node={id}
       value={String(item.props.id)}
+      className={item.props.cls as string}
       style={item.props.hidden ? { display: "none" } : undefined}
     >
       <AccordionTrigger>{String(item.props.title ?? "")}</AccordionTrigger>
       <AccordionContent className="flex flex-col gap-3">
-        {item.children.map((cid) => (
-          <Render key={cid} id={cid} />
-        ))}
+        <HiddenAbove.Provider value={above || Boolean(item.props.hidden)}>
+          {item.children.map((cid) => (
+            <Render key={cid} id={cid} />
+          ))}
+        </HiddenAbove.Provider>
       </AccordionContent>
     </UiAccordionItem>
   );
@@ -357,15 +366,16 @@ export const RadioGroup: Renderer = ({ node, props, emit }) => {
   );
 };
 
-export const CheckboxGroup: Renderer = ({ node, props, emit }) => {
+export const CheckboxGroup: Renderer = ({ node, props }) => {
   const items = opts(props.options);
   const controlled = has(props, "value");
   const said = useInField();
   const [draft, setDraft] = useDraft<string[]>(controlled, (props.value as string[]) ?? [], (props.default as string[]) ?? []);
+  const say = useListSaid(node.id, draft);
   const toggle = (value: string, on: boolean) => {
     const next = on ? [...draft.filter((v) => v !== value), value] : draft.filter((v) => v !== value);
     if (!controlled) setDraft(next);
-    if (props.on_change) emit("change", next);
+    if (props.on_change) say(next);
   };
   return (
     <div role="group" {...said} className={cn("flex flex-col gap-2", props.cls as string)}>
@@ -391,13 +401,14 @@ export const CheckboxGroup: Renderer = ({ node, props, emit }) => {
   );
 };
 
-export const ToggleGroup: Renderer = ({ props, emit }) => {
+export const ToggleGroup: Renderer = ({ node, props, emit }) => {
   const items = opts(props.options);
   const multiple = Boolean(props.multiple);
   const toArray = (v: unknown): string[] => (Array.isArray(v) ? (v as string[]) : typeof v === "string" ? [v] : []);
   const controlled = has(props, "value");
   const said = useInField();
   const [draft, setDraft] = useDraft<string[]>(controlled, toArray(props.value), toArray(props.default));
+  const say = useListSaid(node.id, draft);
   return (
     <UiToggleGroup
       {...said}
@@ -407,7 +418,9 @@ export const ToggleGroup: Renderer = ({ props, emit }) => {
       onValueChange={(v) => {
         const next = v as string[];
         if (!controlled) setDraft(next);
-        if (props.on_change) emit("change", multiple ? next : (next[0] ?? null));
+        if (!props.on_change) return;
+        if (multiple) say(next);
+        else emit("change", next[0] ?? null);
       }}
       className={props.cls as string}
     >
@@ -448,6 +461,7 @@ export const Sheet: Renderer = ({ node, props, children, emit }) => {
     disablePointerDismissal={props.dismissable === false}
     onOpenChange={(open, details) => {
       if (!open && besideIt(details)) return;
+      if (!open) leaveField();
       if (!open && props.dismissable !== false && props.on_close) emit("close");
     }}
   >

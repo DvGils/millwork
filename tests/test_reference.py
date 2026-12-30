@@ -21,11 +21,13 @@ def test_every_component_of_the_catalogue_is_exported() -> None:
 # listed in the reference or here, so that one an app is meant to call is
 # not left out of what an agent reads by being forgotten.
 INSIDE_THE_SESSION = {
-    *("aim", "answer", "attached", "bring_up", "cancel", "close_ask", "closed", "command"),
-    *("detached", "dismiss", "enter", "event", "fall_back", "flush", "has_tab", "hello"),
+    *("again", "aim", "answer", "attached", "bring_up", "cancel", "close_ask", "closed", "command"),
+    *("detached", "dismiss", "enter", "entered", "event", "fall_back", "flush"),
+    *("has_tab", "hears", "hello", "outdated"),
     "in_zone",
     *("idle", "inflight", "kept_part", "leave", "leaving_for", "marked", "mounted"),
-    *("open_ask", "owns_resume", "place", "post", "ready", "render", "replies", "request"),
+    *("of_another_page", "open_ask", "owns_resume", "place", "post", "ready", "render"),
+    *("replies", "request"),
     *("settle_page", "shown", "sort", "stay_current", "still_offers", "stream"),
     *(
         "take_owed",
@@ -33,6 +35,7 @@ INSIDE_THE_SESSION = {
         "upload_spec",
         "visitor",
         "wait_for_task",
+        "waits",
         "want",
         "warn",
         "watch_sign_in",
