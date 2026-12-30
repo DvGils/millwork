@@ -1,0 +1,15 @@
+name: Something is missing
+description: A thing your app needs that millwork does not do yet.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are building, and where it stops
+      description: The page or the task it is for helps more than the shape of a solution.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What you do about it now
