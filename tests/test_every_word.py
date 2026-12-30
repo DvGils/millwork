@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
-from browser import Page, needs_a_browser
+from browser import Page, needs_a_browser, on_one_system
 from gallery import ALONE, CATALOG, NOT_HERE, OPENS, WORDS, Gallery, cells_of
 from test_every_option import ELSEWHERE
 
@@ -20,7 +20,7 @@ import millwork as mw
 from millwork import ui
 from millwork.theme import STRINGS, Theme
 
-pytestmark = needs_a_browser
+pytestmark = [needs_a_browser, on_one_system]
 
 MARKED = {key: f"[{said}]" for key, said in STRINGS.items()}
 WORD = re.compile(r"[^\W\d_]{2,}")

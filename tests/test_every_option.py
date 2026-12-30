@@ -11,10 +11,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from browser import needs_a_browser
+from browser import needs_a_browser, on_one_system
 from gallery import CATALOG, CHARTS, NOT_HERE, OPENS, Gallery, cells_of
 
-pytestmark = needs_a_browser
+pytestmark = [needs_a_browser, on_one_system]
 
 # Options that change nothing to look at, with what they do instead.
 ELSEWHERE = {

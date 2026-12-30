@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -25,6 +26,13 @@ def _browser() -> str | None:
 
 needs_a_browser = pytest.mark.skipif(
     _browser() is None, reason="no Chromium-family browser on this machine"
+)
+
+# For the checks that go through the whole catalog in a browser, which take
+# minutes. They look at the built bundle, and that is the same file on every
+# system.
+on_one_system = pytest.mark.skipif(
+    sys.platform != "linux", reason="the bundle is the same on every system"
 )
 
 # The window every page opens in. A browser's own window differs from one

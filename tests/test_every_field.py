@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pytest
-from browser import Page, needs_a_browser
+from browser import Page, needs_a_browser, on_one_system
 from pydantic import BaseModel, Field, create_model
 
 import millwork as mw
 from millwork import ui
 
-pytestmark = needs_a_browser
+pytestmark = [needs_a_browser, on_one_system]
 
 
 class Wood(enum.Enum):

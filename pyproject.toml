@@ -82,7 +82,10 @@ asyncio_mode = "auto"
 testpaths = ["tests", "examples"]
 # millwork does not use its own retired spellings.
 filterwarnings = ["error::millwork.MillworkDeprecationWarning"]
-faulthandler_timeout = 30
+# For a test that hangs. A slow machine takes more than half a minute for the
+# longest of them, and on Windows saying what each thread does while they go
+# on can end the run.
+faulthandler_timeout = 120
 
 [tool.ruff]
 line-length = 100
