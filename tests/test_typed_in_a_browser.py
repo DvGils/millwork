@@ -441,6 +441,10 @@ async def test_a_text_that_was_not_sent_yet_is_shown_when_its_page_goes() -> Non
             ui.Input(key=f"code-{name}", on_submit=lambda s, v: s.navigate("/b")),
         )
 
+    @home.connect
+    async def look_up(s: mw.Session, name: str) -> None:
+        await asyncio.sleep(0.5 if name == "b" else 0)
+
     link = "document.querySelector('a[href=\"/b\"]')"
     async with Page(app) as page:
         # Who presses a link has left the field, and what was in it.
@@ -713,3 +717,84 @@ async def test_a_combobox_that_is_left_without_a_choice_follows_the_app_again() 
                 assert await turns(page, "document.body.innerText.includes('The next page')")
                 await page.rest()
                 assert await page.read(NOTICE) is None
+
+
+async def test_the_same_field_on_the_next_page_has_a_text_of_its_own() -> None:
+    app = mw.App("notes", public=None, components=None)
+    held: dict[str, str] = {}
+
+    @app.page("/note/{n:int}")
+    def note(s: mw.Session) -> ui.Component:
+        n = s.params["n"]
+
+        def keep(s: mw.Session, text: str) -> None:
+            held[n] = text
+
+        return ui.Page(
+            ui.Text(f"Note {n}"),
+            ui.Input(value=held.get(n, ""), key="text", on_change=keep),
+            ui.Link(label="Next", href=f"/note/{n + 1}"),
+        )
+
+    @note.connect
+    async def look_up(s: mw.Session, n: int) -> None:
+        await asyncio.sleep(0.4 if n > 1 else 0)
+
+    async with Page(app) as page:
+        await page.go("/note/1")
+        for n, text in ((1, "The first, a long one"), (2, "The second")):
+            # Typed on in the page that is being left.
+            await page.read("void document.querySelector('a[href^=\"/note/\"]').click()")
+            await write(page, "input", text)
+            assert await turns(page, f"document.body.innerText.includes('Note {n + 1}')")
+        assert await turns(page, f"{NOTICE} === 'The first, a long one\\nThe second'")
+        assert held == {}
+
+
+async def test_a_line_that_goes_twice_brings_no_older_text_back() -> None:
+    app = mw.App("twice", public=None, components=None)
+    held = {"note": ""}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def keep(s: mw.Session, text: str) -> None:
+            held["note"] = text
+
+        return ui.Page(ui.Textarea(key="note", value=held["note"], on_change=keep))
+
+    note = "document.querySelector('textarea')"
+    cut = "[...line.open].forEach((s) => s.drop())"
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read(f"void {note}.focus()")
+        typed = ""
+
+        async def write(words: str) -> None:
+            nonlocal typed
+            for word in words.split():
+                typed += word + " "
+                await page.tab.call("Input.insertText", text=word + " ")
+                # Long enough for each of them to be said on its own.
+                await asyncio.sleep(0.3)
+                assert await page.read(f"{note}.value") == typed
+
+        await write("one")
+        await page.read(f"void (line.off = true, {cut})")
+        await write("two three")
+        # Back for a moment: what was said gets there, and its answer does not.
+        await page.read("void Object.assign(line, {off: false, down: 5000})")
+        assert await holds(lambda: held["note"] == typed, 10)
+        await page.read(f"void (Object.assign(line, {{off: true, down: 0}}), {cut})")
+        await write("four five six")
+        # The page as it was drawn with the older one comes in now, before the
+        # server has the rest.
+        await page.read("void Object.assign(line, {off: false, up: 300})")
+        for _ in range(200):
+            assert await page.read(f"{note}.value") == typed
+            if held["note"] == typed:
+                break
+            await asyncio.sleep(0.05)
+        await write("seven")
+        assert await holds(lambda: held["note"] == typed, 10)
+        assert await page.read(f"{note}.value") == typed

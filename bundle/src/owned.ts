@@ -117,8 +117,10 @@ export class OwnedText {
   // is now is its last word: it is not when the handler raised, or left the
   // storing to work that still runs. The text stays then, so that it is never
   // lost to a mishap. Answers whether the field goes by the server's value.
+  // With no last word, on one that was never sent say, the ones before it can
+  // still be on their way back.
   answered(mine: number, through: boolean): boolean {
-    this.told = this.told.filter((t) => t.mine > mine);
+    this.told = this.told.filter((t) => (through ? t.mine > mine : t.mine !== mine));
     if (this.last && this.last.mine >= mine && !this.told.length) this.last.through = through;
     if (through) this.judged = Math.max(this.judged, mine);
     return this.settles();

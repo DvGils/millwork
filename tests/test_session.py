@@ -1887,3 +1887,25 @@ async def test_a_press_is_looked_at_again_once_its_question_is_answered() -> Non
                 changed.fire()
             await page.answer(True)
         assert done == ([] if what else ["paid"])
+
+
+async def test_a_field_that_is_read_only_takes_nothing_from_a_tab() -> None:
+    app = mw.App("reads", public=None, components=None)
+    heard: list[object] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def hear(s: mw.Session, value: object) -> None:
+            heard.append(value)
+
+        return ui.Page(
+            ui.Input(value="a", key="line", read_only=True, on_change=hear, on_submit=hear),
+            ui.Textarea(value="b", key="text", read_only=True, on_change=hear, on_submit=hear),
+        )
+
+    async with TestApp(app).open("/") as page:
+        for node in ("line", "text"):
+            for name in ("change", "submit"):
+                with pytest.raises(LookupError, match="is read-only"):
+                    await page.event(node, name, "theirs")
+    assert heard == []

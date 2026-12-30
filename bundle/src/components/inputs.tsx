@@ -40,7 +40,7 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import { useAnew } from "../store";
-import { asOf, emitAsked, holdBack, isSecret, lostChange, noteGone, request, spot, unsaved, type Lost, type Ongoing } from "../ws";
+import { asOf, drawnPage, emitAsked, holdBack, isSecret, lostChange, noteGone, request, spot, unsaved, type Lost, type Ongoing } from "../ws";
 import { Label } from "@/components/ui/label";
 
 interface Opt {
@@ -132,7 +132,9 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
   const seen = useRef(anew);
   // A password is told of and not shown.
   const [secret] = useState(() => isSecret(node));
-  const run = () => `${node} ${own.run}`;
+  // The next page can have a field by the same name, which is this one still.
+  const typedOn = useRef(drawnPage());
+  const run = () => `${node} ${own.run} ${typedOn.current}`;
   const say = (text: string, payload: unknown = text) => {
     const mine = own.says(text);
     void emitAsked(node, "change", payload, secret ? null : text, run()).then((through) => {
@@ -187,6 +189,7 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
     // `due` when it is told in a moment.
     type: (next: string, due = false) => {
       own.types(due);
+      typedOn.current = drawnPage();
       setDraft(next);
     },
     say,
@@ -535,7 +538,7 @@ export const Textarea: Renderer = ({ node, props }) => {
         if (props.on_change) later(() => say(next));
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && props.on_submit) {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && props.on_submit && !props.read_only) {
           later.flush();
           // Answered, so that one that was heard is known from one that was not.
           void emitAsked(node.id, "submit", current, current);

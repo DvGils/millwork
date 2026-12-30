@@ -162,7 +162,7 @@ export const Input: Renderer = ({ node, props }) => {
         // An Enter that takes a word from an input method is not the
         // person's Enter: the text is not what they mean yet.
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Enter" && props.on_submit) {
+        if (e.key === "Enter" && props.on_submit && !props.read_only) {
           later.flush();
           // Answered, so that one that was heard is known from one that was not.
           void emitAsked(node.id, "submit", current, secret ? null : current);

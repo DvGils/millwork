@@ -3139,7 +3139,8 @@ def _shut(tree: Tree, component: Component, event: Event) -> str | None:
     for off in ("disabled", "loading"):
         if getattr(component, off, False) and not _despite_disabled(component, event):
             return f"is {off}"
-    if isinstance(component, Form) and component.read_only and event.name == "submit":
+    says = event.name == "submit" or (event.name == "change" and not isinstance(component, Form))
+    if says and isinstance(component, Form | Input | Textarea) and component.read_only:
         return "is read-only"
     return None
 

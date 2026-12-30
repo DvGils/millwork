@@ -166,6 +166,8 @@ minor versions, and a release says so here when it did.
 - A picture or a file that is gone keeps nothing back. From the moment one
   could not be loaded, what was typed and pressed while the line was away was
   lost each time.
+- A read-only `ui.Input` and `ui.Textarea` take nothing from a tab. One that
+  was tampered with could send them a text, and the handler ran.
 - The second of two quick presses on a button in the header that goes to
   another page is dropped on a slow line as well. It counted on the next page.
 - A `ui.Button(form=)` outside its form is greyed while the form is saved, as

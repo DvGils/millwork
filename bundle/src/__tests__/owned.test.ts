@@ -144,4 +144,23 @@ describe("a text the server owns", () => {
     f.enters();
     expect(f.hears("nine")).toBe(false);
   });
+
+  it("knows its own text when it comes back, also with a later one passed over", () => {
+    const f = new OwnedText("");
+    f.enters();
+    const say = (text: string) => {
+      f.types();
+      return f.says(text);
+    };
+    say("one");
+    // Two more without a line, of which the last is all that is sent.
+    const second = say("one two");
+    say("one two three");
+    f.answered(second, false);
+    expect(f.hears("one")).toBe(false);
+    expect(f.hears("one two three")).toBe(false);
+    // Someone else's is still told from it.
+    f.leaves(false);
+    expect(f.hears("theirs")).toBe(true);
+  });
 });
