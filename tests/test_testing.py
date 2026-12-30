@@ -1617,7 +1617,7 @@ async def test_a_draft_that_is_wrong_twice_hears_of_both() -> None:
 
     async with TestApp(app).open("/") as page:
         await page.submit("order", {"name": "", "amount": 99})
-        assert [pointer for pointer, _ in page.issues()] == ["/amount", "/name"]
+        assert [pointer for pointer, _ in page.issues()] == ["/name", "/amount"]
         # A validator that counts on the limit takes nothing from what is said.
         await page.submit("share", {"parts": 0})
         assert [pointer for pointer, _ in page.issues("share")] == ["/parts"]
@@ -1638,3 +1638,120 @@ async def test_a_wait_for_a_page_that_is_slow_to_close_ends_in_time() -> None:
         page.session.dismiss()
         with pytest.raises(RuntimeError, match="the page being closed"):
             await page.settle(timeout=0.1)
+
+
+async def test_a_question_waits_for_the_handler_its_form_came_with() -> None:
+    class Name(BaseModel):
+        name: str = "ada"
+
+    taken = {"ada"}
+    heard: list[str] = []
+    answers: list[Any] = []
+    app = mw.App("ask", public=None)
+
+    async def keep(s: mw.Session, value: Name) -> None:
+        heard.append(value.name)
+        if value.name in taken:
+            raise ui.FormIssues([("/name", "That name is taken.")])
+        if value.name == "broken":
+            raise RuntimeError("no")
+
+    def stop(s: mw.Session, _: None) -> None:
+        heard.append("cancel")
+
+    async def ask(s: mw.Session, _: None) -> None:
+        answers.append(await s.ask(ui.Form(Name, cancel="Cancel", on_submit=keep, on_cancel=stop)))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Button("Ask", key="ask", on_click=ask))
+
+    async with TestApp(app).open("/") as page:
+        await page.click("ask")
+        # What the handler refuses is no answer, and the question stays.
+        await page.answer({"name": "ada"})
+        assert page.issues() == [("/name", "That name is taken.")]
+        assert answers == []
+        # Nor is one it failed on.
+        with pytest.raises(RuntimeError, match="no"):
+            await page.answer({"name": "broken"})
+        page.failures.clear()
+        assert answers == []
+        await page.answer({"name": "bo"})
+        assert [a.name for a in answers] == ["bo"]
+        await page.click("ask")
+        form = next(n.id for n in page.tree.values() if n.type == "Form")
+        await page.event(form, "cancel")
+        assert answers[1:] == [None]
+    assert heard == ["ada", "broken", "bo", "cancel"]
+
+
+async def test_a_question_is_not_closed_while_its_answer_is_being_taken() -> None:
+    class Name(BaseModel):
+        name: str = "ada"
+
+    app = mw.App("ask", public=None)
+    may, saving = asyncio.Event(), asyncio.Event()
+    answers: list[Any] = []
+    saved: list[str] = []
+
+    async def keep(s: mw.Session, value: Name) -> None:
+        saving.set()
+        await may.wait()
+        saved.append(value.name)
+
+    async def ask(s: mw.Session, _: None) -> None:
+        answers.append(await s.ask(ui.Form(Name, on_submit=keep)))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Button("Ask", key="ask", on_click=ask))
+
+    async with TestApp(app).open("/") as page:
+        await page.click("ask")
+        form = next(n.id for n in page.tree.values() if n.type == "Form")
+        window = form.rsplit("/", 1)[0]
+        s = page.session
+        s.event(Event(node=form, name="submit", payload={"name": "ada"}))
+        await saving.wait()
+        # Closed, and pressed once more, by a person who is quick.
+        s.event(Event(node=window, name="close", payload=None))
+        s.event(Event(node=form, name="submit", payload={"name": "bo"}))
+        await asyncio.sleep(0.05)
+        assert answers == []
+        may.set()
+        await page.settle()
+        assert saved == ["ada"]
+        assert [a.name for a in answers] == ["ada"]
+
+
+async def test_a_question_whose_time_runs_out_waits_for_the_answer_that_is_being_taken() -> None:
+    class Name(BaseModel):
+        name: str = "ada"
+
+    app = mw.App("ask", public=None)
+    answers: list[Any] = []
+
+    async def keep(s: mw.Session, value: Name) -> None:
+        await asyncio.sleep(0.3)
+
+    async def ask(s: mw.Session, _: None) -> None:
+        answers.append(await s.ask(ui.Form(Name, on_submit=keep), timeout=0.15))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Button("Ask", key="ask", on_click=ask))
+
+    async with TestApp(app).open("/") as page:
+        await page.click("ask")
+        await page.answer({"name": "bo"})
+        for _ in range(200):
+            if answers:
+                break
+            await asyncio.sleep(0.01)
+        assert [a and a.name for a in answers] == ["bo"]
+        # With nobody at work on it, its time is its time.
+        await page.click("ask")
+        await asyncio.sleep(0.2)
+        await page.settle()
+        assert answers[1:] == [None]

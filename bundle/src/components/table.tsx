@@ -5,13 +5,15 @@
 import { partName, usePartMarks } from "../marks";
 import { asDate, dateFormat, dateTimeFormat, formatNumber } from "../format";
 import { locale, t, usePushedTheme } from "../theme";
-import { type CSSProperties, type KeyboardEvent as KeyPress, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent as KeyPress, type ReactNode, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Renderer } from "../render";
 import { type Sort, emptyFilter, equalsFilter, includesFilter, rangeFilter, sortRows } from "../table-rows";
 import { cn } from "cn";
 import { icon } from "../icons";
 import { useRowWindow, useSteadyColumns } from "../hooks/use-row-window";
-import { linkLook, safeUrl } from "../lib";
+import { linkLook } from "../lib";
+import { linkProps } from "./anchor";
+import { type MenuItem, MenuItems } from "./menu-items";
 import {
   TableBody,
   TableCell,
@@ -30,8 +32,6 @@ import { type Way, fieldText, neighbor, same, typed } from "../cell-edit";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
@@ -48,15 +48,6 @@ interface Column {
   hidden?: boolean;
   wrap?: boolean;
   lines?: number | null;
-}
-
-interface MenuItem {
-  id: string;
-  label: string;
-  icon?: string | null;
-  disabled?: boolean;
-  destructive?: boolean;
-  separator_after?: boolean;
 }
 
 // The filter a column gets: a range for numbers, a choice for a column with few
@@ -147,6 +138,19 @@ const cellTone: Record<string, string> = {
 
 const DASH_WHEN_EMPTY = { number: 1, integer: 1, percent: 1, currency: 1, date: 1, datetime: 1, badge: 1, code: 1, link: 1 };
 
+// The links of a table that the app serves itself, a file say, which open
+// beside the app.
+const Served = createContext<Set<string>>(new Set());
+
+function CellLink({ to, look }: { to: string; look: string }) {
+  const served = useContext(Served).has(to);
+  return (
+    <a {...linkProps(to, served)} className={look}>
+      {to}
+    </a>
+  );
+}
+
 function formatCell(value: unknown, format: string, tone?: string) {
   // Nothing to show is a dash, and so is a text that is empty or only
   // spaces in a format that would make something of it: a number, a date,
@@ -180,9 +184,7 @@ function formatCell(value: unknown, format: string, tone?: string) {
       );
     case "link":
       return (
-        <a href={safeUrl(value)} target="_blank" rel="noreferrer" className={cn(tone ? cellTone[tone] : "text-primary", linkLook)}>
-          {String(value)}
-        </a>
+        <CellLink to={String(value)} look={cn(tone ? cellTone[tone] : "text-primary", linkLook)} />
       );
     case "code":
       return <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{String(value)}</code>;
@@ -516,6 +518,8 @@ export const Table: Renderer = ({ node, props, emit }) => {
   const selected = (Array.isArray(props.selected) ? (props.selected as unknown[]) : NONE);
   const actions = (Array.isArray(props.row_actions) ? (props.row_actions as MenuItem[]) : NONE);
   const pageSize = typeof props.page_size === "number" ? props.page_size : null;
+
+  const served = useMemo(() => new Set(Array.isArray(props.served) ? (props.served as string[]) : []), [props.served]);
 
   const entries = useMemo<Entry[]>(() => rows.map((row, i) => ({ row, i, key: keys[i], id: JSON.stringify(keys[i]) })), [rows, keys]);
   // A row is known to React by its key, so one that moves is moved and not
@@ -993,6 +997,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
   const summary = props.summary === false ? null : typeof props.summary === "string" ? props.summary : shown.length !== total ? t("rows_of", { shown: shown.length, n: total }) : total === 1 ? t("one_row") : t("rows", { n: total });
 
   return (
+    <Served.Provider value={served}>
     <div className={cn("flex flex-col gap-2", props.fill ? "mw-fill min-h-24 grow" : undefined, props.cls as string)}>
       {props.search ? (
         <Input value={globalFilter} onChange={(e) => setGlobalFilter(e.target.value)} placeholder={t("search")} className="max-w-xs" />
@@ -1131,7 +1136,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
             ) : (
               <TableRow>
                 <TableCell colSpan={heads.length} className="h-20 text-center text-muted-foreground">
-                  {String(props.empty || "No rows")}
+                  {String(props.empty || t("no_rows"))}
                 </TableCell>
               </TableRow>
             )}
@@ -1161,6 +1166,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
         </div>
       ) : null}
     </div>
+    </Served.Provider>
   );
 };
 
@@ -1172,18 +1178,7 @@ function RowActions({ items, label, onPick }: { items: MenuItem[]; label: string
         {More ? <More /> : "…"}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {items.map((it) => {
-          const Icon = icon(it.icon);
-          return (
-            <div key={it.id}>
-              <DropdownMenuItem disabled={Boolean(it.disabled)} variant={it.destructive ? "destructive" : "default"} onClick={() => onPick(it.id)}>
-                {Icon ? <Icon /> : null}
-                {it.label}
-              </DropdownMenuItem>
-              {it.separator_after ? <DropdownMenuSeparator /> : null}
-            </div>
-          );
-        })}
+        <MenuItems items={items} onPick={onPick} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

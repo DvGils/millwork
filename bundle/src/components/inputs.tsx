@@ -37,7 +37,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { emit as wsEmit, emitAsked, holdBack, request, type Ongoing } from "../ws";
+import { asOf, emit as wsEmit, emitAsked, holdBack, request, spot, type Ongoing } from "../ws";
 import { Label } from "@/components/ui/label";
 
 interface Opt {
@@ -215,7 +215,10 @@ export function useDebounced(ms: number): Debounced {
   const later = useCallback(
     (fn: () => void) => {
       if (timer.current) window.clearTimeout(timer.current);
-      pending.current = fn;
+      // It is of the page it was typed on, also when that has gone by the
+      // time it is said.
+      const at = spot();
+      pending.current = () => asOf(at, fn);
       release.current ??= holdBack(flush);
       timer.current = window.setTimeout(flush, ms);
     },
@@ -356,9 +359,9 @@ export const Switch: Renderer = ({ node, props, emit }) => {
           if (props.on_change) emit("change", next);
         }}
       />
-      {props.label ? (
+      {props.label || props.description ? (
         <div className="grid gap-0.5 leading-none">
-          <Label htmlFor={id}>{String(props.label)}</Label>
+          {props.label ? <Label htmlFor={id}>{String(props.label)}</Label> : null}
           {props.description ? <p className="text-xs text-muted-foreground">{String(props.description)}</p> : null}
         </div>
       ) : null}
@@ -469,9 +472,13 @@ export const NumberInput: Renderer = ({ node, props }) => {
     const n = Number(s);
     return Number.isNaN(n) ? null : n;
   };
-  // Enter reports, and so does leaving the field. The value the server last
-  // heard is not sent again, so Enter and then Tab is one change, not two.
+  // Enter reports, and so does leaving the field with something typed in it.
+  // The value the server last heard is not sent again, so Enter and then Tab
+  // is one change, not two.
   const sent = useRef<number | null | undefined>(undefined);
+  // What was typed and not reported yet. Someone else's number can take its
+  // place on the screen, and is not the person's to report.
+  const mine = useRef<string | null>(null);
   useEffect(() => {
     sent.current = undefined;
   }, [props.value]);
@@ -482,6 +489,7 @@ export const NumberInput: Renderer = ({ node, props }) => {
   });
   const start = controlled ? props.value : props.default;
   const report = () => {
+    mine.current = null;
     if (!props.on_change) return;
     const typed = parse(current);
     const value = inRange(typed, props.min, props.max, typeof start === "number" ? start : null);
@@ -505,12 +513,13 @@ export const NumberInput: Renderer = ({ node, props }) => {
         disabled={Boolean(props.disabled)}
         autoFocus={Boolean(props.autofocus)}
         onChange={(e) => {
+          mine.current = e.target.value;
           setDraft(e.target.value);
           typing();
         }}
         onFocus={onFocus}
         onBlur={(e) => {
-          report();
+          if (mine.current === current) report();
           onBlur(e);
         }}
         onKeyDown={(e) => {

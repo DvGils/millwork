@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1240,3 +1241,293 @@ def test_a_gzipped_file_is_held_once_whatever_it_is_called_and_few_are_held(
         file.write_bytes(b"export const n = %d;\n" % i * 100)
         assert assets._gzip(str(file), file.stat()) is not None
     assert len(assets._gzipped) == _GZIPPED_KEPT
+
+
+def test_what_was_on_its_way_as_a_connection_went_is_heard_once(tmp_path: Path) -> None:
+    app = mw.App("line", public=None, bundle_dir=tmp_path)
+    heard: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Input(key="in", on_change=lambda s, text: heard.append(text)))
+
+    def say(ws: Any, seq: int, text: str) -> None:
+        event = {"type": "event", "node": "root/in", "name": "change", "payload": text}
+        ws.send_json({"seq": seq, "msg": event})
+
+    def hello(ws: Any, line: str, **more: Any) -> dict[str, Any]:
+        first = {"type": "hello", "path": "/", "protocol": 5, "line": line, **more}
+        ws.send_json({"seq": more.pop("n", 1), "msg": first})
+        told: dict[str, Any] = ws.receive_json()["msg"]
+        assert told["type"] == "session"
+        return told
+
+    def until(count: int) -> None:
+        for _ in range(200):
+            if len(heard) >= count:
+                break
+            time.sleep(0.01)
+
+    with TestClient(app.asgi) as client:
+        with client.websocket_connect("/_mw/ws") as ws:
+            told = hello(ws, "one")
+            assert told["heard"] == 0
+            say(ws, 2, "a")
+            say(ws, 3, "b")
+            until(2)
+        again = {"session": told["id"], "resume": told["resume"], "seq": 1}
+        with client.websocket_connect("/_mw/ws") as ws:
+            # The tab said 2 to 5, and 4 and 5 were lost. It says 3 once more
+            # for a tab that did not wait to be told.
+            assert hello(ws, "one", **again)["heard"] == 3
+            for seq, text in ((3, "b"), (4, "c"), (5, "d")):
+                say(ws, seq, text)
+            until(4)
+        # A page that is loaded again starts its numbers over.
+        with client.websocket_connect("/_mw/ws") as ws:
+            assert hello(ws, "two", **{**again, "seq": 0})["heard"] == 0
+            say(ws, 2, "e")
+            until(5)
+        # And the first can take the session back, when the other was a copy.
+        with client.websocket_connect("/_mw/ws") as ws:
+            assert hello(ws, "one", **again)["heard"] == 5
+            say(ws, 5, "d")
+            say(ws, 6, "f")
+            until(6)
+        # One that so many others came after is not asked for anything again.
+        for n in range(9):
+            with client.websocket_connect("/_mw/ws") as ws:
+                hello(ws, f"copy {n}", **{**again, "seq": 0})
+        with client.websocket_connect("/_mw/ws") as ws:
+            assert hello(ws, "one", **again)["heard"] is None
+    time.sleep(0.05)
+    assert heard == ["a", "b", "c", "d", "e", "f"]
+
+
+def test_a_page_with_another_query_is_the_page_that_was_come_to_before(tmp_path: Path) -> None:
+    app = mw.App("numbers", public=None, bundle_dir=tmp_path)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text(s.query.get("q", "")))
+
+    @app.page("/other")
+    def other(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("other"))
+
+    @app.page("/on")
+    def on(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("never drawn"))
+
+    on.connect(lambda s: s.navigate("/?q=on"))
+
+    def mounted(ws: Any) -> tuple[bool, bool]:
+        """Whether this is a new visit, and whether it is another page."""
+        nonlocal at
+        while (msg := ws.receive_json()["msg"])["type"] != "mount":
+            pass
+        before, at = at, msg["visit"]
+        return at > before, msg["since"] > before
+
+    at = 0
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_json({"seq": 1, "msg": {"type": "hello", "path": "/", "protocol": 5}})
+        assert mounted(ws) == (True, True)
+        another = []
+        for n, path in enumerate(["/?q=a", "/on", "/other", "/", "/missing"]):
+            ws.send_json({"seq": n + 2, "msg": {"type": "navigate", "path": path}})
+            new, other_page = mounted(ws)
+            assert new
+            another.append(other_page)
+    # Another query, and a page that sent it back before it was drawn, leave
+    # it on the page it was. The same page come back to is another one.
+    assert another == [False, False, True, True, True]
+
+
+def test_what_comes_in_is_for_the_page_it_was_done_on(tmp_path: Path) -> None:
+    app = mw.App("done on", public=None, bundle_dir=tmp_path)
+    done: list[str] = []
+
+    class Search(BaseModel):
+        q: str = ""
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        view = s.query.get("view", "all")
+
+        def note(what: str) -> Any:
+            return lambda s, value: done.append(f"{what} {value} in {view}")
+
+        async def search(s: mw.Session, search: Search) -> None:
+            done.append(f"search {search.q} in {view}")
+
+        return ui.Page(
+            ui.Button("Clear", key="clear", on_click=note("clear")),
+            ui.Input(key="note", on_change=note("note")),
+            ui.Form(Search, key="form", on_submit=search),
+        )
+
+    @home.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.1 if s.query else 0)
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        seq = 0
+        heard: list[str] = []
+
+        def say(**msg: Any) -> None:
+            nonlocal seq
+            seq += 1
+            ws.send_json({"seq": seq, "msg": msg})
+
+        def until(kind: str) -> dict[str, Any]:
+            while True:
+                msg: dict[str, Any] = ws.receive_json()["msg"]
+                if msg["type"] == "command":
+                    heard.append(msg["name"])
+                if msg["type"] == kind:
+                    return msg
+
+        def do(node: str, name: str, payload: Any = None, visit: int = 1) -> None:
+            say(type="event", node=f"root/{node}", name=name, payload=payload, visit=visit)
+
+        say(type="hello", path="/", protocol=5)
+        assert until("mount")["visit"] == 1
+        do("form", "submit", {"q": "red"})
+        while "form_issues" not in heard:
+            until("command")
+        assert done == ["search red in all"]
+        done.clear()
+        heard.clear()
+
+        # While the page is on its way, and all of it said on the page as it
+        # was: what was entered goes along, what was pressed does not.
+        say(type="navigate", path="/?view=open")
+        do("clear", "click")
+        do("note", "change", "a")
+        do("form", "submit", {"q": "red"})
+        do("form", "submit", {"q": "redder"})
+        assert until("mount")["visit"] == 2
+        while "form_issues" not in heard:
+            until("command")
+        assert done == ["note a in open", "search redder in open"]
+        # The form is told that the one before it came to nothing.
+        assert "unheard" in heard
+        done.clear()
+
+        # The same once the page is there, from a tab that has not drawn it.
+        do("clear", "click")
+        do("note", "change", "b")
+        do("clear", "click", visit=2)
+        for _ in range(200):
+            if len(done) == 2:
+                break
+            time.sleep(0.01)
+        assert done == ["note b in open", "clear None in open"]
+
+
+def test_the_button_of_a_toast_works_while_the_next_page_is_on_its_way(tmp_path: Path) -> None:
+    app = mw.App("undo", public=None, bundle_dir=tmp_path)
+    done: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def delete(s: mw.Session, _: None) -> None:
+            s.toast("Deleted", action=("Undo", lambda s, _: done.append("undone")))
+            s.navigate("/list")
+
+        return ui.Page(ui.Button("Delete", key="delete", on_click=delete))
+
+    @app.page("/list")
+    def listed(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("list"))
+
+    @listed.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.2)
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_json({"seq": 1, "msg": {"type": "hello", "path": "/", "protocol": 5}})
+        while ws.receive_json()["msg"]["type"] != "mount":
+            pass
+        press = {"type": "event", "node": "root/delete", "name": "click", "visit": 1}
+        ws.send_json({"seq": 2, "msg": press})
+        while (msg := ws.receive_json()["msg"]).get("name") != "toast":
+            pass
+        undo = {"type": "event", "node": f"toast:{msg['args']['action']['id']}", "name": "action"}
+        for seq in (3, 4):
+            ws.send_json({"seq": seq, "msg": {**undo, "visit": 1}})
+        for _ in range(200):
+            if done:
+                break
+            time.sleep(0.01)
+        time.sleep(0.05)
+    assert done == ["undone"]
+
+
+def test_a_press_on_the_header_waits_for_the_page_that_is_on_its_way(tmp_path: Path) -> None:
+    app = mw.App("header", public=None, bundle_dir=tmp_path)
+    done: list[str] = []
+
+    def page(name: str) -> ui.Component:
+        def new(s: mw.Session, _: None) -> None:
+            done.append(f"new on {name}")
+            s.navigate("/list")
+
+        header = ui.Header(
+            ui.Button("Help", key="help", on_click=lambda s, _: done.append(f"help on {name}")),
+            ui.Button("New", key="new", on_click=new),
+            key="top",
+        )
+        return ui.Page(ui.Text(name), header=header)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return page("home")
+
+    @app.page("/list")
+    def listed(s: mw.Session) -> ui.Component:
+        return page("list")
+
+    @listed.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.15)
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        seq = 0
+
+        def say(**msg: Any) -> None:
+            nonlocal seq
+            seq += 1
+            ws.send_json({"seq": seq, "msg": msg})
+
+        def mounted() -> dict[str, Any]:
+            while (msg := ws.receive_json()["msg"])["type"] != "mount":
+                pass
+            return dict(msg)
+
+        say(type="hello", path="/", protocol=5)
+        nodes = mounted()["nodes"]
+        at = {n["props"].get("label"): i for i, n in nodes.items() if n["type"] == "Button"}
+
+        # A link was followed, which takes nothing back of a press on the header.
+        say(type="navigate", path="/list")
+        time.sleep(0.05)
+        say(type="event", node=at["Help"], name="click", payload=None, visit=1)
+        mounted()
+        for _ in range(200):
+            if done:
+                break
+            time.sleep(0.01)
+        assert done == ["help on list"]
+
+        # A double click on a button that goes to another page is one press.
+        say(type="navigate", path="/")
+        visit = mounted()["visit"]
+        done.clear()
+        say(type="event", node=at["New"], name="click", payload=None, visit=visit)
+        time.sleep(0.05)
+        say(type="event", node=at["New"], name="click", payload=None, visit=visit)
+        mounted()
+        time.sleep(0.1)
+        assert done == ["new on home"]

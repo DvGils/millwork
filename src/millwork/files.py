@@ -64,7 +64,7 @@ class FileRef(BaseModel):
         return "file"
 
 
-def _page(path: str) -> str:
+def bare_path(path: str) -> str:
     """The page an address is of, however it is written."""
     return unquote(marks.bare(path))
 
@@ -595,7 +595,7 @@ class SessionFiles:
             whose = "handler"
         return Origin(
             node,
-            _page(session.path if page is None else page),
+            bare_path(session.path if page is None else page),
             tree is not None and tree.stays(node),
             whose,
         )
@@ -607,7 +607,7 @@ class SessionFiles:
         come, the session stays where it was."""
         if self._session.tree is None or origin.stays:
             return False
-        return origin.page != _page(self._session.path)
+        return origin.page != bare_path(self._session.path)
 
     def sent(self, *file_ids: str) -> dict[str, Origin]:
         """These are given to a handler: of an upload, a form that was
@@ -628,7 +628,7 @@ class SessionFiles:
         tree = self._session.tree
         if tree is None:
             return
-        page = _page(self._session.path)
+        page = bare_path(self._session.path)
         for file_id, origin in list(self._unsent.items()):
             missing = origin.node not in tree.nodes
             if self.left(origin) or (missing and (origin.whose == "draft" or origin.page != page)):

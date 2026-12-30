@@ -4,9 +4,9 @@
 import { useEffect, useReducer, type ComponentType } from "react";
 import type { Node } from "../store";
 import { cn } from "cn";
-import { isInternalPath, linkLook, ownPicture, safeUrl, slugify } from "../lib";
+import { linkLook, ownPicture, safeUrl, slugify } from "../lib";
 import { CodeBlock } from "./copy";
-import { anchorProps } from "./anchor";
+import { linkProps } from "./anchor";
 
 // Which pictures are drawn: all of them, the app's own, or none. One that
 // is not drawn is a link to its address.
@@ -34,14 +34,6 @@ export function transformUrl(url: string, tagName: string): string {
 export function pictureShown(src: unknown, images: Images | undefined): boolean {
   if (typeof src !== "string" || images === "none") return false;
   return images !== "own" || ownPicture(src);
-}
-
-// A link to a page of the app opens it on the session, as `ui.Link` does,
-// and a link to a heading stays on the page. A link to anywhere else opens
-// a new tab.
-export function linkProps(href: unknown) {
-  const stays = isInternalPath(href) || (typeof href === "string" && href.startsWith("#"));
-  return anchorProps(href, stays ? undefined : "_blank");
 }
 
 // Two rhythms: `tight` for a chat turn or a caption, where a heading sits

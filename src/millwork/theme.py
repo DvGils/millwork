@@ -178,6 +178,10 @@ STRINGS: dict[str, str] = {
     "issue_url": "Enter a web address.",
     "canceled": "Canceled",
     "failed": "Failed",
+    "task_failed": "{label} failed: {why}",
+    # A bar of work that gives no percentage, under way or still to begin.
+    "running": "Running",
+    "waiting": "Waiting",
     "actions": "Actions",
     "actions_for": "Actions for {row}",
     "download": "Download",
@@ -189,6 +193,7 @@ STRINGS: dict[str, str] = {
     "choose_file": "Choose file",
     "search": "Search",
     "no_results": "No results",
+    "no_rows": "No rows",
     "use_typed": "Use “{text}”",
     "open": "Open",
     "download_failed": "The download failed.",
@@ -209,6 +214,8 @@ STRINGS: dict[str, str] = {
     "select_row": "Select row",
     "select_row_named": "Select row {row}",
     "dismiss": "Dismiss",
+    # What a screen reader calls the place the toasts come up in.
+    "notifications": "Notifications",
     "close": "Close",
     "minimize": "Minimize",
     "new_reply": "New reply",

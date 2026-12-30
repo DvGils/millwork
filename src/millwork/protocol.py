@@ -39,6 +39,11 @@ class Mount(Wire):
     # Where the page is, with its query. A tab that comes back is given the
     # page the session is on by then, and may have missed how it got there.
     path: str | None = None
+    # The visits of the session to its pages, counted, and the one this page
+    # was come to with. Asked for again with another query it is the same
+    # page on a new visit, and a tab keeps what it holds of it.
+    visit: int = 0
+    since: int = 0
     # The highlights on the page, which a tab that is given a page has
     # none of yet.
     marks: list[dict[str, Any]] = Field(default_factory=list)
@@ -115,6 +120,8 @@ class SessionInfo(Wire):
     protocol: int = PROTOCOL_VERSION
     # Custom component versions, so a tab that outlived a deploy fetches fresh sources.
     components: dict[str, str] = Field(default_factory=dict)
+    # The number of the last message heard of the tab this is said to.
+    heard: int | None = None
 
 
 class Ask(Wire):
@@ -181,6 +188,10 @@ class Hello(Wire):
     # The theme the tab is drawn in, by its stamp. A client that draws
     # nothing names none.
     theme: str | None = Field(None, max_length=64)
+    # What this tab calls itself for as long as its page is loaded. It numbers
+    # its messages, and sends again what the session had not heard when a
+    # connection went. A client that sends nothing again names nothing.
+    line: str | None = Field(None, max_length=32)
 
 
 # A node's id, which the server made and a tab says back.
@@ -209,6 +220,10 @@ class Event(Wire):
     # What the tab calls this one event, when it waits to hear that the
     # session is done with it. It is said back as it came.
     tag: str | None = Field(default=None, max_length=32)
+    # The visit of a page the tab had on the screen, as its mount counts them.
+    # The session can be on the next one by the time this comes in, with a
+    # node of the same id on it.
+    visit: int | None = None
 
 
 class Answer(Wire):

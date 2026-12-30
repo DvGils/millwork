@@ -35,11 +35,12 @@ from starlette.datastructures import QueryParams
 from millwork import context, marks, offers, outline, work
 from millwork.chat import ChatTurn, Thread, UIMessage
 from millwork.connection import REPLACED, Connection, End, Pipe
-from millwork.files import FileRef, Origin, Reject, SessionFiles, content_to_file
+from millwork.files import FileRef, Origin, Reject, SessionFiles, bare_path, content_to_file
 from millwork.forms import (
     START,
     Issue,
     Stray,
+    files_in,
     offered,
     resolve_files,
     validate,
@@ -80,6 +81,8 @@ RENDER_COALESCE_SECONDS = 0.05
 # Messages from the tab still being handled; further ones are dropped until
 # the backlog clears, so a flood cannot grow the set of children without bound.
 MAX_INFLIGHT = 64
+# How many tabs a session remembers the last message of.
+LINES_KEPT = 8
 # How many of the starts a form has had are kept for the drafts made from
 # them. A form that is drawn with another ``initial`` more often than this
 # under one draft refuses that draft.
@@ -131,6 +134,9 @@ class Plan:
     more: dict[str, Any] = field(default_factory=dict)
     files: dict[str, Origin] = field(default_factory=dict)
     """The uploads the handler is given, with where each was begun."""
+    answers: tuple[_Ask, Any] | None = None
+    """The question of ``s.ask`` the event answers, and with what, once a
+    handler the component has of its own is through with it."""
 
 
 def _drawn(tree: Tree, node_id: str) -> bool:
@@ -202,6 +208,15 @@ class Session[S]:
         self.stage = SWITCHING
         self.owed: PageDef | None = None
         self.visit = 0
+        # The page that was shown last, and the visit it was come to with. With
+        # another query it is the same page.
+        self.since = 0
+        self._page_shown: tuple[PageDef, str] | None = None
+        # Whether it was a handler of the session's that asked for the page
+        # that is being opened.
+        self._sent_on = False
+        # What each form of the page was last sent with.
+        self._submitted: dict[str, Any] = {}
         """Counts the pages the session has been on, so that what was meant
         for one page is not done to the next."""
         self.end_reason: str | None = None
@@ -326,6 +341,10 @@ class Session[S]:
         self._marks_sent: list[dict[str, Any]] = []
         self._mark_serial = 0
         self._asks: dict[str, _Ask] = {}
+        # The tabs the session has had last, by their own names for themselves,
+        # and the number of the last message heard of each. A tab that was
+        # copied takes the session over, and the first can take it back.
+        self._lines: dict[str, int] = {}
         self._toast_actions: dict[str, Callable[..., Any]] = {}
         # Requests in flight by id, each with the connection it came in on.
         self._requests: dict[str, tuple[asyncio.Task[Any] | None, Connection]] = {}
@@ -518,6 +537,16 @@ class Session[S]:
 
     # -------------------------------------------------------- connections
 
+    def hears(self, line: str, seq: int) -> bool:
+        """Whether a message of the tab that calls itself ``line`` is a new
+        one. A message that was on its way as the connection went can come in
+        on the old connection and once more on the new one."""
+        if seq <= self._lines.get(line, 0):
+            return False
+        if line in self._lines:
+            self._lines[line] = seq
+        return True
+
     def attached(self, conn: Connection, last_seq: int) -> None:
         """A tab connected, or came back. It takes the place of the
         connection the session had, which is told so and closes its socket:
@@ -527,6 +556,13 @@ class Session[S]:
             conn.close(self._notice())
             return
         old, self.conn = self.conn, conn
+        # Of a tab that comes back after so many others that it is forgotten,
+        # nobody knows what was heard, and it is told so: what it sent is not
+        # sent again.
+        if conn.line is not None and (conn.line in self._lines or last_seq <= 0):
+            self._lines[conn.line] = self._lines.pop(conn.line, 0)
+            while len(self._lines) > LINES_KEPT:
+                del self._lines[next(iter(self._lines))]
         if old is not None:
             old.close(code=REPLACED)
             self._drop_requests(old)
@@ -585,7 +621,10 @@ class Session[S]:
     def hello(self) -> str:
         """What a connection says first: which session this is."""
         info = SessionInfo(
-            id=self.id, resume=self.resume_token, components=self.app.component_versions
+            id=self.id,
+            resume=self.resume_token,
+            components=self.app.component_versions,
+            heard=self._lines.get(self.conn.line) if self.conn and self.conn.line else None,
         )
         return pack(self.outbox.seq, info)
 
@@ -605,6 +644,8 @@ class Session[S]:
                 nodes=tree.nodes,
                 title=self._title_shown,
                 path=self.path,
+                visit=self.visit,
+                since=self.since,
                 marks=self._marks_sent,
             ),
         )
@@ -710,7 +751,9 @@ class Session[S]:
         being switched: nothing is drawn and no event of the page left is
         acted on."""
         self.stage = SWITCHING
-        return self._wanted.popleft()
+        want = self._wanted.popleft()
+        self._sent_on = want.own
+        return want
 
     def aim(self, want: Want) -> tuple[PageDef, dict[str, str], str, str] | None:
         """Where a navigation leads: the page, its parameters, the path and
@@ -739,6 +782,13 @@ class Session[S]:
         """Tell the tab which page the session is on now and put the page
         there. A tab that opened at this page's own address has nothing to
         be told."""
+        here = bare_path(self.path)
+        if self._page_shown is None or (
+            self._page_shown[0] is not self.page or self._page_shown[1] != here
+        ):
+            self._page_shown = (self.page, here)
+            self.since = self.visit
+            self._submitted = {}
         if not first or self._replaces:
             args: dict[str, Any] = {"path": self.path, "title": self.page.title}
             if fragment:
@@ -921,15 +971,20 @@ class Session[S]:
         sent it."""
         if self.on_unheard is not None:
             self.on_unheard(event, why)
+        self._let_go(event)
+
+    def _let_go(self, event: Event) -> None:
+        """Tell the tab that nothing comes of an event it may wait for."""
         # A list whose row was dropped waits to hear of it, and a move that
         # is not taken leaves the row where it was, which the tab shows as
         # soon as it is told.
+        # While a page is being opened there is no node to look at.
         node = self.tree.nodes.get(event.node) if self.tree is not None else None
-        if event.name == "move" and node is not None and node.type == "Sortable":
+        if event.name == "move" and (node is None or node.type == "Sortable"):
             self.command("moved", node=event.node)
         # A form waits for an answer to its submit, and can be sent again
         # once it hears that there is none coming.
-        if event.name == "submit" and node is not None and node.type == "Form":
+        if event.name == "submit" and (node is None or node.type == "Form"):
             self.command("unheard", node=event.node)
         # A component of the app's own waits to hear of an event it sent,
         # and is told at once of one that reached no handler.
@@ -1615,6 +1670,8 @@ class Session[S]:
             # for a task lets other handlers in before it is done, and one
             # that raises has still put its value in state.
             self._typed = event.node
+        if event is not None and event.name == "submit":
+            self._submitted[event.node] = event.payload
         return self._effects
 
     def _handler_held(self, plan: Plan, seconds: float) -> None:
@@ -1647,7 +1704,7 @@ class Session[S]:
             self._events_heard.append((event.node, event.tag, through))
 
     def _handler_ended(self, plan: Plan, before: int, event: Event) -> None:
-        if plan.pressed:
+        if plan.pressed and plan.answers is None:
             self._noop_watch = (plan.where, before)
         if event.name == "change":
             self._typed = event.node
@@ -1719,45 +1776,42 @@ class Session[S]:
                 return True
         return False
 
-    def _answer_ask(self, event: Event, component: Component | None) -> bool:
-        """An event inside an open ask: resolve it, or let it through to its own handler."""
+    def _answered(self, event: Event, component: Component) -> _Ask | None:
+        """The open question an event is the answer to, or None: it is in
+        none, or for its component's own handler alone."""
         for request, ask in self._asks.items():
             prefix = self._ask_root(request)
             if event.node != prefix and not event.node.startswith(prefix + "/"):
                 continue
             if ask.future.done():
-                return True
+                return ask
             if event.name == "submit" and isinstance(component, Form):
-                if component.disabled or component.read_only:
-                    # No answer: it goes on to be refused like any such submit.
-                    return False
-                instance, issues, draft = self._form_draft(event.node, component, event.payload)
-                if issues:
-                    self.command(
-                        "form_issues", node=event.node, issues=[i.model_dump() for i in issues]
-                    )
-                    return True
-                self._files_sent(draft)
-                ask.future.set_result(instance)
-                return True
-            if event.name in ("close", "cancel") and not getattr(component, "dismissable", True):
-                # No answer: it goes on to be refused, as a close of any
-                # dialog that cannot be dismissed.
-                return False
-            if event.name == "cancel" and isinstance(component, Form) and not component.cancel:
-                # Nor from a form that shows no Cancel to press.
-                return False
+                # From one that takes none it goes on, to be refused.
+                return None if component.disabled or component.read_only else ask
             if event.name in ("close", "cancel"):
-                ask.future.set_result(None)
-                return True
-            if event.name == "click" and event.node.endswith("/ok"):
-                ask.future.set_result(True)
-                return True
-            if event.name == "click" and event.node.endswith("/cancel"):
-                ask.future.set_result(None)
-                return True
-            return False
-        return False
+                # Nor is it an answer from a dialog that cannot be dismissed
+                # or a form that shows no Cancel to press.
+                shut = not getattr(component, "dismissable", True)
+                none = isinstance(component, Form) and not component.cancel
+                return None if shut or (event.name == "cancel" and none) else ask
+            if event.name == "click" and event.node.endswith(("/ok", "/cancel")):
+                return ask
+            return None
+        return None
+
+    def _answer(self, ask: _Ask, event: Event, component: Component) -> None:
+        """Answer a question with an event nothing else is to be done for."""
+        answer: Any = None
+        if isinstance(component, Form) and event.name == "submit":
+            answer, issues, draft = self._form_draft(event.node, component, event.payload)
+            if issues:
+                said = [i.model_dump() for i in issues]
+                self.command("form_issues", node=event.node, issues=said)
+                return
+            self._files_sent(draft)
+        elif event.name == "click":
+            answer = _answer_of(event)
+        ask.future.set_result(answer)
 
     # ------------------------------------------------------------- rendering
 
@@ -1906,10 +1960,12 @@ class Session[S]:
         """Put the page on a tab that has nothing of it: no page yet, or the
         failure page."""
         self._render_due = self._render_late = False
-        # What the forms of the page before were told is not this page's,
-        # and neither is what they opened with.
-        self._form_issues = {}
-        self._starts = {}
+        if self.since == self.visit:
+            # What the forms of the page before were told is not this page's,
+            # and neither is what they opened with. With another query it is
+            # the same page, and a draft on it goes on.
+            self._form_issues = {}
+            self._starts = {}
         failed_before = self.tree is not None and self.tree is self._failure
         self._runs_drawn = self._runs
         try:
@@ -1949,6 +2005,8 @@ class Session[S]:
                 nodes=tree.nodes,
                 title=self._title_shown,
                 path=self.path,
+                visit=self.visit,
+                since=self.since,
                 marks=self._marks_sent,
             )
         )
@@ -2220,6 +2278,8 @@ class Session[S]:
         child of the session, which takes its turn if a handler is to run."""
         if self.over:
             return
+        if event.visit is None:
+            event = event.model_copy(update={"visit": self.visit})
         if self._inflight >= MAX_INFLIGHT and not (
             self._inflight < 2 * MAX_INFLIGHT and self._in_an_open_ask(event.node)
         ):
@@ -2230,14 +2290,85 @@ class Session[S]:
                 self._overflowed = True
                 log.warning("session %s: %d messages pending, dropping", self.id, MAX_INFLIGHT)
                 self.post(ServerError(message=self.text("too_many_actions"), fatal=False))
+            self._let_go(event)
             return
         self._overflowed = False
         self._inflight += 1
         self.scope.start(
-            work.event(self, event, self.visit),
+            work.event(self, event),
             f"event {event.name} on {event.node}",
             done=self._turn_done,
         )
+
+    # A tab has a page on the screen until the next one is there, so what comes
+    # in can be of a page that was left, or of the same page as it was with
+    # another query. Four rules, by what the tab says it had on the screen:
+    #
+    # - What is of another page is not acted on. This page can have a node by
+    #   the same id.
+    # - What a person entered goes along to the page with another query, and
+    #   waits for it. The tab goes on showing it.
+    # - What they pressed does not. The button was on the page as it was.
+    # - The parts that go with every page, and a toast, are of no page, and
+    #   a press on one waits as well. It does not when a handler asked for the
+    #   page: that is the second press of a double click on it.
+    #
+    # Whatever is not acted on is said to be unheard, for who waits for it.
+
+    def _of_no_page(self, event: Event) -> bool:
+        if event.node.startswith("toast:"):
+            return True
+        # While a page is being opened, the one that is left has the parts.
+        tree = self.tree or (self._previous[3] if self._previous else None)
+        return tree is not None and tree.stays(event.node)
+
+    def waits(self, event: Event) -> bool:
+        """Whether an event is kept until the page that is being opened is
+        there."""
+        if self.ready:
+            return False
+        return self.entered(event) or (self._of_no_page(event) and not self._sent_on)
+
+    def of_another_page(self, event: Event) -> bool:
+        """Whether an event is of a page the session has left."""
+        return (event.visit or 0) < self.since and not self._of_no_page(event)
+
+    def outdated(self, event: Event) -> bool:
+        """Whether an event is a press on this page as it was before it was
+        asked for again."""
+        return (
+            (event.visit or 0) < self.visit
+            and not self.entered(event)
+            and not self._of_no_page(event)
+        )
+
+    def entered(self, event: Event) -> bool:
+        """Whether an event says what a person entered: the value of a field,
+        the rows that are ticked, a message, a form with something else in it
+        than it was last sent with, which the second press of a double click
+        has not. A toast is gone once its button is pressed, so that press is
+        kept like something entered."""
+        match event.name:
+            case "change" | "edit" | "message":
+                return True
+            case "select":
+                return isinstance(event.payload, list)
+            case "submit":
+                return bool(self._submitted.get(event.node, _noop) != event.payload)
+        return event.node.startswith("toast:")
+
+    def again(self, plan: Plan) -> Plan | None:
+        """What a plan comes to once the page it was made on was asked for
+        again, for whoever holds the turn. None when there is nothing left
+        to do."""
+        self.files.not_sent(plan.files)
+        event = plan.event
+        if event is None:
+            return None
+        if self.of_another_page(event) or self.outdated(event):
+            self._unheard(event, "was on the page as it was before")
+            return None
+        return self.sort(event)
 
     def shown(self, event: Event) -> None:
         """The tab says which tab of a ``Tabs`` is open. It says so when the
@@ -2330,8 +2461,14 @@ class Session[S]:
         if component is None:
             log.debug("event %r for unknown node %r", event.name, event.node)
             return None
-        if self._asks and self._answer_ask(event, component):
-            return None
+        ask = self._answered(event, component)
+        if ask is not None:
+            if ask.future.done() or ask.taking is not None:
+                self._unheard(event, "is in a question that is being answered")
+                return None
+            if self.tree.handler(event.node, event.name) in (None, _noop):
+                self._answer(ask, event, component)
+                return None
         shut = _shut(self.tree, component, event)
         if shut is not None:
             log.debug("event %r on node %r dropped, which %s", event.name, event.node, shut)
@@ -2446,6 +2583,9 @@ class Session[S]:
             if _asks_for_something(component, event.name)
             else None,
             files=given,
+            answers=(ask, payload if form is not None else _answer_of(event))
+            if ask is not None
+            else None,
         )
 
     def still_offers(self, plan: Plan) -> bool:
@@ -2571,7 +2711,7 @@ class Session[S]:
             # is not kept any more, so what they hold unshown is not known.
             said = Issue(pointer="", message=self.text("form_changed"), code="form_changed")
             return None, [said], sent
-        draft = resolve_files(sent, self._form_file(node))
+        draft = resolve_files(sent, self._form_file(node, initial))
         instance: BaseModel | None = None
         issues: list[Issue] = []
         if isinstance(spec, Mapping):
@@ -2592,12 +2732,16 @@ class Session[S]:
         self.app.pace(self.client or "?").took(time.perf_counter() - began)
         return instance, issues, draft
 
-    def _form_file(self, node: str) -> Callable[[str], FileRef | None]:
-        """A lookup for the files a form's draft refers to: uploaded for that form, or none."""
+    def _form_file(self, node: str, initial: Any) -> Callable[[str], Any]:
+        """A lookup for the files a form's draft refers to: uploaded for that
+        form, or what the form opened with, or none."""
+        opened = files_in(initial)
 
-        def lookup(file_id: str) -> FileRef | None:
+        def lookup(file_id: str) -> Any:
             ref = self.files.get(file_id)
-            return ref if ref is not None and ref.node == node else None
+            if ref is not None and (ref.node == node or file_id in opened):
+                return ref
+            return opened.get(file_id)
 
         return lookup
 
@@ -2756,6 +2900,9 @@ class _Ask:
     future: asyncio.Future[Any]
     by: str | None = None
     """The component whose handler asked it, by its node."""
+    taking: asyncio.Future[None] | None = None
+    """While a handler of the question's own is at work on the answer, and
+    nothing else answers it: done when the handler is."""
 
 
 class _ConfirmDialog(Dialog):
@@ -2835,6 +2982,11 @@ def _shut(tree: Tree, component: Component, event: Event) -> str | None:
     if isinstance(component, Form) and component.read_only and event.name == "submit":
         return "is read-only"
     return None
+
+
+def _answer_of(event: Event) -> bool | None:
+    """What a press answers a question with: OK, or nothing."""
+    return True if event.name == "click" and event.node.endswith("/ok") else None
 
 
 def _noop(*args: Any, **kwargs: Any) -> None:

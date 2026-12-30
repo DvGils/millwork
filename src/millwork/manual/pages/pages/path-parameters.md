@@ -55,7 +55,10 @@ checks any input. The query takes no part in which page a path names.
 A handler changes the query with `s.navigate("/tickets?view=solved")`.
 That is a visit like any other. The page's close hook runs and its
 connect runs again, and the browser keeps what it holds of the page, as
-[Lists and keys](/state/lists-and-keys) describes.
+[Lists and keys](/state/lists-and-keys) describes. A page whose query
+picks a record, as in `/orders?id=7`, gives its fields and forms a key
+with that id in it, so that what is typed for one order stays with it. A
+path with a parameter needs none, since each order is a page of its own.
 
 ## Which page wins
 

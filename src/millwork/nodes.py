@@ -927,6 +927,29 @@ def wire_value(value: Any) -> Any:
         raise TypeError(f"cannot send a {type(value).__name__} as a prop") from exc
 
 
+# A browser's numbers are floats, and past this one they skip whole numbers.
+WHOLE = 2**53 - 1
+
+
+class Whole(str):
+    """A whole number that a browser cannot hold, written out for the wire.
+    It is told from a text by its type, on this side of the wire alone."""
+
+    __slots__ = ()
+
+
+def exact(value: Any) -> Any:
+    """Data for the wire with each whole number that a browser cannot hold
+    written out, so that an id of 64 bits is shown, and comes back, as it is."""
+    if type(value) is int:
+        return value if -WHOLE <= value <= WHOLE else Whole(value)
+    if type(value) is dict:
+        return {k: exact(v) for k, v in value.items()}
+    if type(value) is list:
+        return [exact(v) for v in value]
+    return value
+
+
 def diff(old: Tree | None, new: Tree) -> list[PatchOp]:
     """Patch ops that take the client from ``old`` to ``new``.
 

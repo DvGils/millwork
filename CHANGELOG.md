@@ -90,8 +90,89 @@ minor versions, and a release says so here when it did.
   `$` or a `;`, for an app that puts one in a command or a statement.
   `ref.path` is as plain as it was.
 
+- **The `on_submit` of a form given to `s.ask` runs.** It was passed over.
+  It runs before the question is answered, and when it raises
+  `ui.FormIssues` the question stays open with what is wrong. `on_cancel`
+  of the form and `on_close` of a dialog run as well.
+- **A `link` column opens a page of the app where it is.** It opened a new
+  tab, and with that a new session, where `ui.Link` stays in the one there
+  is. A link to another site opens a new tab as before.
+- **A text field with a star does not take an empty text.** A field like
+  `name: str`, without a default, was marked as required and saved empty.
+  One that may stay empty has a default, as in `name: str = ""`, or
+  `overrides={"/name": {"required": False}}`. A star is now only at a field
+  that has to be filled in. A switch, a slider, a list, tags, checkboxes and
+  a field that can be `None` had one and were saved without.
+- **`ui.Form` has no `dense=` any more.** It did nothing. A form that is
+  given it raises, so take it out.
+
 ### Bug fixes
 
+- A press on a page that is being left is not one on the next page. With a
+  slow connection the page a person leaves stays on the screen for a
+  moment, and a press on its Delete reached the Delete of the page the
+  session was on already, another order's.
+- What a person did as their connection went away is no longer lost. The
+  tab sends it again once it is back. A field went on showing what was
+  typed, and Python never heard of it.
+- What is typed while the page is asked for again with another query is
+  kept, and so is a form that is sent with something else in it. In a
+  search box that puts its text in the address, a letter typed while the
+  results were on their way was shown and never searched for.
+- A draft goes on when the page gets another query. A form that had
+  opened with something else by then could not be saved, and said that it
+  had changed too often.
+- What is typed in a form while it is being saved stays. When the handler
+  stored the record the form opens with, it was replaced by that.
+- The button of a toast works while the next page is on its way. An Undo
+  in a toast of a handler that also goes to another page did nothing.
+- A form keeps what is filled in when it is drawn again for something else.
+  After a save, a label or a help text that changed emptied it.
+- A file that is refused while it is still being sent no longer leaves its
+  field stuck with the name of the file.
+- A `ui.NumberInput` that is only passed through with Tab says nothing. Its
+  `on_change` ran each time, and could put back an older number over one
+  that someone else had just stored.
+- A `number` field of a form takes a zero after the point. Typing 12.05
+  gave 125, and a minus before a zero was lost.
+- A `tags` field takes a comma. Typing `red, green` gave the one tag
+  `redgreen`.
+- A file that `initial` holds comes back when the form is saved. It was
+  shown and came back as `None`, and a list of files was refused.
+- A form that is saved while a file is on its way waits for the file. It
+  went without. When the file is refused the form stays where it is.
+- A file that is on its way to a row of a list goes with the row when
+  another is removed. It went to the row that took its place.
+- A file field takes no second choice while a file is on its way, which
+  its label let through and which lost the first. A file that is removed
+  meanwhile no longer comes back, and the label of a form that only shows
+  opens no picker.
+- A choice that was not made in a required `str` field with `choices` is
+  asked for. It came through as an empty text.
+- A `multiselect` whose choices are numbers can be used. Every choice was
+  refused.
+- A slider for a field that has no default starts at its lowest value and
+  says so. It showed one and was refused as empty.
+- A whole number of more than 15 digits, such as an id of 64 bits, is
+  shown as it is in a table and in a form, and comes back as it is. The
+  last digits were rounded, and two rows whose keys were next to each
+  other were taken for one.
+- The calendar of a date picker follows the theme's `locale`: its months,
+  its days and the day a week starts on. It was in English.
+- `cls` works on `ui.Download`, `ui.Tab`, `ui.AccordionItem` and
+  `ui.Sidebar`, `separator_after` in the menu of a `ui.FileCard`,
+  `searchable=False` on `ui.MultiSelect`, and `description` on a
+  `ui.Switch` without a label. They did nothing.
+- The tones `muted`, `primary` and `accent` of a `ui.Alert` have a look of
+  their own, a dashed line and gray text, a line in the primary color and
+  the accent color behind it. They looked like the default.
+- The bar of a task that is done is full, wherever the work last put it.
+- Texts that were always English are the theme's, such as `running` and
+  `waiting` beside a bar without a percentage, `task_failed` in the toast
+  of a task that failed, `no_rows` in an empty table, and `notifications`
+  for a screen reader.
+- The radio buttons, checkboxes, toggles and sliders of a form are called
+  by their field's label for a screen reader.
 - A file that the browser cannot read is refused with a reason, and the
   next one is sent. A folder dropped on a `ui.FileUpload` left it disabled
   for good, and a file that was deleted or may not be opened did so too, in

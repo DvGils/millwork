@@ -303,7 +303,8 @@ Two session calls wait for the user from inside a handler. `await s.confirm(
 title, description=, destructive=)` shows a dialog and returns True or
 False. `await s.ask(component)` asks with any component and returns what
 it submits. A `Form` answers with its validated model, and a dialog that
-is closed answers None.
+is closed answers None. An `on_submit` of the form's own runs first, and
+one that raises `ui.FormIssues` keeps the question open.
 
 The question is shown in a dialog. A `ui.Dialog` or a `ui.Sheet` given to
 `s.ask` is shown as it is, with its own title and size. One with

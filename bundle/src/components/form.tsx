@@ -1,6 +1,6 @@
 // The Form: a field spec from Python, a draft kept here, issues by JSON pointer.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
@@ -8,7 +8,8 @@ import { Count, grouped, limitOf, PasswordInput } from "./inputs";
 import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { t } from "../theme";
-import { onStatus } from "../ws";
+import { onTopOf, ROW } from "../draft";
+import { emitAsked, getSessionId, onStatus } from "../ws";
 import { formatSize, notTaken, uploadAll, type FileRef } from "./files";
 import { DatePickerControl, MultiSelectControl } from "./choices";
 import { ColorPickerControl } from "./color";
@@ -153,6 +154,9 @@ function defaultFor(f: FieldSpec): unknown {
       return [];
     case "file":
       return null;
+    case "slider":
+      // A slider stands somewhere, and that is what it says.
+      return f.clearable ? null : (f.min ?? 0);
     case "switch":
     case "checkbox":
       return false;
@@ -161,7 +165,7 @@ function defaultFor(f: FieldSpec): unknown {
       return v ? { ...(defaults(v.fields)), ...(f.discriminator ? { [f.discriminator]: v.tag } : {}) } : null;
     }
     default:
-      return f.clearable ? null : f.required ? "" : null;
+      return f.clearable ? null : "";
   }
 }
 
@@ -187,8 +191,15 @@ function fits(was: FieldSpec, f: FieldSpec, value: unknown): boolean {
   return true;
 }
 
-// Where a row of a list says which row of the form's start it is.
-const ROW = "@row";
+// What each field takes, without the words around it, to tell a field that is
+// said another way from one that is another field.
+const SAID = new Set(["label", "help", "tooltip", "placeholder", "title", "description", "item_label", "group", "order", "icon", "rows", "counter"]);
+function shapes(fields: FieldSpec[]): Record<string, string> {
+  return Object.fromEntries(fields.map((f) => [f.name, JSON.stringify(f, (key, value) => (SAID.has(key) ? undefined : value))]));
+}
+
+// Where a form's start says which start it is.
+const START = "@start";
 
 // What a row keeps when it becomes another variant: the fields both show in
 // the same way, and what both hold unseen, such as the row's id. What was
@@ -238,18 +249,79 @@ export const Form: Renderer = ({ node, props, emit }) => {
 
   const start = useMemo(() => ({ ...defaults(schema.fields), ...(initial ?? {}) }), [schema, initial]);
   const [draft, setDraft] = useState<Draft>(start);
+  // The draft as it is now, for what goes on beside the drawing: a file that
+  // comes in, and a submit that waited for one.
+  const held = useRef<Draft>(start);
   const [dirty, setDirty] = useState(false);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
-  // A new `initial` replaces a clean draft, never a dirty one.
+  // A new `initial` replaces a clean draft, never a dirty one. With the same
+  // `initial` the form was drawn again for something else, a label say, and
+  // what is filled in stays, next to the fields that are new.
+  const opened = useRef({ start: start[START], fields: shapes(schema.fields) });
+  const latest = useRef(start);
+  latest.current = start;
+  // The draft as it was last sent, and as it was last accepted, for as long
+  // as the form has not opened anew since.
+  const sent = useRef<Draft>(start);
+  const accepted = useRef<Draft | null>(null);
+  // What was accepted is the page's now, which opens the form with it: an id
+  // that a new record got, say. What was changed by hand since stays on top.
+  const goOn = () => {
+    const next = latest.current;
+    if (!accepted.current || next[START] === opened.current.start) return false;
+    const draft = onTopOf(next, held.current, accepted.current);
+    accepted.current = null;
+    if (!draft) return false;
+    held.current = draft;
+    opened.current = { start: next[START], fields: shapes(schema.fields) };
+    setDraft(held.current);
+    return true;
+  };
   useEffect(() => {
-    if (!dirty) setDraft(start);
+    if (dirty && goOn()) return;
+    const was = opened.current;
+    const fields = shapes(schema.fields);
+    const again = start[START] === was.start;
+    if (!dirty && !again) {
+      held.current = start;
+      accepted.current = null;
+    } else {
+      // A field that takes something else now, another model's by the same
+      // name say, begins with its own start, unless there is work to lose.
+      const stays = ([name]: [string, unknown]) => dirty || fields[name] === was.fields[name];
+      held.current = { ...start, ...Object.fromEntries(Object.entries(held.current).filter(stays)) };
+    }
+    opened.current = { start: dirty ? was.start : start[START], fields };
+    setDraft(held.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start]);
 
-  // A reconnect means the pending submit may never be answered: let the user try again.
-  useEffect(() => onStatus((s) => s !== "open" && setSubmitting(false)), []);
+  // A submit that was on its way as the connection went is sent again when it
+  // is back, so the button stays off. It is on again when that comes to
+  // nothing: another session, or no word of it for long after a cut.
+  const cut = useRef(false);
+  // How often the draft was changed by hand, and how often it was when it was
+  // sent. What is typed while a form is being saved is not saved with it.
+  const edits = useRef(0);
+  const sentAt = useRef(0);
+  useEffect(
+    () =>
+      onStatus((s) => {
+        if (s !== "open") cut.current = true;
+      }),
+    [],
+  );
+  const say = (what: Draft) => {
+    const session = getSessionId();
+    cut.current = false;
+    sentAt.current = edits.current;
+    sent.current = what;
+    void emitAsked(node.id, "submit", what).then((through) => {
+      if (through || cut.current || getSessionId() !== session) setSubmitting(false);
+    });
+  };
 
   // A submit that takes a moment says so on the button. One that is answered
   // at once shows nothing, so the button does not flicker on every save.
@@ -263,13 +335,18 @@ export const Form: Renderer = ({ node, props, emit }) => {
     return () => clearTimeout(timer);
   }, [submitting]);
 
+  const settle = useRef(goOn);
+  settle.current = goOn;
   useEffect(() => {
     const onIssues = (e: Event) => {
       const d = (e as CustomEvent<{ node: string; issues: Issue[] }>).detail;
       if (d.node !== node.id) return;
       setIssues(d.issues);
       setSubmitting(false);
-      if (d.issues.length === 0) setDirty(false);
+      if (d.issues.length) return;
+      accepted.current = sent.current;
+      if (edits.current === sentAt.current) setDirty(false);
+      settle.current();
     };
     // The page did not take the submit: it is not answered, and what was
     // filled in can be sent again.
@@ -310,8 +387,10 @@ export const Form: Renderer = ({ node, props, emit }) => {
   const allIssues = useMemo(() => [...serverIssues, ...issues, ...moved], [serverIssues, issues, moved]);
   const issueFor = useCallback((pointer: string) => allIssues.filter((i) => i.pointer === pointer), [allIssues]);
 
-  const update = useCallback((pointer: string, value: unknown) => {
-    setDraft((d) => setAt(d, pointer, value) as Draft);
+  const change = useCallback((pointer: string, next: (was: unknown) => unknown) => {
+    held.current = setAt(held.current, pointer, next(getAt(held.current, pointer))) as Draft;
+    edits.current += 1;
+    setDraft(held.current);
     setDirty(true);
     // What was said of the places under this one was said of what it held
     // before: the rows of a list that has lost one, the fields of a variant
@@ -319,10 +398,34 @@ export const Form: Renderer = ({ node, props, emit }) => {
     setIssues((was) => (was.some((i) => i.pointer.startsWith(`${pointer}/`)) ? was.filter((i) => !i.pointer.startsWith(`${pointer}/`)) : was));
   }, []);
 
-  const submit = () => {
+  const update = useCallback((pointer: string, value: unknown) => change(pointer, () => value), [change]);
+
+  // The files on their way into the form, each answering whether it got
+  // there. The form is being filled in from when one was chosen.
+  const coming = useRef(new Set<Promise<boolean>>());
+  const sending = useCallback((files: Promise<boolean>) => {
+    const one: Promise<boolean> = files.finally(() => coming.current.delete(one));
+    coming.current.add(one);
+    setDirty(true);
+  }, []);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+
+  // A submit waits for the files that are on their way. When one of them is
+  // refused its field says so, and the form is for the person to look at.
+  const submit = async () => {
     if (!props.on_submit || submitting || disabled || readOnly) return;
     setSubmitting(true);
-    emit("submit", draft);
+    let all = true;
+    while (coming.current.size) all = (await Promise.all(coming.current)).every(Boolean) && all;
+    if (!here.current) return;
+    if (all) say(held.current);
+    else setSubmitting(false);
   };
 
   const layout = props.layout;
@@ -330,7 +433,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
   // A count of columns is for a screen wide enough to hold them. Below
   // that the fields are under each other.
   const gridCols = typeof layout === "number" ? layout : 0;
-  const ctx: Ctx = { node: node.id, draft, update, issueFor, disabled: disabled || readOnly, readOnly, orientation, dense: Boolean(props.dense), columns: gridCols > 0 };
+  const ctx: Ctx = { node: node.id, draft, update, change, sending, issueFor, disabled: disabled || readOnly, readOnly, orientation, columns: gridCols > 0 };
 
   return (
     <form
@@ -339,7 +442,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
       className={cn("flex flex-col gap-5", props.cls as string)}
       onSubmit={(e) => {
         e.preventDefault();
-        submit();
+        void submit();
       }}
     >
       <FieldGroup className={cn(gridCols > 0 && "mw-grid grid gap-4")} style={gridCols > 0 ? (gridColumns({ sm: 1, md: gridCols }) as CSSProperties) : undefined}>
@@ -371,11 +474,14 @@ interface Ctx {
   node: string;
   draft: Draft;
   update: (pointer: string, value: unknown) => void;
+  // As `update`, from what the field holds by then.
+  change: (pointer: string, next: (was: unknown) => unknown) => void;
+  // Files are on their way into the form, for a submit to wait for.
+  sending: (files: Promise<boolean>) => void;
   issueFor: (pointer: string) => Issue[];
   disabled: boolean;
   readOnly: boolean;
   orientation: "vertical" | "horizontal";
-  dense: boolean;
   // The form is laid out in columns, which the fields of a row and of a
   // union follow.
   columns: boolean;
@@ -433,6 +539,69 @@ function Fields({ fields, base, schemaBase, ctx }: { fields: FieldSpec[]; base: 
   );
 }
 
+// A name for each row of a list that stays with it when a row above it goes,
+// so that what the tab knows of a row, a file on its way to it, goes along.
+function useRowNames(count: number): { names: number[]; drop: (i: number) => void } {
+  const names = useRef<number[]>([]);
+  const next = useRef(0);
+  while (names.current.length < count) names.current.push(next.current++);
+  names.current.length = count;
+  return { names: names.current, drop: (i) => names.current.splice(i, 1) };
+}
+
+function ListField({ f, pointer, value, ctx }: { f: FieldSpec; pointer: string; value: unknown; ctx: Ctx }) {
+  const items = Array.isArray(value) ? (value as unknown[]) : [];
+  const rows = useRowNames(items.length);
+  const errors = ctx.issueFor(pointer);
+  const Plus = icon("plus");
+  const Trash = icon("trash-2");
+  return (
+    // Rows of fields want the form's whole width, so in a form laid out in
+    // columns a list and a union lie across all of them.
+    <FieldSet data-field={pointer} className="col-span-full">
+      <FieldLegend className={f.tooltip ? "flex items-center gap-1.5" : undefined}>
+        <Tipped text={f.tooltip}>{f.label}</Tipped>
+        {f.tooltip ? <InfoTip text={f.tooltip} /> : null}
+      </FieldLegend>
+      {f.help ? <FieldDescription>{f.help}</FieldDescription> : null}
+      <div className="flex flex-col gap-(--mw-field-gap)">
+        {items.map((_, i) => (
+          <div key={rows.names[i]} className="flex items-start gap-2 rounded-lg border p-3">
+            <div className={cn("min-w-0 grow", ctx.columns ? inColumns : ctx.orientation === "horizontal" ? cn(beside, "gap-y-3") : "flex flex-col gap-3")}>
+              <ItemField item={f.item!} pointer={`${pointer}/${i}`} schemaPointer={f.pointer} ctx={ctx} />
+            </div>
+            {!ctx.disabled ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("remove")}
+                onClick={() => {
+                  rows.drop(i);
+                  ctx.update(pointer, items.filter((__, j) => j !== i));
+                }}
+              >
+                {Trash ? <Trash /> : "×"}
+              </Button>
+            ) : null}
+          </div>
+        ))}
+        {!ctx.disabled ? (
+          <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => ctx.update(pointer, [...items, itemDefault(f.item)])}>
+            {Plus ? <Plus /> : null}
+            {f.item_label ? t("add_item", { item: f.item_label.toLowerCase(), Item: f.item_label }) : t("add")}
+          </Button>
+        ) : null}
+      </div>
+      {errors.length ? <FieldError errors={errors} /> : null}
+    </FieldSet>
+  );
+}
+
+// The widgets that are several controls, or one with its parts. No label can
+// point at one of these, so they point at their label.
+const SEVERAL = new Set(["radio", "checkboxes", "toggle", "slider"]);
+
 function OneField({ f, base, schemaBase, ctx }: { f: FieldSpec; base: string; schemaBase: string; ctx: Ctx }) {
   const pointer = rebase(base, f.pointer, schemaBase);
   const value = getAt(ctx.draft, pointer);
@@ -463,46 +632,7 @@ function OneField({ f, base, schemaBase, ctx }: { f: FieldSpec; base: string; sc
     );
   }
 
-  if (f.widget === "list") {
-    const items = Array.isArray(value) ? (value as unknown[]) : [];
-    const Plus = icon("plus");
-    const Trash = icon("trash-2");
-    return (
-      // Rows of fields want the form's whole width, so in a form laid out in
-      // columns a list and a union lie across all of them.
-      <FieldSet data-field={pointer} className="col-span-full">
-        <FieldLegend className={f.tooltip ? "flex items-center gap-1.5" : undefined}>
-          <Tipped text={f.tooltip}>{f.label}</Tipped>
-          {f.tooltip ? <InfoTip text={f.tooltip} /> : null}
-        </FieldLegend>
-        {f.help ? <FieldDescription>{f.help}</FieldDescription> : null}
-        <div className="flex flex-col gap-(--mw-field-gap)">
-          {items.map((_, i) => {
-            const itemPointer = `${pointer}/${i}`;
-            return (
-              <div key={i} className="flex items-start gap-2 rounded-lg border p-3">
-                <div className={cn("min-w-0 grow", ctx.columns ? inColumns : ctx.orientation === "horizontal" ? cn(beside, "gap-y-3") : "flex flex-col gap-3")}>
-                  <ItemField item={f.item!} pointer={itemPointer} schemaPointer={f.pointer} ctx={ctx} />
-                </div>
-                {!ctx.disabled ? (
-                  <Button type="button" variant="ghost" size="icon-sm" aria-label={t("remove")} onClick={() => set(items.filter((__, j) => j !== i))}>
-                    {Trash ? <Trash /> : "×"}
-                  </Button>
-                ) : null}
-              </div>
-            );
-          })}
-          {!ctx.disabled ? (
-            <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => set([...items, itemDefault(f.item)])}>
-              {Plus ? <Plus /> : null}
-              {f.item_label ? t("add_item", { item: f.item_label.toLowerCase(), Item: f.item_label }) : t("add")}
-            </Button>
-          ) : null}
-        </div>
-        {invalid ? <FieldError errors={errors} /> : null}
-      </FieldSet>
-    );
-  }
+  if (f.widget === "list") return <ListField f={f} pointer={pointer} value={value} ctx={ctx} />;
 
   if (f.widget === "union") {
     return (
@@ -556,7 +686,7 @@ function OneField({ f, base, schemaBase, ctx }: { f: FieldSpec; base: string; sc
       ) : (
         <>
           <Marked text={f.tooltip}>
-            <FieldLabel htmlFor={id}>
+            <FieldLabel {...(SEVERAL.has(f.widget) ? { id: `${id}-label` } : { htmlFor: id })}>
               <Tipped text={f.tooltip}>{f.label}</Tipped>
               {f.required ? <span className="text-destructive"> *</span> : null}
             </FieldLabel>
@@ -613,6 +743,10 @@ function ItemField({ item, pointer, schemaPointer, ctx }: { item: FieldSpec; poi
   return <Control f={item} id={`f${pointer.replace(/[^a-zA-Z0-9]/g, "_")}`} value={value} set={(v) => ctx.update(pointer, v)} ctx={ctx} invalid={false} pointer={pointer} />;
 }
 
+// The files a field holds, as the upload route answered them.
+const isRef = (v: unknown): v is FileRef => typeof v === "object" && v !== null && typeof (v as FileRef).id === "string";
+const refsIn = (value: unknown): FileRef[] => (Array.isArray(value) ? (value as unknown[]) : [value]).filter(isRef);
+
 // A file field: uploads go to the form's node, named by the field's pointer, and the
 // draft keeps what the upload route answered; the server swaps that for its own record.
 function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSpec; id: string; value: unknown; set: (v: unknown) => void; ctx: Ctx; pointer: string; multiple: boolean }) {
@@ -621,32 +755,48 @@ function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSp
   const [errors, setErrors] = useState<string[]>([]);
   const Up = icon("upload");
   const Remove = icon("x");
-  const isRef = (v: unknown): v is FileRef => typeof v === "object" && v !== null && typeof (v as FileRef).id === "string";
-  const files: FileRef[] = multiple ? (Array.isArray(value) ? (value as unknown[]).filter(isRef) : []) : isRef(value) ? [value] : [];
-  const take = async (list: FileList | null) => {
-    if (!list?.length) return;
-    const most = multiple ? (f.max_files ?? 10) : 1;
-    const limit = multiple ? Math.max(0, most - files.length) : 1;
-    const all = Array.from(list);
-    const past = all.slice(limit);
+  const files = refsIn(value);
+  const most = multiple ? (f.max_files ?? 10) : 1;
+  const canAdd = !ctx.disabled && busy === null && files.length < most;
+  // Where the field is in the draft, which another place can be by the time
+  // a file is in: a row above it may have gone. Null once its own has.
+  const at = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    at.current = pointer;
+    return () => {
+      at.current = null;
+    };
+  }, [pointer]);
+  const send = async (all: File[]): Promise<boolean> => {
+    const taken = all.slice(0, most - files.length);
+    const past = all.slice(taken.length);
     setErrors(past.length ? [notTaken(past, most)] : []);
     const done: FileRef[] = [];
+    let refused = false;
     const stayed = await uploadAll(
       ctx.node,
-      all.slice(0, limit),
+      taken,
       {
         sending: (file) => setBusy(file.name),
         stored: (ref) => done.push(ref),
-        refused: (file, reason) => setErrors((said) => [...said, `${file.name}: ${reason}`]),
+        refused: (file, reason) => {
+          refused = true;
+          setErrors((said) => [...said, `${file.name}: ${reason}`]);
+        },
       },
       pointer,
     );
     setBusy(null);
     if (inputRef.current) inputRef.current.value = "";
-    if (stayed && done.length) set(multiple ? [...files, ...done] : done[0]);
+    // With the field gone there is no place for them, and nothing to say.
+    if (at.current === null) return true;
+    if (stayed && done.length) ctx.change(at.current, (now) => (multiple ? [...refsIn(now), ...done] : done[0]));
+    return stayed && !refused;
+  };
+  const take = (list: FileList | null) => {
+    if (list?.length && canAdd) ctx.sending(send(Array.from(list)));
   };
   const remove = (ref: FileRef) => set(multiple ? files.filter((x) => x.id !== ref.id) : null);
-  const canAdd = !ctx.disabled && busy === null && (multiple ? files.length < (f.max_files ?? 10) : files.length === 0);
   return (
     <div className="flex flex-col gap-2">
       {files.map((ref) => (
@@ -674,13 +824,49 @@ function FileControl({ f, id, value, set, ctx, pointer, multiple }: { f: FieldSp
           ))}
         </div>
       ) : null}
-      <input id={id} ref={inputRef} type="file" className="hidden" accept={f.accept?.join(",") || undefined} multiple={multiple} onChange={(e) => void take(e.target.files)} />
+      {/* Off when the button is not there: the field's label presses this too. */}
+      <input id={id} ref={inputRef} type="file" className="hidden" disabled={!canAdd} accept={f.accept?.join(",") || undefined} multiple={multiple} onChange={(e) => take(e.target.files)} />
     </div>
+  );
+}
+
+// What is typed into a number field. A number with more digits than a
+// browser can hold goes as it was typed, for the server to read.
+export function readNumber(text: string): number | string | null {
+  if (text === "") return null;
+  const digits = text.replace(/e.*$/i, "").replace(/\D/g, "").replace(/^0+/, "");
+  return digits.length > 15 ? text : Number(text);
+}
+
+// A field of tags holds what was typed for as long as that says the tags it
+// has. A text made from the tags at every key would lose the comma, and with
+// it the way to a second one.
+export function readTags(text: string, numbers: boolean): (string | number)[] {
+  return text
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (numbers && Number.isFinite(Number(s)) ? (readNumber(s) ?? s) : s));
+}
+
+function TagsInput({ value, numbers, onChange, ...props }: { value: unknown[]; numbers: boolean; onChange: (tags: unknown[]) => void } & Pick<React.ComponentProps<"input">, "id" | "disabled" | "placeholder" | "aria-invalid">) {
+  const [text, setText] = useState("");
+  const shown = JSON.stringify(readTags(text, numbers)) === JSON.stringify(value) ? text : value.join(", ");
+  return (
+    <Input
+      {...props}
+      value={shown}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(readTags(e.target.value, numbers));
+      }}
+    />
   );
 }
 
 function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; id: string; value: unknown; set: (v: unknown) => void; ctx: Ctx; invalid: boolean; pointer: string }) {
   const common = { id, disabled: ctx.disabled, "aria-invalid": invalid || undefined };
+  const group = { id, "aria-labelledby": `${id}-label` };
   const str = value === null || value === undefined ? "" : String(value);
   switch (f.widget) {
     case "file":
@@ -695,12 +881,14 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
         <Input
           {...common}
           type="number"
-          value={str}
+          // As a number it is held against what is typed as a number is, so
+          // "12.0" stays as it is on the way to 12.05.
+          value={typeof value === "number" ? value : str}
           min={f.min}
           max={f.max}
           step={f.step ?? (f.integer ? 1 : "any")}
           placeholder={f.placeholder ?? undefined}
-          onChange={(e) => set(e.target.value === "" ? null : Number(e.target.value))}
+          onChange={(e) => set(readNumber(e.target.value))}
         />
       );
     case "slider": {
@@ -708,7 +896,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
       const num = typeof value === "number" ? value : min;
       return (
         <div className="flex items-center gap-3">
-          <Slider id={id} value={num} min={min} max={f.max ?? 100} step={f.step ?? 1} disabled={ctx.disabled} onValueChange={(v) => set(Array.isArray(v) ? Number(v[0]) : Number(v))} />
+          <Slider {...group} value={num} min={min} max={f.max ?? 100} step={f.step ?? 1} disabled={ctx.disabled} onValueChange={(v) => set(Array.isArray(v) ? Number(v[0]) : Number(v))} />
           <span className="w-10 text-right text-sm tabular-nums text-muted-foreground">{num}</span>
         </div>
       );
@@ -742,7 +930,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
     }
     case "radio":
       return (
-        <RadioGroup value={value as string | null} disabled={ctx.disabled} onValueChange={(v) => set(v)}>
+        <RadioGroup {...group} value={value as string | null} disabled={ctx.disabled} onValueChange={(v) => set(v)}>
           {(f.options ?? []).map((o) => (
             <div key={String(o.value)} className={cn("flex gap-2", o.description ? "items-start" : "items-center")}>
               <RadioGroupItem id={`${id}-${String(o.value)}`} value={o.value as string} disabled={Boolean(o.disabled)} />
@@ -761,6 +949,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
       const choices = f.options ?? [];
       return (
         <ToggleGroup
+          {...group}
           value={value === null || value === undefined ? [] : [String(value)]}
           disabled={ctx.disabled}
           onValueChange={(v) => {
@@ -788,7 +977,8 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
           sortable={Boolean(f.sortable)}
           disabled={ctx.disabled}
           invalid={invalid}
-          onChange={(next) => set(next)}
+          // It goes by text, as the group of toggles does.
+          onChange={(next) => set(next.map((text) => (f.options ?? []).find((o) => String(o.value) === text)?.value ?? text))}
         />
       );
     case "date":
@@ -821,7 +1011,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
     case "checkboxes": {
       const arr = Array.isArray(value) ? (value as unknown[]) : [];
       return (
-        <div className="flex flex-col gap-2">
+        <div role="group" {...group} className="flex flex-col gap-2">
           {(f.options ?? []).map((o) => {
             const cid = `${id}-${String(o.value)}`;
             return (
@@ -838,22 +1028,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
       );
     }
     case "tags":
-      return (
-        <Input
-          {...common}
-          value={Array.isArray(value) ? (value as unknown[]).join(", ") : str}
-          placeholder={f.placeholder ?? "a, b, c"}
-          onChange={(e) =>
-            set(
-              e.target.value
-                .split(",")
-                .map((s) => s.trim())
-                .filter(Boolean)
-                .map((s) => (f.item?.widget === "number" ? Number(s) : s)),
-            )
-          }
-        />
-      );
+      return <TagsInput {...common} value={Array.isArray(value) ? (value as unknown[]) : []} numbers={f.item?.widget === "number"} placeholder={f.placeholder ?? "a, b, c"} onChange={set} />;
     case "datetime":
       return <Input {...common} type="datetime-local" value={str.slice(0, 16)} onChange={(e) => set(e.target.value || null)} />;
     default:

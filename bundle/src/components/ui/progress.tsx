@@ -1,5 +1,6 @@
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
 import { cn } from "cn"
+import { t } from "@/theme"
 
 // The root draws nothing of its own: the caller places the label, the
 // track and any description in the order the page wants.
@@ -13,6 +14,7 @@ function Progress({
     <ProgressPrimitive.Root
       value={value}
       data-slot="progress"
+      getAriaValueText={(shown, now) => (now === null ? t("running") : (shown ?? `${now}%`))}
       className={cn("flex flex-wrap gap-3", className)}
       {...props}
     >

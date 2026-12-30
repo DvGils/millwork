@@ -119,6 +119,7 @@ class Listener(Protocol):
     def navigate(self, path: str) -> None: ...
     def request(self, conn: Connection, msg: Request, pipe: Pipe | None) -> None: ...
     def cancel(self, request: str) -> None: ...
+    def hears(self, line: str, seq: int) -> bool: ...
 
 
 @dataclass
@@ -192,6 +193,8 @@ class Connection:
         self.session: Listener | None = None
         # What its client's messages cost the loop, when someone counts.
         self.pace: Pace | None = None
+        # What the tab calls itself, when it numbers what it says.
+        self.line: str | None = None
         self.cursor = -1
         """The last numbered message its tab has. Below zero: the tab has
         nothing that can be built on, and is sent the page as it stands."""
@@ -362,9 +365,12 @@ class Connection:
     def _take(self, session: Listener, text: str) -> None:
         """One message of the tab's, handed to the step of the session it is for."""
         try:
-            _, msg = unpack_client(text)
+            seq, msg = unpack_client(text)
         except ValidationError:
             log.warning("bad message from session %s", session.id)
+            return
+        if self.line is not None and not session.hears(self.line, seq):
+            # Said again by a tab that could not know it had arrived.
             return
         if isinstance(msg, Event):
             session.event(msg)

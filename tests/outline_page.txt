@@ -138,7 +138,7 @@ page  "Orders"  id=root
     field record/amount  "Amount"  number  required  value="12.5"  "What the customer pays, without tax."
     field record/tier  "Tier"  select  value="gold"  one of "gold", "silver"
     field record/pin  "Pin"  password
-    field record/address  "Address"  fieldset  required
+    field record/address  "Address"  fieldset
       field record/address/street  "Street"  input  required  value="Mill Lane 1"
       field record/address/city  "City"  input  required  value="Delft"  "Where it is sent to."
     field record/lines  "Lines"  list
@@ -149,7 +149,7 @@ page  "Orders"  id=root
       field order/amount  "Amount"  number  required  "What the customer pays, without tax."
       field order/tier  "Tier"  select  one of "gold", "silver"
       field order/pin  "Pin"  password
-      field order/address  "Address"  fieldset  required
+      field order/address  "Address"  fieldset
         field order/address/street  "Street"  input  required
         field order/address/city  "City"  input  required  "Where it is sent to."
       field order/lines  "Lines"  list
@@ -317,7 +317,7 @@ page  "Orders"  id=root
     field record/amount  "Amount"  number  required  value="12.5"  "What the cus..."
     field record/tier  "Tier"  select  value="gold"  one of "gold", "silver"
     field record/pin  "Pin"  password
-    field record/address  "Address"  fieldset  required
+    field record/address  "Address"  fieldset
       field record/address/street  "Street"  input  required  value="Mill Lane 1"
       field record/address/city  "City"  input  required  value="Delft"  "Where it is..."
     field record/lines  "Lines"  list
@@ -328,7 +328,7 @@ page  "Orders"  id=root
       field order/amount  "Amount"  number  required  "What the cus..."
       field order/tier  "Tier"  select  one of "gold", "silver"
       field order/pin  "Pin"  password
-      field order/address  "Address"  fieldset  required
+      field order/address  "Address"  fieldset
         field order/address/street  "Street"  input  required
         field order/address/city  "City"  input  required  "Where it is..."
       field order/lines  "Lines"  list
@@ -366,7 +366,7 @@ dialog  "New order"  key=dlg  "For a customer"
     field order/amount  "Amount"  number  required  "What the customer pays, without tax."
     field order/tier  "Tier"  select  one of "gold", "silver"
     field order/pin  "Pin"  password
-    field order/address  "Address"  fieldset  required
+    field order/address  "Address"  fieldset
       field order/address/street  "Street"  input  required
       field order/address/city  "City"  input  required  "Where it is sent to."
     field order/lines  "Lines"  list

@@ -118,6 +118,7 @@ export function PageWithSidebar({
               <UiSidebar
                 side={p.side === "right" ? "right" : "left"}
                 collapsible={(p.collapsible as "offcanvas" | "icon" | "none") ?? "offcanvas"}
+                className={p.cls as string}
               >
                 <PanelLinks links={links} />
                 {p.title ? (
@@ -285,6 +286,7 @@ function AccordionEntry({ id }: { id: string }) {
     <UiAccordionItem
       data-node={id}
       value={String(item.props.id)}
+      className={item.props.cls as string}
       style={item.props.hidden ? { display: "none" } : undefined}
     >
       <AccordionTrigger>{String(item.props.title ?? "")}</AccordionTrigger>

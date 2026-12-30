@@ -16,9 +16,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, get_args
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 
+from millwork import context
 from millwork.deprecation import OnceADict
 from millwork.icons import check_icon
-from millwork.nodes import Component, Wired, shown_bytes
+from millwork.nodes import WHOLE, Component, Wired, exact, shown_bytes, wire_value
 
 Format = Literal[
     "text",
@@ -184,6 +185,22 @@ class TableFilter(OnceADict):
     search: str = ""
 
 
+def _served(columns: Sequence[Column], rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The links in a table that lead to a route of the app and to no page: a
+    file it serves, which opens beside the app and not in its place."""
+    links = [c.key for c in columns if c.format == "link"]
+    s = context.current()
+    if not links or s is None:
+        return []
+    found = {row.get(key) for row in rows for key in links}
+    return sorted(v for v in found if isinstance(v, str) and s.app.serves(v))
+
+
+def _too_long(cell: Any) -> bool:
+    """Whether a cell is a whole number that a browser cannot hold."""
+    return type(cell) is int and not -WHOLE <= cell <= WHOLE
+
+
 def _wire_rows(rows: Sequence[Any]) -> list[dict[str, Any]]:
     """Every row as a JSON-ready dict of its own. A model is its own dump. The
     rest, dicts for the most part, go through the serializer in one call for
@@ -234,9 +251,6 @@ def _without_blobs(value: Any) -> Any:
 
 # Whole numbers up to here are held exactly by a number in a browser. Past
 # it two ids can arrive as one.
-_EXACT = 2**53
-
-
 def _as_tab(value: Any) -> Any:
     """A JSON value as a tab holds it after the wire: every number a float,
     and one that is no number at all, a NaN say, nothing."""
@@ -258,8 +272,7 @@ def _as_tab(value: Any) -> Any:
 def _mark(key: Any) -> Any:
     """A row key as the tab will tell it from another, in a form a set can
     hold, or None for one the tab gets as nothing. True and 1 are two keys
-    there, 1 and 1.0 are one, and so are two whole numbers too large for a
-    browser to keep apart."""
+    there, and 1 and 1.0 are one."""
     there = _as_tab(key)
     if there is None or isinstance(there, str | float):
         return there
@@ -271,9 +284,7 @@ def _mark(key: Any) -> Any:
 def _clash(keys: list[Any]) -> tuple[int, ...] | None:
     """What keeps a table's row keys from telling its rows apart: the one
     row that has none, or the two that share one. None when they do."""
-    marks = [
-        k if type(k) is str or (type(k) is int and -_EXACT < k < _EXACT) else _mark(k) for k in keys
-    ]
+    marks = [exact(k) if type(k) in (str, int) else _mark(k) for k in keys]
     if None not in marks and len(set(marks)) == len(marks):
         return None
     seen: dict[Any, int] = {}
@@ -484,9 +495,13 @@ class Table(Component):
                     f"and this one has {len(rows)}"
                 )
         return {
-            "rows": Wired(rows),
-            "keys": Wired(row_keys),
+            "rows": Wired(
+                [exact(row) if any(map(_too_long, row.values())) else row for row in rows]
+            ),
+            "keys": Wired(exact(row_keys)),
             "columns": [c.model_dump(mode="json") for c in columns],
+            "selected": exact(wire_value(self.selected)),
+            **({"served": served} if (served := _served(columns, rows)) else {}),
             "tone_rows": Wired(tone_rows),
             "tone_cells": Wired(tone_cells),
         }

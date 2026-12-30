@@ -14,26 +14,17 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
 import pytest
+from browser import ALT, DRAWN, WINDOW, Page, needs_a_browser
 from pydantic import BaseModel, Field
 
 import millwork as mw
 from millwork import ui
 from millwork.files import FileWriter
 from millwork.nodes import Tone
-from millwork.shot import _SETTLE, STILL, ShotError, _served, _Tab, find_browser, find_browsers
+from millwork.shot import _SETTLE
 from millwork.theme import Theme
 
-
-def _browser() -> str | None:
-    try:
-        return find_browser()
-    except ShotError:
-        return None
-
-
-pytestmark = pytest.mark.skipif(
-    _browser() is None, reason="no Chromium-family browser on this machine"
-)
+pytestmark = needs_a_browser
 
 
 class Range(BaseModel):
@@ -56,224 +47,6 @@ class Buckets(BaseModel):
     ranges: list[Range] = []
     steps: list[Annotated[Recode | Bucket, Field(discriminator="type")]] = []
     tags: list[str] = []
-
-
-# The window every page opens in. A browser's own window differs from one
-# system to the next, and below 768 pixels a page is laid out for a phone.
-WINDOW = {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False}
-# The keys held with a press, as the browser's own protocol numbers them.
-ALT, SHIFT = 1, 8
-# Whether the app has drawn its page, waited for as long as an app and a
-# browser get to start. Before that the tab holds its shell and nothing of
-# the page, and a shell can stand still for longer than a page is taken to
-# need to come to rest: the first page a browser loads is its slowest.
-DRAWN = """new Promise((done) => {
-  const until = performance.now() + 30000;
-  const look = () => {
-    if (document.querySelector("[data-node]")) done(true);
-    else if (performance.now() > until) done(false);
-    else setTimeout(look, 25);
-  };
-  look();
-})"""
-
-
-class Page:
-    """A page of an app in a browser, for as long as the block runs."""
-
-    def __init__(self, app: mw.App) -> None:
-        self.app = app
-        self.tab = _Tab(find_browsers())
-
-    async def __aenter__(self) -> Page:
-        self._served = _served(self.app)
-        base = await self._served.__aenter__()
-        try:
-            await self.tab.__aenter__()
-        except BaseException:
-            await self._served.__aexit__(None, None, None)
-            raise
-        try:
-            await self.tab.call("Page.enable")
-            await self.tab.call("Emulation.setDeviceMetricsOverride", **WINDOW)
-            await self.tab.call("Page.navigate", url=base + "/")
-            assert await self.tab.value(DRAWN), "the app did not draw its page"
-            await self.rest()
-        except BaseException:
-            await self.__aexit__(None, None, None)
-            raise
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        try:
-            await self.tab.__aexit__(*exc)
-        finally:
-            await self._served.__aexit__(*exc)
-
-    async def rest(self, at_most: int = 5000) -> None:
-        """Wait for the page to stop changing, for ``at_most`` milliseconds.
-        A page with a spinner on it never does, and is waited for that long."""
-        await self.tab.value(_SETTLE % {"timeout": at_most, "still": STILL}, at_most / 1000)
-
-    async def read(self, script: str) -> Any:
-        return await self.tab.value(script)
-
-    async def fields(self) -> list[str]:
-        """The place of every field the form has drawn."""
-        found: list[str] = await self.read(
-            "[...document.querySelectorAll('[data-field]')].map((e) => e.dataset.field)"
-        )
-        return found
-
-    async def press(self, label: str, nth: int = 0) -> None:
-        """Press the button that says ``label``, in words or to a screen
-        reader, or the ``nth`` of them."""
-        pressed = await self.read(
-            "(() => { const b = [...document.querySelectorAll('button')]"
-            ".filter((b) => (b.textContent.trim() || b.getAttribute('aria-label'))"
-            f" === {json.dumps(label)})[{nth}];"
-            " if (!b) return false; b.click(); return true; })()"
-        )
-        assert pressed, f"no button says {label!r}"
-        await self.rest()
-
-    async def click(
-        self, selector: str, text: str | None = None, at_most: int = 5000, *, shift: bool = False
-    ) -> None:
-        """Click with the mouse on what ``selector`` finds, the one that says
-        ``text`` when there are several. A press and a release at its
-        middle, which is what opens a select."""
-        says = "true" if text is None else f"e.textContent.trim() === {json.dumps(text)}"
-        at = await self.read(
-            f"(() => {{ const e = [...document.querySelectorAll({json.dumps(selector)})]"
-            f".find((e) => {says}); if (!e) return null;"
-            " const r = e.getBoundingClientRect();"
-            " return [r.x + r.width / 2, r.y + r.height / 2]; })()"
-        )
-        assert at, f"nothing at {selector} says {text!r}"
-        for kind in ("mousePressed", "mouseReleased"):
-            await self.tab.call(
-                "Input.dispatchMouseEvent",
-                type=kind,
-                x=at[0],
-                y=at[1],
-                button="left",
-                clickCount=1,
-                modifiers=SHIFT if shift else 0,
-            )
-        await self.rest(at_most)
-
-    async def on_top(self, selector: str, text: str | None = None) -> bool:
-        """Whether what ``selector`` finds, the one that says ``text``, is
-        what a press at its middle would land on."""
-        says = "true" if text is None else f"e.textContent.trim() === {json.dumps(text)}"
-        found: bool | None = await self.read(
-            f"(() => {{ const e = [...document.querySelectorAll({json.dumps(selector)})]"
-            f".find((e) => {says}); if (!e) return null;"
-            " const r = e.getBoundingClientRect();"
-            " const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);"
-            " return !!at && (e === at || e.contains(at)); })()"
-        )
-        assert found is not None, f"nothing at {selector} says {text!r}"
-        return found
-
-    async def middle(self, selector: str) -> tuple[float, float]:
-        """The middle of what ``selector`` finds, in the window."""
-        at = await self.read(
-            f"(() => {{ const e = document.querySelector({json.dumps(selector)});"
-            " if (!e) return null; const r = e.getBoundingClientRect();"
-            " return [r.x + r.width / 2, r.y + r.height / 2]; })()"
-        )
-        assert at, f"nothing at {selector}"
-        return at[0], at[1]
-
-    async def drag(
-        self, selector: str, to: tuple[float, float], *, let_go: bool = True, steps: int = 6
-    ) -> None:
-        """Press the mouse on what ``selector`` finds, carry it to a point
-        of the window in a few steps, and let go there."""
-        x0, y0 = await self.middle(selector)
-        mouse = {"button": "left", "clickCount": 1}
-        await self.tab.call("Input.dispatchMouseEvent", type="mousePressed", x=x0, y=y0, **mouse)
-        for i in range(1, steps + 1):
-            x, y = x0 + (to[0] - x0) * i / steps, y0 + (to[1] - y0) * i / steps
-            await self.tab.call(
-                "Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y, buttons=1, **mouse
-            )
-        if let_go:
-            await self.let_go(to)
-
-    async def let_go(self, at: tuple[float, float]) -> None:
-        await self.tab.call(
-            "Input.dispatchMouseEvent",
-            type="mouseReleased",
-            x=at[0],
-            y=at[1],
-            button="left",
-            clickCount=1,
-        )
-        await self.rest()
-
-    async def choose(self, nth: int, files: list[Path]) -> None:
-        """Choose files from the disk for the nth place that takes them, as
-        the dialog of the system does."""
-        page = await self.tab.call("DOM.getDocument")
-        found = await self.tab.call(
-            "DOM.querySelectorAll", nodeId=page["root"]["nodeId"], selector="input[type=file]"
-        )
-        await self.tab.call(
-            "DOM.setFileInputFiles", nodeId=found["nodeIds"][nth], files=[str(f) for f in files]
-        )
-
-    async def carry(self, selector: str, files: list[Path], *, let_go: bool = True) -> None:
-        """Carry files from the disk to the middle of what ``selector``
-        finds, and let go of them there."""
-        x, y = await self.middle(selector)
-        data = {"items": [], "files": [str(f) for f in files], "dragOperationsMask": 1}
-        for kind in ("dragEnter", "dragOver", "dragOver", *(["drop"] if let_go else [])):
-            await self.tab.call("Input.dispatchDragEvent", type=kind, x=x, y=y, data=data)
-
-    async def key(self, name: str, code: int, *, alt: bool = False, shift: bool = False) -> None:
-        """Press a key that types nothing, such as Escape, where the keyboard is."""
-        for kind in ("keyDown", "keyUp"):
-            await self.tab.call(
-                "Input.dispatchKeyEvent",
-                type=kind,
-                key=name,
-                code=name,
-                windowsVirtualKeyCode=code,
-                modifiers=(ALT if alt else 0) | (SHIFT if shift else 0),
-            )
-        await self.rest()
-
-    async def type(self, field: str, text: str) -> None:
-        """Type into a field, by its place in the form."""
-        selector = json.dumps(f'[data-field="{field}"] input')
-        focused = await self.read(
-            f"(() => {{ const i = document.querySelector({selector});"
-            " if (!i) return false; i.focus(); return true; })()"
-        )
-        assert focused, f"no field at {field}"
-        await self.tab.call("Input.insertText", text=text)
-
-    async def said_at(self, field: str | None) -> list[str]:
-        """What is wrong, as it is said at a field, or at the foot of the form."""
-        where = (
-            f"document.querySelector({json.dumps(f'[data-field="{field}"]')})"
-            if field is not None
-            else "document.querySelector('form')"
-        )
-        own = "[data-slot=field-error]" if field is None else ":scope > [data-slot=field-error]"
-        if field is None:
-            # The foot: what is said in the form and under no field of it.
-            script = (
-                f"[...{where}.querySelectorAll('{own}')]"
-                ".filter((e) => !e.closest('[data-field]')).map((e) => e.textContent)"
-            )
-        else:
-            script = f"[...{where}.querySelectorAll('{own}')].map((e) => e.textContent)"
-        said: list[str] = await self.read(script)
-        return said
 
 
 async def test_what_is_typed_in_a_row_of_a_list_is_what_the_form_submits() -> None:
@@ -5831,3 +5604,576 @@ async def test_a_slider_has_one_thumb_and_goes_back_when_the_page_keeps_its_valu
         await page.let_go((x - 120, y))
         assert await comes_to("kept", 100)
         assert len(told) == 2 and told[0] == 100 and told[1] < 100
+
+
+class Item(BaseModel):
+    name: str = Field("", title="Name")
+    receipt: mw.FileRef | None = Field(None, title="Receipt")
+
+
+class Claim(BaseModel):
+    items: list[Item] = Field([], title="Items")
+    photos: list[mw.FileRef] = Field([], title="Photos")
+
+
+async def test_a_form_waits_for_the_files_that_are_on_their_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from millwork import work
+
+    a, b, big = (tmp_path / name for name in ("a.txt", "b.txt", "big.txt"))
+    a.write_text("a")
+    b.write_text("b")
+    big.write_text("x" * 1_100_000)
+    # A slow line: an upload is taken in once it may be.
+    may = asyncio.Event()
+    take = work._receive_upload
+
+    async def slowly(*args: Any) -> None:
+        await may.wait()
+        await take(*args)
+
+    monkeypatch.setattr(work, "_receive_upload", slowly)
+    app = mw.App("claims", public=None)
+    got: list[Claim] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(
+                Claim,
+                key="f",
+                initial={"items": [{"name": n} for n in ("one", "two", "three")]},
+                overrides={"/photos": {"max_size_mb": 1}},
+                on_submit=lambda s, claim: got.append(claim),
+            )
+        )
+
+    async def begin(nth: int, file: Path) -> None:
+        may.clear()
+        await page.choose(nth, [file])
+        assert await turns(page, f"document.body.textContent.includes('{file.name}…')")
+
+    async def say(what: str) -> bool:
+        return await turns(page, f"document.querySelector('form').innerText.includes('{what}')")
+
+    async with Page(app) as page:
+        # A file goes with its row, wherever that is by the time it is in.
+        await begin(1, b)
+        await page.press("Remove", nth=0)
+        may.set()
+        assert await turns(page, "!document.body.textContent.includes('b.txt…')")
+        await begin(0 + 2, a)
+        # Its field takes no second one meanwhile, not by its label either.
+        shut = "document.querySelectorAll('input[type=file]')[2].disabled"
+        assert await page.read(shut) is True
+        # And a submit goes with it.
+        await page.press("Save")
+        assert got == []
+        may.set()
+        for _ in range(100):
+            if got:
+                break
+            await asyncio.sleep(0.02)
+        assert [(i.name, i.receipt and i.receipt.name) for i in got[0].items] == [
+            ("two", "b.txt"),
+            ("three", None),
+        ]
+        assert [p.name for p in got[0].photos] == ["a.txt"]
+        # A file that is taken out stays out when the next one comes in.
+        got.clear()
+        await begin(2, b)
+        await page.read(
+            "[...document.querySelectorAll('[data-field=\"/photos\"] button')]"
+            ".find((b) => b.ariaLabel === 'Remove').click()"
+        )
+        may.set()
+        assert await turns(page, "!document.body.textContent.includes('b.txt…')")
+        await page.press("Save")
+        assert [p.name for p in got[0].photos] == ["b.txt"]
+        # One that is refused keeps the form where it is, and can be left out.
+        got.clear()
+        await begin(2, big)
+        await page.press("Save")
+        may.set()
+        assert await say("larger than 1 MB")
+        await asyncio.sleep(0.2)
+        assert got == []
+        await page.press("Save")
+        assert [p.name for p in got[0].photos] == ["b.txt"]
+
+
+async def test_a_label_opens_no_picker_in_a_form_that_only_shows() -> None:
+    app = mw.App("shown", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Form(Item, read_only=True, on_submit=lambda s, item: None))
+
+    async with Page(app) as page:
+        assert await page.read("document.querySelector('input[type=file]').disabled") is True
+
+
+async def test_a_group_of_choices_is_called_by_its_label() -> None:
+    class Order(BaseModel):
+        size: Literal["S", "M"] = Field("S", json_schema_extra={"widget": "radio"})
+        extras: list[Literal["x", "y"]] = Field([])
+        look: Literal["p", "q"] = Field("p", json_schema_extra={"widget": "toggle"})
+        level: int = Field(3, ge=0, le=10, json_schema_extra={"widget": "slider"})
+
+    app = mw.App("groups", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Form(Order, on_submit=lambda s, order: None))
+
+    async with Page(app) as page:
+        await page.tab.call("Accessibility.enable")
+        nodes = (await page.tab.call("Accessibility.getFullAXTree"))["nodes"]
+    said = {(n["role"]["value"], n["name"]["value"]) for n in nodes if "name" in n and "role" in n}
+    groups = {("radiogroup", "Size"), ("group", "Extras"), ("group", "Look"), ("slider", "Level")}
+    assert groups <= said
+
+
+async def test_a_link_in_a_table_opens_a_page_of_the_app_where_it_is() -> None:
+    from starlette.responses import PlainTextResponse
+
+    app = mw.App("links", public=None)
+    rows = [{"id": 1, "here": "/other", "file": "/files/1", "there": "https://nowhere.invalid/x"}]
+    link = [ui.Column(key=key, format="link") for key in ("here", "file", "there")]
+
+    async def file(request: Any) -> PlainTextResponse:
+        return PlainTextResponse("one")
+
+    # What a route serves is shown beside the app and not in its place.
+    app.route("/files/{n}", file)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Table(rows=rows, columns=link))
+
+    @app.page("/other")
+    def other(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("The other page"))
+
+    async with Page(app) as page:
+        targets = "[...document.querySelectorAll('td a')].map((a) => a.target)"
+        assert await page.read(targets) == ["", "_blank", "_blank"]
+        await page.read("window.same = true")
+        await page.click("td a", "/other")
+        assert await turns(page, "document.body.textContent.includes('The other page')")
+        assert await page.read("window.same") is True
+
+
+async def test_an_id_of_64_bits_is_shown_and_handed_back_as_it_is() -> None:
+    # Next to each other, which a browser's own numbers cannot tell apart.
+    ids = [10**18 + n for n in range(3)]
+    app = mw.App("ids", public=None)
+    pressed: list[Any] = []
+    chosen: list[Any] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Table(
+                rows=[{"id": i, "name": f"row {n}"} for n, i in enumerate(ids)],
+                selection="rows",
+                selected=[ids[2]],
+                on_select=lambda s, keys: chosen.append(keys),
+                on_row_click=lambda s, key: pressed.append(key),
+            )
+        )
+
+    async with Page(app) as page:
+        shown = "[...document.querySelectorAll('tbody tr')].map((r) => r.children[1].textContent)"
+        assert await page.read(shown) == [str(i) for i in ids]
+        ticks = "[...document.querySelectorAll('tbody [role=checkbox]')]"
+        assert await page.read(f"{ticks}.map((c) => c.ariaChecked)") == ["false", "false", "true"]
+        await page.click("td", "row 1")
+        await page.read(f"void {ticks}[0].click()")
+        await page.rest()
+    assert pressed == [ids[1]]
+    assert chosen and sorted(chosen[-1]) == [ids[0], ids[2]]
+
+
+async def test_the_bar_of_work_that_is_done_is_full() -> None:
+    app = mw.App("bar", public=None)
+    tasks: list[mw.Task[Any]] = []
+
+    async def early() -> None:
+        mw.progress().set(0.6, "Row 60, and the rest was empty")
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        if not tasks:
+            tasks.append(s.task(early, label="Read"))
+        return ui.Page(ui.Progress(task=tasks[0]))
+
+    async with Page(app) as page:
+        now = "document.querySelector('[role=progressbar]').ariaValueNow"
+        assert await turns(page, f"{now} === '100'")
+
+
+# A connection that is slow to bring what the server says, by so much.
+SLOWLY = """(() => {
+  const Real = window.WebSocket;
+  window.WebSocket = class extends Real {
+    set onmessage(f) {
+      super.onmessage = (e) => setTimeout(() => f(e), %d);
+    }
+  };
+})()"""
+
+
+async def test_a_press_on_the_page_that_is_left_is_not_one_on_the_next() -> None:
+    app = mw.App("orders", public=None)
+    done: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Link(label="First", href="/orders/1"))
+
+    @app.page("/orders/{n}")
+    def order(s: mw.Session) -> ui.Component:
+        n = int(s.params["n"])
+        return ui.Page(
+            ui.Text(f"Order {n}", key="title"),
+            ui.Link(label="Next", href=f"/orders/{n + 1}"),
+            ui.Button("Delete", on_click=lambda s, _: done.append(f"deleted {n}")),
+            ui.Input(key="note", on_change=lambda s, text: done.append(f"{n}: {text}")),
+            header=ui.Header(ui.Button("Help", on_click=lambda s, _: done.append("help"))),
+        )
+
+    async def follow_and(press: str) -> None:
+        """Press something while the page that was asked for is on its way."""
+        done.clear()
+        await page.go("/orders/1")
+        await page.read("[...document.querySelectorAll('a')].at(-1).click()")
+        await asyncio.sleep(0.25)
+        assert await page.read("document.querySelector('[data-node$=\"/title\"]').textContent") == (
+            "Order 1"
+        )
+        await page.press(press)
+        assert await turns(page, "document.body.textContent.includes('Order 2')")
+        await asyncio.sleep(0.3)
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=SLOWLY % 600)
+        await follow_and("Delete")
+        assert done == []
+        # What stands around every page is the same on this one.
+        await follow_and("Help")
+        assert done == ["help"]
+        # What was typed is of the page it was typed on, said a moment later.
+        done.clear()
+        await page.go("/orders/1")
+        await page.read("document.querySelector('input').focus()")
+        await page.tab.call("Input.insertText", text="call back")
+        await page.read("[...document.querySelectorAll('a')].at(-1).click()")
+        assert await turns(page, "document.body.textContent.includes('Order 2')")
+        assert done == ["1: call back"]
+        assert await page.read("document.querySelector('input').value") == ""
+
+
+async def test_a_form_that_is_drawn_again_keeps_what_is_filled_in() -> None:
+    class Note(BaseModel):
+        text: str = ""
+
+    class Longer(Note):
+        extra: str = "more"
+
+    class Another(BaseModel):
+        text: str = "b"
+        extra: str = "less"
+
+    app = mw.App("again", public=None)
+    changed = mw.Signal()
+    now: dict[str, Any] = {"model": Note, "help": "", "initial": {"text": "a"}}
+    saved: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(
+                now["model"],
+                initial=now["initial"],
+                labels={"/text": {"help": now["help"]}},
+                on_submit=lambda s, note: saved.append(note.text),
+            )
+        )
+
+    home.connect(lambda s: s.follow(changed))
+    values = "[...document.querySelectorAll('form input')].map((i) => i.value).join()"
+
+    async with Page(app) as page:
+        await page.type("/text", "bc")
+        await page.press("Save")
+        assert saved == ["abc"]
+        # Nothing about what it opens with is new, and the draft is saved.
+        now["help"] = "Saved once."
+        changed.fire()
+        assert await turns(page, "document.body.textContent.includes('Saved once.')")
+        assert await page.read(values) == "abc"
+        # A field that is new comes with its own start.
+        now["model"] = Longer
+        changed.fire()
+        assert await turns(page, f"{values} === 'abc,more'")
+        # One of the same name that starts as something else is another field.
+        now["model"] = Another
+        changed.fire()
+        assert await turns(page, f"{values} === 'a,less'")
+        # And another start is what a form with nothing unsaved in it takes.
+        now["initial"] = {"text": "new"}
+        changed.fire()
+        assert await turns(page, f"{values} === 'new,less'")
+
+
+async def test_a_file_that_is_refused_as_it_is_sent_leaves_its_field_free(tmp_path: Path) -> None:
+    class Slip(BaseModel):
+        paper: mw.FileRef | None = None
+
+    big = tmp_path / "big.txt"
+    big.write_text("x" * 1_400_000)
+    app = mw.App("slip", public=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        small = {"/paper": {"max_size_mb": 1}}
+        return ui.Page(ui.Form(Slip, overrides=small, on_submit=lambda s, slip: None))
+
+    async with Page(app) as page:
+        # The refusal comes in between two pieces of the file.
+        await page.read(
+            "(() => { const real = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer ="
+            " async function () { const b = await real.call(this);"
+            " await new Promise((r) => setTimeout(r, 150)); return b; }; })()"
+        )
+        await page.choose(0, [big])
+        assert await turns(page, "document.body.textContent.includes('larger than 1 MB')")
+        await asyncio.sleep(0.5)
+        assert "big.txt…" not in await page.read("document.body.textContent")
+        assert await page.read("document.querySelector('input[type=file]').disabled") is False
+
+
+async def test_a_form_that_was_saved_as_the_connection_went_is_saved_once() -> None:
+    from fuzzing import LINE
+
+    class Order(BaseModel):
+        item: str = "tea"
+
+    app = mw.App("once", public=None)
+    saved: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Form(Order, on_submit=lambda s, order: saved.append(order.item)))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        # What is sent now is on its way for longer than the line is there.
+        save = "document.querySelector('form button[type=submit]')"
+        await page.read(f"void (line.up = 2000, {save}.click())")
+        await asyncio.sleep(0.1)
+        await page.read("void [...line.open].forEach((s) => s.drop())")
+        await asyncio.sleep(0.1)
+        assert await page.read(f"{save}.disabled") is True
+        await page.read(f"void (line.up = 0, {save}.click())")
+        for _ in range(200):
+            if saved:
+                break
+            await asyncio.sleep(0.02)
+        assert await turns(page, f"{save}.disabled === false")
+        await asyncio.sleep(0.3)
+        assert saved == ["tea"]
+
+
+async def test_what_is_typed_while_the_page_is_asked_for_again_is_kept() -> None:
+    app = mw.App("search", public=None)
+    kept: list[str] = []
+
+    @app.page("/")
+    def items(s: mw.Session) -> ui.Component:
+        q = s.query.get("q", "")
+        return ui.Page(
+            ui.Input(key="q", value=q, on_change=lambda s, text: s.navigate(f"/?q={text}")),
+            ui.Text(f"Results for {q}", key="results"),
+            ui.Link(label="All", href="/?view=all"),
+            ui.Input(key="note", on_change=lambda s, text: kept.append(text)),
+        )
+
+    @items.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.4)
+
+    def field(key: str) -> str:
+        return f"document.querySelector('[data-node$=\"/{key}\"] input')"
+
+    async with Page(app) as page:
+        # Each letter goes to the page with another query, which takes longer
+        # to come than the next letter.
+        await page.read(f"{field('q')}.focus()")
+        for letter in "abcd":
+            await page.tab.call("Input.insertText", text=letter)
+            await asyncio.sleep(0.3)
+        assert await turns(page, "document.body.textContent.includes('Results for abcd')")
+        assert await page.read(f"{field('q')}.value") == "abcd"
+
+        await page.read("document.querySelector('a').click()")
+        await asyncio.sleep(0.05)
+        await page.read(f"{field('note')}.focus()")
+        await page.tab.call("Input.insertText", text="call back")
+        for _ in range(200):
+            if kept:
+                break
+            await asyncio.sleep(0.02)
+        assert kept == ["call back"]
+        assert await page.read(f"{field('note')}.value") == "call back"
+
+
+async def test_a_field_that_is_only_passed_through_says_nothing() -> None:
+    app = mw.App("through", public=None)
+    said: list[tuple[str, Any]] = []
+    changed = mw.Signal()
+    held: dict[str, Any] = {"number": 5}
+
+    def told(name: str) -> Any:
+        return lambda s, value: said.append((name, value))
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Input(value="a", on_change=told("text"), key="text"),
+            ui.Textarea(value="a", on_change=told("area"), key="area"),
+            ui.NumberInput(value=held["number"], on_change=told("number"), key="number"),
+            ui.NumberInput(default=5, on_change=told("own"), key="own"),
+            ui.ColorPicker(value="#112233", on_change=told("color"), key="color"),
+            ui.Combobox(options=["a", "b"], value="a", on_change=told("combo"), key="combo"),
+        )
+
+    home.connect(lambda s: s.follow(changed))
+
+    def field(key: str) -> str:
+        node = f"document.querySelector('[data-node$=\"/{key}\"]')"
+        return f"{node}.querySelector('input, textarea, button')"
+
+    async with Page(app) as page:
+        for key in ("text", "area", "number", "own", "color", "combo"):
+            await page.read(f"{field(key)}.focus()")
+            await asyncio.sleep(0.05)
+            await page.read("document.activeElement.blur()")
+        await asyncio.sleep(0.5)
+        assert said == []
+        # What was typed is said on leaving. What someone else put in its
+        # place before that is not.
+        await page.read(f"{field('number')}.select()")
+        await page.tab.call("Input.insertText", text="7")
+        await page.read("document.activeElement.blur()")
+        for _ in range(100):
+            if said:
+                break
+            await asyncio.sleep(0.02)
+        assert said == [("number", 7)]
+        await page.read(f"{field('number')}.select()")
+        await page.tab.call("Input.insertText", text="8")
+        held["number"] = 20
+        changed.fire()
+        assert await turns(page, f"{field('number')}.value === '20'")
+        await page.read("document.activeElement.blur()")
+        await asyncio.sleep(0.3)
+        assert said == [("number", 7)]
+
+
+async def test_a_form_can_be_filled_in_and_sent_while_it_is_being_saved() -> None:
+    class Search(BaseModel):
+        q: str = ""
+        where: str = ""
+
+    app = mw.App("saving", public=None)
+    kept: dict[str, str] = {"q": "", "where": ""}
+    sent: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        async def store(s: mw.Session, search: Search) -> None:
+            await asyncio.sleep(0.4)
+            sent.append(search.q)
+            kept.update(search.model_dump())
+            s.navigate(f"/?q={search.q}")
+
+        return ui.Page(ui.Form(Search, initial=dict(kept), on_submit=store))
+
+    @home.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(0.4 if s.query else 0)
+
+    values = "[...document.querySelectorAll('form input')].map((i) => i.value).join()"
+    free = "document.querySelector('form button[type=submit]').disabled === false"
+
+    async with Page(app) as page:
+        await page.type("/q", "red")
+        await page.read("document.querySelector('form').requestSubmit()")
+        # Typed while the first field is on its way to be kept, which comes
+        # back as what the form opens with.
+        await page.type("/where", "attic")
+        assert await turns(page, free)
+        assert await page.read(values) == "red,attic"
+        # Sent again while the page is asked for with what was kept.
+        await page.type("/q", "der")
+        await page.read("document.querySelector('form').requestSubmit()")
+        for _ in range(200):
+            if len(sent) == 2:
+                break
+            await asyncio.sleep(0.02)
+        assert await turns(page, free)
+        assert sent == ["red", "redder"]
+        assert kept == {"q": "redder", "where": "attic"}
+        assert await page.read(values) == "redder,attic"
+
+
+async def test_a_new_record_that_is_saved_twice_is_one_record() -> None:
+    class Part(BaseModel):
+        name: str
+        count: int = 1
+
+    class Item(BaseModel):
+        id: int | None = Field(None, json_schema_extra={"hidden": True})
+        name: str = ""
+        note: str = ""
+        parts: list[Part] = []
+
+    app = mw.App("items", public=None)
+    stored: dict[int, Item] = {}
+    now: list[Item] = [Item(parts=[Part(name="bolt")])]
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        async def store(s: mw.Session, item: Item) -> None:
+            await asyncio.sleep(0.5)
+            if item.id is None:
+                item.id = len(stored) + 7
+            stored[item.id] = item
+            now[0] = item
+
+        return ui.Page(ui.Form(Item, initial=now[0], on_submit=store))
+
+    free = "document.querySelector('form button[type=submit]').disabled === false"
+
+    async with Page(app) as page:
+        await page.type("/name", "gate")
+        await page.read("document.querySelector('form').requestSubmit()")
+        # Filled in further while the record is being made.
+        await page.type("/note", "oak")
+        await page.type("/parts/0/name", "s")
+        assert await turns(page, free)
+        assert [i.model_dump() for i in stored.values()] == [
+            {"id": 7, "name": "gate", "note": "", "parts": [{"name": "bolt", "count": 1}]}
+        ]
+        await page.read("document.querySelector('form').requestSubmit()")
+        for _ in range(200):
+            if stored[7].note:
+                break
+            await asyncio.sleep(0.02)
+        assert [i.model_dump() for i in stored.values()] == [
+            {"id": 7, "name": "gate", "note": "oak", "parts": [{"name": "bolts", "count": 1}]}
+        ]

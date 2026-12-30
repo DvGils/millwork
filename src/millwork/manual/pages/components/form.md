@@ -98,7 +98,13 @@ is a [warning](/state/warnings) in the log.
 What `overrides` says of a file field, its `accept` and `max_size_mb`,
 is checked on the server as well as in the browser, and goes before the
 same keys in the model's `json_schema_extra`. A field that `fields`
-leaves out takes no upload.
+leaves out takes no upload. A file that `initial` holds is shown and comes
+back when the form is saved. A form that is saved while a file is still on
+its way waits for it.
+
+A field without a default has a star and has to be filled in. One that
+may stay empty has a default, as in `note: str = ""`, or says
+`{"required": False}` in `overrides`.
 
 A submit is checked on the server against the form as it was drawn,
 since a tab can send anything. A value that is not one of the choices of

@@ -44,7 +44,8 @@ ui.Table(rows=ROWS)
 `format` renders a value as `text`, `number`, `integer`, `percent`,
 `currency`, `date`, `datetime`, `bool`, `badge`, `link` or `code`.
 Numbers and dates follow the theme's `locale`, and `currency` uses the
-theme's `currency`, euros unless the theme names another.
+theme's `currency`, euros unless the theme names another. A `link` to a
+page of the app opens there, and any other opens a new tab.
 
 ```python live
 ui.Table(

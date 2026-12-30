@@ -72,6 +72,8 @@ export function typed(text: string, format: string, locale: string): Typed {
   const n = Number(digits);
   if (!Number.isFinite(n)) return { ok: false };
   if (format === "integer" && !Number.isInteger(n)) return { ok: false };
+  // One too long for a browser's own number goes as it was typed.
+  if (format === "integer" && !Number.isSafeInteger(n) && /^-?\d+$/.test(digits)) return { ok: true, value: digits };
   return { ok: true, value: format === "percent" ? Number((n / 100).toPrecision(12)) : n };
 }
 

@@ -187,6 +187,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
 
     conn = Connection(ws, session.id[:6])
     conn.pace = app.pace(session.client or "?")
+    conn.line = first.line
     try:
         session.attached(conn, seen)
         session.in_zone(zone)

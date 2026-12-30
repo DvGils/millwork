@@ -27,11 +27,11 @@ interface Boot {
 }
 
 type ServerMessage =
-  | { type: "mount"; root: string; nodes: Record<string, Node>; title: string | null; path?: string | null; marks?: unknown }
+  | { type: "mount"; root: string; nodes: Record<string, Node>; title: string | null; path?: string | null; visit?: number; since?: number; marks?: unknown }
   | { type: "patch"; ops: PatchOp[] }
   | { type: "stream"; node: string; chunk: Record<string, unknown> }
   | { type: "command"; name: string; args: Record<string, unknown> }
-  | { type: "session"; id: string; resume: string; protocol: number; components?: Record<string, string> }
+  | { type: "session"; id: string; resume: string; protocol: number; components?: Record<string, string>; heard?: number | null }
   | { type: "ask"; request: string; node: string; timeout: number | null }
   | { type: "error"; message: string; fatal: boolean }
   | { type: "head"; request: string; payload: unknown }
@@ -110,9 +110,53 @@ export function getResumeToken(): string | null {
   return resumeToken;
 }
 
-function sendNow(msg: Record<string, unknown>) {
+function sendNow(msg: Record<string, unknown>, keep = false) {
   outSeq += 1;
-  socket!.send(JSON.stringify({ seq: outSeq, msg }));
+  const text = JSON.stringify({ seq: outSeq, msg });
+  if (keep) keepSent(outSeq, text, msg);
+  socket!.send(text);
+}
+
+// What was sent last, for as long as it can have been sent for nothing. A
+// connection is often gone well before the browser says so, a phone's most of
+// all, and what was sent in between reaches nobody. When the tab is back the
+// session says the number of the last message it heard, and what came after
+// that is sent again.
+const KEPT = 50;
+const KEPT_CHARS = 1_000_000;
+const sent: { seq: number; text: string; msg: Record<string, unknown> }[] = [];
+let sentChars = 0;
+// What the tab calls itself, for the session to tell its numbers from those
+// of the page that was loaded before it.
+let lineName = "";
+
+function keepSent(seq: number, text: string, msg: Record<string, unknown>) {
+  sent.push({ seq, text, msg });
+  sentChars += text.length;
+  while (sent.length > KEPT || sentChars > KEPT_CHARS) dropSent();
+}
+
+function dropSent() {
+  sentChars -= sent.shift()!.text.length;
+}
+
+function sendAgain(heard: number) {
+  while (sent.length && sent[0].seq <= heard) dropSent();
+  sent.forEach(({ text, msg }, i) => {
+    if (!overtaken(msg, sent[i + 1]?.msg)) socket?.send(text);
+  });
+}
+
+// Whether the message behind another one says all that is still to be said:
+// what a field holds now, right behind what it held before. A text that is
+// typed without a connection is one message then, and not one for each pause.
+// For the fields that say a value over and over. What an event of the app's
+// own component by that name means is not known here.
+const OVER_AND_OVER = new Set(["Input", "Textarea", "Slider", "ColorPicker"]);
+function overtaken(msg: Record<string, unknown>, next: Record<string, unknown> | undefined): boolean {
+  if (next?.name !== "change" || msg.name !== "change") return false;
+  if (msg.node !== next.node || msg.visit !== next.visit) return false;
+  return OVER_AND_OVER.has(store.get(String(msg.node))?.type ?? "");
 }
 
 // What a field has yet to say: a change it is holding for a moment, so that
@@ -141,12 +185,15 @@ function sayFirst() {
 
 function send(msg: Record<string, unknown>) {
   sayFirst();
-  if (socket && socket.readyState === WebSocket.OPEN && status === "open") sendNow(msg);
-  else if (!closedForGood) queue.push(msg);
+  if (socket && socket.readyState === WebSocket.OPEN && status === "open") sendNow(msg, true);
+  else if (!closedForGood) {
+    if (queue.length && overtaken(queue[queue.length - 1], msg)) queue.pop();
+    queue.push(msg);
+  }
 }
 
 export function emit(node: string, name: string, payload: unknown = null) {
-  send({ type: "event", node, name, payload });
+  send({ type: "event", node, name, payload, visit: spokenOn() });
 }
 if (typeof window !== "undefined") (window as unknown as { __mwEmit?: typeof emit }).__mwEmit = emit;
 
@@ -175,7 +222,7 @@ export async function emitHeard(node: string, name: string, payload: unknown = n
 // store something, or when the session is not waited for any longer.
 export function emitAsked(node: string, name: string, payload: unknown = null): Promise<boolean> {
   const tag = String(++tagged);
-  send({ type: "event", node, name, payload, tag });
+  send({ type: "event", node, name, payload, tag, visit: spokenOn() });
   return new Promise((resolve) => {
     const done = (through: boolean) => {
       if (!unheard.delete(tag)) return;
@@ -276,7 +323,7 @@ export function request(node: string, name: string, payload: unknown = null, opt
     if (opts.body) msg.size = opts.body.size;
     if (!socket || socket.readyState !== WebSocket.OPEN || status !== "open") {
       pending.delete(id);
-      reject(new Error("not connected"));
+      reject(new Error(t("disconnected")));
       return;
     }
     sayFirst();
@@ -316,7 +363,8 @@ async function stream(id: string, body: Blob, onProgress: ((f: number) => void) 
     if (!again || again !== s || again.readyState !== WebSocket.OPEN) return;
     again.send(packFrame(id, bytes));
     sent += bytes.length;
-    onProgress?.(sent / total);
+    // One that was answered meanwhile, refused say, is on its way no more.
+    if (!done()) onProgress?.(sent / total);
   }
 }
 
@@ -416,6 +464,31 @@ let drawn = "";
 export function drawnPage(): string {
   return drawn;
 }
+// The visit of a page that is on the screen, as the session counts them. Every
+// event says it, for the session to tell a press on the page that is left
+// from one on the page that has taken its place. Something that was held back
+// is of the visit it was done on. Another session counts anew.
+interface Spot {
+  session: string | null;
+  visit: number | null;
+}
+let onVisit: number | null = null;
+let heldOn: Spot | null = null;
+export function spot(): Spot {
+  return { session: sessionId, visit: onVisit };
+}
+function spokenOn(): number | null {
+  return heldOn && heldOn.session === sessionId ? heldOn.visit : onVisit;
+}
+export function asOf(at: Spot, say: () => void) {
+  const was = heldOn;
+  heldOn = at;
+  try {
+    say();
+  } finally {
+    heldOn = was;
+  }
+}
 const bare = (path: string) => path.split(/[?#]/, 1)[0];
 let pendingScroll: number | null = null;
 let poppedScroll: number | null = null;
@@ -506,7 +579,9 @@ function apply(m: ServerMessage) {
       const same = m.id === sessionId;
       if (!same) {
         lastSeq = 0;
+        onVisit = null;
         queue.length = 0;
+        while (sent.length) dropSent();
         if (sessionId !== null) forgetFiles();
         forgetReplies();
         forgetHeard();
@@ -523,7 +598,8 @@ function apply(m: ServerMessage) {
       }
       if (m.components) syncVersions(m.components);
       setStatus("open");
-      while (queue.length && socket && socket.readyState === WebSocket.OPEN) sendNow(queue.shift()!);
+      if (same && typeof m.heard === "number") sendAgain(m.heard);
+      while (queue.length && socket && socket.readyState === WebSocket.OPEN) sendNow(queue.shift()!, true);
       break;
     }
     case "mount": {
@@ -544,8 +620,11 @@ function apply(m: ServerMessage) {
       // The keyboard may still wait for something on the page that goes.
       // Where this page wants it is said behind the page itself.
       dropFocus();
-      store.mount(m.root, m.nodes, m.title, anotherPage);
+      // The session says which page it is. The first one of a session is
+      // told by its address: a tab whose session was lost goes on where it was.
+      store.mount(m.root, m.nodes, m.title, onVisit === null ? anotherPage : (m.since ?? 0) > onVisit);
       anotherPage = false;
+      onVisit = m.visit ?? null;
       drawn = bare(boot.path);
       // A page brings its marks. The ones there were are the last page's.
       marks.set(parseMarks(m.marks));
@@ -789,6 +868,7 @@ export function connect() {
       bundle: boot.bundle ?? null,
       timezone: timeZone(),
       theme: theme().stamp ?? null,
+      line: (lineName ||= requestId()),
     });
     // "open" comes with the session message: nothing else is sent before the
     // server has said which session this socket speaks for.

@@ -379,9 +379,10 @@ class Task[T]:
             # to the person and is nothing that went wrong in the app.
             if not self.quiet:
                 shown = self._error_shown()
+                say = self._session.text
+                why = shown.message if shown else say("something_went_wrong")
                 self._session.toast(
-                    f"{self.label} failed: {shown.message if shown else ''}",
-                    tone="destructive",
+                    say("task_failed", label=self.label, why=why), tone="destructive"
                 )
             if not isinstance(exc, Failed):
                 self._session._failed(

@@ -147,7 +147,7 @@ function TabPanel({ id }: { id: string }) {
     <TabsContent
       value={String(tab.props.id)}
       keepMounted
-      className="flex flex-col gap-4"
+      className={cn("flex flex-col gap-4", tab.props.cls as string)}
       style={tab.props.hidden ? { display: "none" } : undefined}
     >
       <SlotChildren ids={tab.children} />
@@ -359,6 +359,9 @@ const alertIcon: Record<string, string> = {
 };
 
 const alertTone: Record<string, string> = {
+  muted: "border-dashed text-muted-foreground",
+  primary: "border-primary text-primary",
+  accent: "bg-accent text-accent-foreground *:data-[slot=alert-description]:text-accent-foreground",
   success: "text-success *:data-[slot=alert-description]:text-success",
   warning: "text-warning *:data-[slot=alert-description]:text-warning",
 };

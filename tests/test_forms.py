@@ -1,7 +1,7 @@
 import json
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import pytest
 from pydantic import BaseModel, Field, SecretStr
@@ -1477,3 +1477,143 @@ async def test_what_a_form_opened_with_is_its_own_page_and_its_own_start(tmp_pat
         assert got == [] and page.commands[-1].args["issues"][0]["code"] == "form_changed"
         await page.submit("f", {"owner": 1, "lines": []})
         assert got.pop() == Rows(owner=2, lines=[])
+
+
+async def test_a_file_a_form_opens_with_comes_back_with_it() -> None:
+    class Item(BaseModel):
+        name: str = ""
+        receipt: mw.FileRef | None = None
+        photos: list[mw.FileRef] = []
+
+    app = mw.App("files", public=None)
+    held: dict[str, Any] = {}
+    gone = {"id": "gone", "name": "old.txt", "size": 3, "mime": "text/plain"}
+    got: list[Item] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        if not held:
+            held["it"] = s.files.add(b"one", name="one.txt")
+            held["other"] = s.files.add(b"two", name="two.txt")
+        opened = {"receipt": held["it"], "photos": [held["it"]]}
+        return ui.Page(
+            ui.Form(Item, key="a", initial=Item(**opened), on_submit=lambda s, v: got.append(v)),
+            ui.Form(Item, key="b", initial=opened, on_submit=lambda s, v: got.append(v)),
+            ui.Form(Item, key="c", initial={"receipt": gone}, on_submit=lambda s, v: got.append(v)),
+        )
+
+    async with TestApp(app).open("/") as page:
+        sent = held["it"].model_dump(mode="json", include={"id", "name", "size", "mime"})
+        for form in ("a", "b"):
+            await page.submit(form, {"name": "x", "receipt": sent, "photos": [sent]})
+            assert page.issues() == []
+            assert got[-1].receipt == held["it"] and got[-1].photos == [held["it"]]
+        # One that was written out, and that the session has no longer.
+        await page.submit("c", {"name": "x", "receipt": gone, "photos": []})
+        assert page.issues() == [] and got[-1].receipt is None
+        # Another file of the session is not the form's to hand out.
+        other = {**sent, "id": held["other"].id}
+        await page.submit("a", {"name": "x", "receipt": other, "photos": []})
+        assert got[-1].receipt is None
+
+
+async def test_a_choice_that_was_not_made_is_asked_for() -> None:
+    class Part(BaseModel):
+        category: str
+        shelf: str = ""
+
+    app = mw.App("parts", public=None)
+    got: list[Part] = []
+    choices = {"choices": ["Brakes", "Wheels"]}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            *(
+                ui.Form(
+                    Part,
+                    key=widget,
+                    overrides={"/category": {**choices, "widget": widget}, "/shelf": choices},
+                    on_submit=lambda s, v: got.append(v),
+                )
+                for widget in ("select", "radio", "toggle")
+            )
+        )
+
+    async with TestApp(app).open("/") as page:
+        for widget in ("select", "radio", "toggle"):
+            await page.submit(widget, {"category": "", "shelf": ""})
+            assert page.issues() == [("/category", "This is required.")]
+            await page.submit(widget, {"category": "Wheels", "shelf": ""})
+            assert page.issues() == []
+    # The one that is empty by itself may stay so.
+    assert [p.shelf for p in got] == ["", "", ""]
+
+
+async def test_a_text_field_with_a_star_does_not_take_an_empty_text() -> None:
+    class Contact(BaseModel):
+        phone: str
+
+    class Person(BaseModel):
+        name: str
+        nick: str = ""
+        born: str | None = None
+        note: str
+        contacts: list[Contact] = []
+
+    app = mw.App("people", public=None)
+    got: list[Person] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Form(
+                Person,
+                key="form",
+                # What it opened with makes no difference to the star.
+                initial={"name": ""},
+                overrides={"/note": {"widget": "textarea", "required": False}},
+                on_submit=lambda s, person: got.append(person),
+            )
+        )
+
+    empty = {"name": "", "nick": "", "born": None, "note": ""}
+    async with TestApp(app).open("/") as page:
+        await page.submit("form", {**empty, "contacts": [{"phone": ""}]})
+        assert page.issues() == [
+            ("/name", "This is required."),
+            ("/contacts/0/phone", "This is required."),
+        ]
+        assert got == []
+        await page.submit("form", {**empty, "name": "Ada", "contacts": [{"phone": "1"}]})
+        assert page.issues() == []
+    assert [(p.name, p.nick, p.note) for p in got] == [("Ada", "", "")]
+
+
+def test_a_star_is_at_what_has_to_be_filled_in() -> None:
+    class Every(BaseModel):
+        text: str
+        text_with_default: str = ""
+        text_that_starts_empty: str = Field("", min_length=1)
+        maybe: str | None
+        number: int
+        yes: bool
+        tags: list[str]
+        tags_at_least_one: list[str] = Field(min_length=1)
+        tags_that_start_empty: list[str] = Field([], min_length=1)
+        slide: int = Field(ge=0, le=9)
+        buttons: bool
+        asked_for: list[str] = []
+        left: str
+
+    given = {
+        "/slide": {"widget": "slider"},
+        "/buttons": {"widget": "toggle", "choices": [(True, "Yes"), (False, "No")]},
+        "/asked_for": {"required": True},
+        "/left": {"required": False},
+    }
+    fields = ui.Form(Every, overrides=given).wire_extra()["schema"]["fields"]
+    assert {f["name"] for f in fields if f["required"]} == {
+        *("text", "text_that_starts_empty", "number", "tags_at_least_one"),
+        *("tags_that_start_empty", "buttons", "asked_for"),
+    }

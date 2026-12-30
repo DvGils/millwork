@@ -450,8 +450,8 @@ async def test_a_key_past_what_a_tab_can_count_comes_back_whole(tmp_path: Path) 
         )
 
     async with TestApp(app).open("/") as page:
-        # A tab reads the key as the float nearest to it and sends that.
-        await page.event("table", "row_click", float(big))
-        await page.event("table", "select", [float(big), 3.0])
+        # A tab gets the key written out and sends that.
+        await page.event("table", "row_click", str(big))
+        await page.event("table", "select", [str(big), 3.0])
         assert got == [big, [big, 3]]
         assert all(type(key) is int for key in got[1])

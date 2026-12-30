@@ -13,12 +13,8 @@ import { linkLook, namesAnd, safeUrl } from "../lib";
 import { pressable, pressLook } from "../press";
 import { Button } from "@/components/ui/button";
 import { Progress, ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { type MenuItem, MenuItems } from "./menu-items";
 
 export interface FileRef {
   id: string;
@@ -60,14 +56,6 @@ export function useFileUrl(id: string | null | undefined): string | null {
 
 function failedDownload() {
   toast.add({ title: t("download_failed"), type: "error" });
-}
-
-interface MenuItem {
-  id: string;
-  label: string;
-  icon?: string | null;
-  disabled?: boolean;
-  destructive?: boolean;
 }
 
 export function formatSize(n: number): string {
@@ -350,15 +338,7 @@ export const FileCard: Renderer = ({ props, emit }) => {
             {More ? <More /> : "…"}
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {actions.map((a) => {
-              const AIcon = icon(a.icon);
-              return (
-                <DropdownMenuItem key={a.id} disabled={Boolean(a.disabled)} variant={a.destructive ? "destructive" : "default"} onClick={() => emit("action", a.id)}>
-                  {AIcon ? <AIcon /> : null}
-                  {a.label}
-                </DropdownMenuItem>
-              );
-            })}
+            <MenuItems items={actions} onPick={(id) => emit("action", id)} />
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
@@ -419,6 +399,7 @@ export const Download: Renderer = ({ props, emit }) => {
       type="button"
       variant={variant === ("primary" as string) ? "default" : variant}
       size={downloadSize[String(props.size ?? "md")]}
+      className={props.cls as string}
       disabled={Boolean(props.disabled)}
       onClick={click}
     >

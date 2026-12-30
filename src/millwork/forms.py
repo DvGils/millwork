@@ -22,8 +22,9 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, ValidationError
 from pydantic_core import PydanticKnownError, to_jsonable_python
 
 from millwork.colors import as_colors
+from millwork.files import FileRef
 from millwork.icons import check_icon
-from millwork.nodes import wire_value
+from millwork.nodes import Whole, exact, wire_value
 
 Widget = str  # input, textarea, password, number, slider, switch, checkbox, select, radio,
 # toggle, checkboxes, multiselect, date, datetime, color, fieldset, list, union, file, hidden
@@ -73,6 +74,12 @@ WIDGETS: tuple[str, ...] = (
 
 LABEL_KEYS: tuple[str, ...] = ("label", "help", "placeholder", "tooltip", "choices")
 """What a form's ``labels`` say of a field."""
+# The widgets whose value is an answer when nothing is done to them: a no, a
+# place on a scale, a list with nothing in it.
+SAYS_SOMETHING = frozenset(
+    {"switch", "checkbox", "slider", "tags", "checkboxes", "multiselect", "files"}
+    | {"fieldset", "list", "union"}
+)
 FIELD_KEYS: tuple[str, ...] = (
     *LABEL_KEYS,
     "widget",
@@ -560,9 +567,9 @@ class _Offer:
         # The choices of a field that can be picked, as a tab says them.
         self._open: dict[int, frozenset[str]] = {}
 
-    def issue(self, at: str, key: str, **said: Any) -> None:
+    def issue(self, at: str, key: str, code: str = "not_offered", **said: Any) -> None:
         message = self.words(key, **said) if self.words else key
-        self.issues.append(Issue(pointer=at, message=message, code="not_offered"))
+        self.issues.append(Issue(pointer=at, message=message, code=code))
 
     def level(
         self,
@@ -607,8 +614,19 @@ class _Offer:
                 out[name] = value
         return out
 
+    @staticmethod
+    def left_empty(f: Mapping[str, Any], value: Any) -> bool:
+        """Whether nothing is filled in where something has to be, whatever
+        the field opened with. An empty text can be one of the choices."""
+        if not f.get("required") or f.get("fixed") or value not in (None, "", []):
+            return False
+        return value != "" or all(o["value"] != "" for o in f.get("options") or ())
+
     def field(self, f: Mapping[str, Any], value: Any, held: Any, at: str) -> Any:
         widget = f.get("widget")
+        if self.left_empty(f, value):
+            self.issue(at, "issue_required", code="missing")
+            return value
         if widget == "fieldset" and "fields" in f:
             return self.level(f["fields"], None, None, value, _held(held), at)
         if widget == "union":
@@ -626,7 +644,7 @@ class _Offer:
             # tab's to say.
             return held
         self.check(f, value, held, at)
-        return value
+        return self.whole(f, value)
 
     def model_of(
         self, f: Mapping[str, Any], value: Any, held: Mapping[str, Any] | None
@@ -663,14 +681,33 @@ class _Offer:
             out.append(self.level(fields, unseen, tag, row, held, f"{at}/{i}"))
         return out
 
+    @staticmethod
+    def whole(f: Mapping[str, Any], value: Any) -> Any:
+        """A choice that is a number too long for a browser, which came
+        written out, as the number it is."""
+        long = {o["value"] for o in f.get("options") or () if type(o["value"]) is Whole}
+        if not long:
+            return value
+        if isinstance(value, list):
+            return [int(v) if isinstance(v, str) and v in long else v for v in value]
+        return int(value) if isinstance(value, str) and value in long else value
+
     def check(self, f: Mapping[str, Any], value: Any, held: Any, at: str) -> None:
         """One value against what its field offered."""
-        if value is None or value == "":
-            return
-        if held is not _NOTHING and wire_value(held) == value:
-            # What the field held when the form opened is not the tab's doing.
+        if value is None:
             return
         widget, options = f.get("widget"), f.get("options")
+        if value == "":
+            # A choice that was not made, unless an empty text is one or is
+            # what the field opened with.
+            as_it_was = held is not _NOTHING and wire_value(held) == ""
+            if widget in _ONE_OF and options and not as_it_was:
+                if all(o["value"] != "" for o in options):
+                    self.issue(at, "issue_required", code="missing")
+            return
+        if held is not _NOTHING and exact(wire_value(held)) == value:
+            # What the field held when the form opened is not the tab's doing.
+            return
         if options is not None and widget in _ONE_OF | _SOME_OF:
             # A choice that cannot be picked stays where the field held it.
             open_ = self._open.get(id(f))
@@ -774,6 +811,25 @@ def file_fields(spec: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
     walk(list(spec.get("fields", [])))
     return out
+
+
+def files_in(value: Any) -> dict[str, Any]:
+    """The files in what a form opens with, by id. One that was written out
+    is a file for as long as the session has it, which is not told here."""
+    if isinstance(value, FileRef):
+        return {value.id: value}
+    if isinstance(value, BaseModel):
+        value = dict(value)
+    found: dict[str, Any] = {}
+    if isinstance(value, Mapping):
+        if _FILE_KEYS <= set(value) and isinstance(value["id"], str):
+            return {value["id"]: None}
+        value = value.values()
+    elif not _is_rows(value):
+        return found
+    for inside in value:
+        found.update(files_in(inside))
+    return found
 
 
 def resolve_files(draft: Any, lookup: Callable[[str], Any]) -> Any:
@@ -951,6 +1007,13 @@ class _Walker:
         if prop.get("choices"):
             spec["options"] = [self.option(c) for c in prop["choices"]]
             spec["widget"] = with_choices(spec["widget"], named="widget" in prop)
+        if prop.get("minItems", 0) > 0:
+            spec["min_items"] = prop["minItems"]
+        if (spec.get("default") == "" and prop.get("minLength", 0) > 0) or (
+            spec.get("default") == [] and "min_items" in spec
+        ):
+            # Empty is what it starts as, and not what the model takes.
+            spec["required"] = True
         return spec
 
     def option(self, c: Any) -> dict[str, Any]:
