@@ -31,6 +31,7 @@ export function useFileUrl(id: string | null | undefined): string | null {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
+    let stop = () => {};
     if (!id) {
       setUrl(null);
       return;
@@ -40,15 +41,17 @@ export function useFileUrl(id: string | null | undefined): string | null {
       .catch(() => {
         if (!alive) return;
         setUrl(null);
-        const stop = onStatus((s) => {
-          if (s === "open") {
-            stop();
-            if (alive) setAttempt((n) => n + 1);
-          }
+        // It is asked for once more when the line has been away and is back.
+        // On a line that is whole the session has no such file.
+        let away = false;
+        stop = onStatus((s) => {
+          if (s !== "open") away = true;
+          else if (away) setAttempt((n) => n + 1);
         });
       });
     return () => {
       alive = false;
+      stop();
     };
   }, [id, attempt]);
   return url;

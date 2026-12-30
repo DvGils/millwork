@@ -109,6 +109,12 @@ export async function signOut(): Promise<void> {
   window.location.assign(signOutUrl(next));
 }
 
+// A field that says what was typed in it as the keyboard leaves it, says so now.
+export function leaveField() {
+  const at = document.activeElement;
+  if (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) at.blur();
+}
+
 // Whether two paths name the same page. One may be spelled as the address bar
 // has it, percent signs and all, and the other as the app wrote it, so both
 // are decoded before they are compared. A path that does not decode is its

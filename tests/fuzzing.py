@@ -44,6 +44,9 @@ Action = tuple[Any, ...]
 LINE = """(() => {
   const Real = window.WebSocket;
   const line = (window.line = { up: 0, down: 0, open: new Set() });
+  // A page that is loaded again with something on its way asks first, which
+  // nobody is there to answer.
+  addEventListener("beforeunload", (e) => window.asks || e.stopImmediatePropagation(), true);
   window.failed = [];
   const note = (what) => window.failed.length < 20 && window.failed.push(String(what).slice(0, 400));
   // Two notices that come at once are measured in one go, which a browser

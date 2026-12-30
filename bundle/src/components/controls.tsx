@@ -9,8 +9,9 @@ import { has, placed } from "../lib";
 import { icon } from "../icons";
 import { t } from "../theme";
 import { useInField } from "./in-field";
+import { useSaving } from "../saving";
 import { emitAsked } from "../ws";
-import { Count, limitOf, PasswordInput, useDebounced, useOwnedText, usePutBack } from "./inputs";
+import { Count, limitOf, PasswordInput, useDebounced, useOwnedText } from "./inputs";
 import { Button as UiButton, buttonVariants } from "@/components/ui/button";
 import { anchorProps } from "./anchor";
 import { Input as UiInput } from "@/components/ui/input";
@@ -51,6 +52,7 @@ const fits = (size: unknown, cls: unknown) => cn("w-fit max-w-full whitespace-no
 
 export const Button: Renderer = ({ props, emit }) => {
   const Icon = icon(props.icon);
+  const saving = useSaving(props.form ? String(props.form) : null);
   const label = String(props.label ?? "");
   // `confirm` is the server's business: the session asks before running the handler.
   const click = () => {
@@ -89,7 +91,7 @@ export const Button: Renderer = ({ props, emit }) => {
     <UiButton
       variant={buttonVariant[String(props.variant ?? "primary")]}
       size={buttonSize[String(props.size ?? "md")]}
-      disabled={Boolean(props.disabled) || Boolean(props.loading)}
+      disabled={Boolean(props.disabled) || Boolean(props.loading) || saving}
       title={props.tooltip ? String(props.tooltip) : undefined}
       onClick={props.on_click ? click : undefined}
       className={fits(props.size, props.cls)}
@@ -130,7 +132,6 @@ export const Input: Renderer = ({ node, props }) => {
     type(next);
     if (props.on_change) say(next);
   };
-  usePutBack(node.id, Boolean(props.clear_on_submit), current, change, false);
   const clear = () => {
     change("");
     // The button goes away with the text, and the focus would go with it.

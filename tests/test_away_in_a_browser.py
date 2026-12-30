@@ -658,3 +658,89 @@ async def test_what_was_lost_is_remembered_until_there_is_a_page_to_tell_it_on()
         said = "document.querySelector('[data-slot=toast-description]')?.innerText"
         assert await turns(page, f"({said} ?? '').includes('Milk')")
         assert "A note" in await page.read(said)
+
+
+async def test_nothing_is_put_back_on_a_page_that_someone_leaves() -> None:
+    app = mw.App("leaves", public=None, components=None, session_grace=0.3)
+
+    class Note(BaseModel):
+        text: str = ""
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        async def never(s: mw.Session, _: object) -> None:
+            await asyncio.Event().wait()
+
+        return ui.Page(
+            ui.Link(label="There", href="/there"),
+            ui.Form(Note, key="note", on_submit=never),
+            ui.Chat(key="chat", on_message=never, cls="h-40"),
+        )
+
+    @app.page("/there")
+    def there(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("Another page"))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        for find, text in (("form input", "A note"), ("[data-node$='/chat'] textarea", "Hello")):
+            await page.read(f"void document.querySelector({find!r}).focus()")
+            await page.tab.call("Input.insertText", text=text)
+            if find == "form input":
+                await page.read("void document.querySelector('form').requestSubmit()")
+            else:
+                await page.key("Enter", 13)
+        await page.read("void document.querySelector('a[href=\"/there\"]').click()")
+        await away(page, [])
+        assert await turns(page, f"{TEXT}.includes('Another page')")
+        said = "document.querySelector('[data-slot=toast-description]')?.innerText"
+        assert await turns(page, f"{said} === 'Text: A note\\nHello'")
+
+
+async def test_a_text_that_a_colleague_wrote_over_is_shown_with_the_one_after_it() -> None:
+    held = {"note": ""}
+    changed = mw.Signal()
+
+    def made() -> mw.App:
+        app = mw.App("both", public=None, components=None, session_grace=0.3)
+
+        @app.page("/")
+        def home(s: mw.Session) -> ui.Component:
+            async def slow(s: mw.Session, text: str) -> None:
+                await s.task(asyncio.Event().wait())
+
+            return ui.Page(ui.Textarea(key="note", value=held["note"], on_change=slow))
+
+        @home.connect
+        def follow(s: mw.Session) -> None:
+            s.follow(changed)
+
+        return app
+
+    note = "document.querySelector('textarea')"
+    said = "document.querySelector('[data-slot=toast-description]')?.innerText"
+
+    async def put(page: Page, text: str) -> None:
+        await page.read(f"void ({note}.focus(), {note}.select())")
+        await page.tab.call("Input.insertText", text=text)
+        await page.rest()
+        await page.read(f"void {note}.blur()")
+
+    for colleague in (False, True):
+        held["note"] = ""
+        async with Page(made()) as page:
+            await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+            await page.go("/")
+            await put(page, "The meating")
+            if colleague:
+                held["note"] = "Theirs"
+                changed.fire()
+                assert await turns(page, f"{note}.value === 'Theirs'")
+            await put(page, "The meeting")
+            await away(page, [])
+            # What someone corrects is one text, and the last of it is all.
+            # What a colleague put in between makes two of them.
+            both = "The meating\nThe meeting" if colleague else "The meeting"
+            assert await turns(page, f"{said} === {both!r}"), colleague

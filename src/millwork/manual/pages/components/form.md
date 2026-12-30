@@ -330,7 +330,8 @@ ui.Form(
 ```
 
 The form's button is greyed from the press until the handler is done,
-and it turns when that takes more than a moment.
+and it turns when that takes more than a moment. What is typed in the form
+in that time is no part of what was sent.
 
 ## Submitting from outside
 

@@ -104,6 +104,8 @@ class Want:
     others come from the tab, a link or the back button, or from outside."""
     asked: int | None = None
     """What the tab that asked for it calls it."""
+    by: str | None = None
+    """The component whose handler asked for it."""
 
 
 def _of_the_app(path: str) -> None:
@@ -226,6 +228,9 @@ class Session[S]:
         # Whether it was a handler of the session's that asked for the page
         # that is being opened.
         self._sent_on = False
+        # The last visit that a handler ended by going to another page, and
+        # the component that was for.
+        self._sent_on_from: tuple[int, str | None] = (0, None)
         # What the tab calls the navigation that is under way.
         self._answers: int | None = None
         # What each form of the page was last sent with.
@@ -750,7 +755,8 @@ class Session[S]:
                 self.post(ServerError(message=self.text("too_many_actions"), fatal=False))
             done.set_result(None)
             return done
-        self._wanted.append(Want(path, done=done, own=own, asked=asked))
+        by = context.node() if own else None
+        self._wanted.append(Want(path, done=done, own=own, asked=asked, by=by))
         # Work that asks for another page goes there with it: what it
         # says from here on is not for the page it began on.
         context.on_visit(None)
@@ -788,6 +794,8 @@ class Session[S]:
         self.stage = SWITCHING
         want = self._wanted.popleft()
         self._sent_on = want.own
+        if self._leads_away(want):
+            self._sent_on_from = (self.visit, want.by)
         if want.asked is not None:
             # A page that sends the session on is answered by the next one.
             self._answers = want.asked
@@ -1042,12 +1050,16 @@ class Session[S]:
             self.command("moved", node=event.node)
         # A form can be sent again once it hears that there is no answer
         # coming, and a field and a chat that were emptied as their text was
-        # sent put it back. On a page that is being left there is no place
-        # for it, and the person is shown what they typed.
+        # sent put it back. On a page that is being left, or in a window that
+        # is shut by now, there is no place for it, and the person is shown
+        # what they typed.
         if event.tag is not None:
             self._refused.add(event.tag)
             left = (
                 not self.ready
+                or self.tree is None
+                or node is None
+                or offers.veiled(self.tree, event.node, False) is not None
                 or self.of_another_page(event)
                 or self.outdated(event)
                 or self._being_left()
@@ -2450,8 +2462,17 @@ class Session[S]:
         return self.entered(event) or (self._of_no_page(event) and not self._sent_on)
 
     def of_another_page(self, event: Event) -> bool:
-        """Whether an event is of a page the session has left."""
-        return (event.visit or 0) < self.since and not self._of_no_page(event)
+        """Whether an event is of a page the session has left. What stays over
+        the pages, a header say, is of none. But a button there whose handler
+        went to another page has been pressed: another press on it, on the
+        page as it was, is the second of a double click."""
+        visit = event.visit or 0
+        if visit >= self.since:
+            return False
+        if self._of_no_page(event):
+            left, by = self._sent_on_from
+            return visit <= left and event.node == by and not self.entered(event)
+        return True
 
     def outdated(self, event: Event) -> bool:
         """Whether an event is a press on this page as it was before it was

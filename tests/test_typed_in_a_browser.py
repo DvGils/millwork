@@ -390,3 +390,326 @@ async def test_what_was_on_its_way_is_shown_when_the_session_ends_for_good() -> 
         await page.read("void (line.off = false)")
         assert await turns(page, "document.body.innerText.includes('Too many open sessions')", 10)
         assert await turns(page, f"{NOTICE} === 'An entry'")
+
+
+async def test_a_picture_that_is_gone_keeps_nothing_from_coming_through() -> None:
+    app = mw.App("picture", public=None, components=None)
+    got: list[str] = []
+    held: dict[str, mw.FileRef] = {}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Image(src=held[s.id], alt="A picture"),
+            ui.Input(key="entry", clear_on_submit=True, on_submit=lambda s, v: got.append(v)),
+        )
+
+    @home.connect
+    def lose(s: mw.Session) -> None:
+        held[s.id] = s.files.add(b"x", name="a.png")
+        s.files.remove(held[s.id].id)
+
+    count = """(() => { window.asked = 0; const C = window.WebSocket;
+      window.WebSocket = class extends C { send(d) {
+        if (typeof d === 'string' && d.includes('"request"')) window.asked += 1;
+        super.send(d); } }; })()"""
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=count)
+        await page.go("/")
+        for n in range(2):
+            await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+            await write(page, "input", f"No {n}")
+            await page.key("Enter", 13)
+            await page.read("void (line.off = false)")
+            assert await holds(lambda n=n: got == [f"No {k}" for k in range(n + 1)], 10)
+        await page.rest()
+        # It is asked for once on each line, and not over and over.
+        assert await page.read("window.asked") == 3
+        assert await page.read("window.failed") == []
+
+
+async def test_a_text_that_was_not_sent_yet_is_shown_when_its_page_goes() -> None:
+    app = mw.App("half", public=None, components=None)
+
+    @app.page("/{name}")
+    def home(s: mw.Session) -> ui.Component:
+        name = s.params["name"]
+        return ui.Page(
+            ui.Text(f"Page {name}"),
+            ui.Link(label="Next", href="/b"),
+            ui.Input(key=f"code-{name}", on_submit=lambda s, v: s.navigate("/b")),
+        )
+
+    link = "document.querySelector('a[href=\"/b\"]')"
+    async with Page(app) as page:
+        # Who presses a link has left the field, and what was in it.
+        await page.go("/a")
+        await write(page, "input", "Left")
+        await page.read(f"void ({link}.focus(), {link}.click())")
+        assert await turns(page, "document.body.innerText.includes('Page b')")
+        assert await page.read(NOTICE) is None
+        # So has who sent it.
+        await page.go("/a")
+        await write(page, "input", "Sent")
+        await page.key("Enter", 13)
+        assert await turns(page, "document.body.innerText.includes('Page b')")
+        assert await page.read(NOTICE) is None
+        # Who types on after the press has not.
+        await page.go("/a")
+        await page.read(f"void ({link}.click(), document.querySelector('input').focus())")
+        await page.tab.call("Input.insertText", text="10-")
+        assert await turns(page, "document.body.innerText.includes('Page b')")
+        assert await turns(page, f"{NOTICE} === '10-'")
+
+
+async def test_what_is_typed_over_a_form_that_is_being_sent_is_no_part_of_it() -> None:
+    class Window(BaseModel):
+        open: bool = True
+
+    class Report(BaseModel):
+        title: str = ""
+
+    app = mw.App("reports", state=Window, public=None, components=None)
+    got: list[str] = []
+    go_on = asyncio.Event()
+
+    @app.page("/")
+    def home(s: mw.Session[Window]) -> ui.Component:
+        async def send(s: mw.Session[Window], report: Report) -> None:
+            await go_on.wait()
+            got.append(report.title)
+            s.state.open = False
+
+        return ui.Page(
+            ui.Dialog(
+                ui.Form(Report, key="report", submit=None, on_submit=send),
+                open=s.state.open,
+                title="A report",
+                footer=ui.Button("Send it", form="report"),
+            )
+        )
+
+    button = "[...document.querySelectorAll('button')].find((b) => b.innerText === 'Send it')"
+    async with Page(app) as page:
+        await page.go("/")
+        assert await turns(page, "!!document.querySelector('[role=dialog] input')")
+        await write(page, "[role=dialog] input", "First")
+        await page.read(f"void {button}.click()")
+        # The button is off for as long as it is being sent, also outside the form.
+        assert await turns(page, f"{button}.disabled")
+        await page.read("void document.querySelector('[role=dialog] input').select()")
+        await page.tab.call("Input.insertText", text="Second")
+        go_on.set()
+        assert await turns(page, "!document.querySelector('[role=dialog] input')")
+        assert await turns(page, f"{NOTICE} === 'Title: Second'")
+        assert got == ["First"]
+
+
+async def test_a_text_of_its_own_in_a_combobox_is_no_less_than_any_other() -> None:
+    app = mw.App("places", public=None, components=None)
+    changed = mw.Signal()
+    held: dict[str, Any] = {"place": None, "off": False, "gone": False}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        field = ui.Combobox(
+            key="place",
+            options=["Bergen", "Hamburg"],
+            allow_custom=True,
+            value=held["place"],
+            disabled=held["off"],
+            on_change=lambda s, v: held.update(place=v),
+        )
+        return ui.Page(ui.Text("Here"), *(() if held["gone"] else (field,)))
+
+    @home.connect
+    def follow(s: mw.Session) -> None:
+        s.follow(changed)
+
+    field = "document.querySelector('[role=combobox]')"
+    for how in ({"place": "Hamburg"}, {"off": True}, {"gone": True}):
+        held.update(place=None, off=False, gone=False)
+        async with Page(app) as page:
+            await page.go("/")
+            await write(page, "[role=combobox]", "Aberdeen")
+            held.update(how)
+            changed.fire()
+            if how == {"place": "Hamburg"}:
+                # It stays as it is typed, and is what counts once it is left.
+                await page.rest()
+                assert await page.read(f"{field}.value") == "Aberdeen"
+                await page.read("void document.activeElement.blur()")
+                assert await holds(lambda: held["place"] == "Aberdeen")
+                assert await page.read(NOTICE) is None
+            else:
+                assert await turns(page, f"{NOTICE} === 'Aberdeen'"), how
+
+
+async def test_a_page_is_loaded_again_with_what_was_sent() -> None:
+    app = mw.App("again", public=None, components=None)
+    got: list[object] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.NumberInput(value=None, key="amount", on_change=lambda s, v: got.append(v)),
+            ui.Input(key="entry", clear_on_submit=True, on_submit=lambda s, v: got.append(v)),
+        )
+
+    async with Page(app) as page:
+        await page.go("/")
+        await write(page, "[role=spinbutton]", "417")
+        await page.key("Enter", 13)
+        await write(page, "[role=spinbutton]", "9")
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        # Half a number is nobody's to store.
+        assert got == [417]
+        # With an entry that is on no server yet the browser asks first.
+        asks = "(() => { const e = new Event('beforeunload', { cancelable: true });"
+        asks += " window.asks = true; window.dispatchEvent(e); return e.defaultPrevented; })()"
+        assert await page.read(asks) is False
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        assert await page.read(asks) is False
+        await write(page, "input:not([role=spinbutton])", "An entry")
+        await page.key("Enter", 13)
+        assert await page.read(asks) is True
+        await page.read("void (line.off = false)")
+        assert await holds(lambda: got == [417, "An entry"], 10)
+        await page.rest()
+        assert await page.read(asks) is False
+
+
+async def test_a_second_report_into_a_window_that_closes_is_shown() -> None:
+    class Window(BaseModel):
+        open: bool = False
+
+    class Report(BaseModel):
+        title: str = ""
+
+    app = mw.App("closing", state=Window, public=None, components=None)
+    got: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session[Window]) -> ui.Component:
+        def show(s: mw.Session[Window], _: None) -> None:
+            s.state.open = True
+
+        def send(s: mw.Session[Window], report: Report) -> None:
+            got.append(report.title)
+            s.state.open = False
+
+        return ui.Page(
+            ui.Button("Open", on_click=show),
+            ui.Dialog(
+                ui.Form(Report, key="report", submit=None, on_submit=send),
+                open=s.state.open,
+                title="A report",
+                footer=ui.Button("Send it", form="report"),
+            ),
+        )
+
+    # Typed and sent, and once more so many milliseconds later, as the window
+    # is still on the screen.
+    twice = """async (ms) => {
+      const send = (text) => {
+        const field = document.querySelector('[role=dialog] input');
+        if (!field) return false;
+        field.focus();
+        const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        set.call(field, text);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        const named = [...document.querySelectorAll('button')];
+        const button = named.find((b) => b.innerText === 'Send it');
+        button?.focus();
+        button?.click();
+        return true;
+      };
+      send('First');
+      await new Promise((done) => setTimeout(done, ms));
+      return send('Second');
+    }"""
+    async with Page(app) as page:
+        for ms in (0, 10, 30, 60, 100):
+            await page.go("/")
+            got.clear()
+            await page.press("Open")
+            assert await turns(page, "!!document.querySelector('[role=dialog] input')")
+            typed = await page.read(f"({twice})({ms})")
+            assert await turns(page, "!document.querySelector('[role=dialog] input')")
+            if typed and "Second" not in got:
+                assert await turns(page, f"{NOTICE} === 'Title: Second'"), ms
+            assert len(got) == 1, ms
+
+
+async def test_the_last_letters_before_a_session_ends_are_shown() -> None:
+    app = mw.App("last", public=None, components=None)
+    sessions: list[mw.Session] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Textarea(key="note", value="", on_change=lambda s, v: None))
+
+    @home.connect
+    def came(s: mw.Session) -> None:
+        sessions.append(s)
+
+    async with Page(app) as page:
+        await page.go("/")
+        await page.read("void document.querySelector('textarea').focus()")
+        await page.tab.call("Input.insertText", text="Nearly")
+        # In the pause in which more could be typed.
+        sessions[-1].dismiss("Over and out.")
+        assert await turns(page, "document.body.innerText.includes('Over and out.')")
+        assert await turns(page, f"{NOTICE} === 'Nearly'")
+
+
+async def test_a_combobox_that_is_left_without_a_choice_follows_the_app_again() -> None:
+    class Team(BaseModel):
+        who: str = "Ann"
+
+    town = {"Ann": "Bergen", "Bob": "Hamburg"}
+    for custom in (False, True):
+        app = mw.App("team", state=Team, public=None, components=None)
+
+        @app.page("/")
+        def home(s: mw.Session[Team], custom: bool = custom) -> ui.Component:
+            def bob(s: mw.Session[Team], _: None) -> None:
+                s.state.who = "Bob"
+
+            return ui.Page(
+                ui.Button("Bob", on_click=bob),
+                ui.Text("Elsewhere"),
+                ui.Link(label="Next", href="/next"),
+                ui.Combobox(
+                    key="town",
+                    options=["Bergen", "Hamburg", "Oslo"],
+                    allow_custom=custom,
+                    value=town[s.state.who],
+                    on_change=lambda s, v: None,
+                ),
+            )
+
+        @app.page("/next")
+        def after(s: mw.Session[Team]) -> ui.Component:
+            return ui.Page(ui.Text("The next page"))
+
+        field = "document.querySelector('[role=combobox]')"
+        # Text of one's own is stored as the field is left, unless it is
+        # taken back with Escape.
+        for leave in ("Escape",) if custom else ("Escape", "a click"):
+            async with Page(app) as page:
+                await page.go("/")
+                await write(page, "[role=combobox]", "Os")
+                await page.rest()
+                if leave == "Escape":
+                    await page.key("Escape", 27)
+                await page.click("p", "Elsewhere")
+                assert await turns(page, f"{field}.value === 'Bergen'"), leave
+                await page.press("Bob")
+                assert await turns(page, f"{field}.value === 'Hamburg'"), (custom, leave)
+                await page.read("void document.querySelector('a[href=\"/next\"]').click()")
+                assert await turns(page, "document.body.innerText.includes('The next page')")
+                await page.rest()
+                assert await page.read(NOTICE) is None

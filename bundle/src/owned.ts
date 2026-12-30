@@ -32,6 +32,9 @@ export class OwnedText {
   private last: { mine: number; through: boolean } | null = null;
   // The texts this tab has told, the last few of them.
   private wrote: string[] = [];
+  // How often the server's value took the place of what was there. What is
+  // typed in between is one text, of which the last is all.
+  run = 0;
   private handed = 0;
 
   constructor(value: string) {
@@ -180,6 +183,7 @@ export class OwnedText {
   }
 
   private takes() {
+    this.run += 1;
     this.told = [];
     this.owed = false;
     this.due = false;

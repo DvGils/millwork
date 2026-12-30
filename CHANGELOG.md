@@ -163,6 +163,17 @@ minor versions, and a release says so here when it did.
   draft of a form in a window that is closed on the new page.
 - An entry that was sent as its page was being left does not turn up in the
   field of the same name on the next page.
+- A picture or a file that is gone keeps nothing back. From the moment one
+  could not be loaded, what was typed and pressed while the line was away was
+  lost each time.
+- The second of two quick presses on a button in the header that goes to
+  another page is dropped on a slow line as well. It counted on the next page.
+- A `ui.Button(form=)` outside its form is greyed while the form is saved, as
+  the form's own button is.
+- A text of one's own in a `ui.Combobox` stays while it is typed when someone
+  else changes the value.
+- The browser asks before a page is loaded again with an entry on it that
+  waits for the line.
 - A press with `confirm=` is looked at again once the question is answered. The
   handler ran for a button that was disabled or gone by then.
 - A form that is saved twice with a cut of the line in between keeps its button

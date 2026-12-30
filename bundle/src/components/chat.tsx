@@ -9,7 +9,7 @@ import { Boundary, Render } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
 import { namesAnd, safeUrl } from "../lib";
-import { useUnheard } from "./inputs";
+import { useReturned, useUnheard } from "./inputs";
 import { emitAsked, fileType, runsNothing } from "../ws";
 import { rest, sent, useLiveReply } from "../replies";
 import { droppedFiles, notTaken, upload, uploadAll, useFileUrl } from "./files";
@@ -716,6 +716,7 @@ function Composer({
   // written by then. Its files were with the session, and are gone when that
   // has ended.
   const without = (all: FileRefWire[]) => (all.length ? `${namesAnd(all.map((f) => f.name))}: ${t("disconnected")}` : null);
+  const returned = useReturned(node, text);
   const empty = useRef(true);
   empty.current = !text && !files.length;
   useUnheard(node, "message", (lost) => {
@@ -723,6 +724,7 @@ function Composer({
     if (!empty.current) return;
     empty.current = false;
     lost.back = true;
+    returned(was.text);
     setText(was.text);
     setCommand(was.command);
     if (lost.ended) setError(without(was.files));

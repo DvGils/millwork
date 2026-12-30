@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { applyTheme, t, theme, type ThemeBoot } from "./theme";
 import { store, type Node, type PatchOp } from "./store";
 import { copyText } from "./clipboard";
-import { base, isSigningOut, samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
+import { base, isSigningOut, leaveField, samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
 import { toast } from "@/components/ui/toast";
 import { invalidate, syncVersions } from "./custom";
 import { ensureTailwindRuntime, needsRuntime, runtimeLoaded } from "./tailwind-runtime";
@@ -82,7 +82,14 @@ if (typeof window !== "undefined") {
 
 function setStatus(s: Status) {
   status = s;
-  for (const l of listeners) l(s);
+  // What one component makes of it is not to keep the session from going on.
+  for (const l of Array.from(listeners)) {
+    try {
+      l(s);
+    } catch (e) {
+      console.error("millwork: a component failed on the connection", e);
+    }
+  }
 }
 
 export function closedReason(): string | null {
@@ -201,6 +208,9 @@ export type Typed = string | string[] | null;
 interface Waiting {
   msg: Record<string, unknown>;
   text: Typed;
+  // The text of a field that goes on by what is typed next has one name, by
+  // which the last stands for all of it.
+  run?: string;
   at: number;
   done?: (through: boolean) => void;
 }
@@ -215,13 +225,14 @@ export interface Lost {
   payload: unknown;
   ended: boolean;
   text: Typed;
+  run?: string;
   back?: boolean;
 }
 
-const lostOf = ({ msg, text }: Waiting, ended: boolean): Lost => ({ node: String(msg.node), name: String(msg.name), payload: msg.payload, ended, text });
+const lostOf = ({ msg, text, run }: Waiting, ended: boolean): Lost => ({ node: String(msg.node), name: String(msg.name), payload: msg.payload, ended, text, run });
 const tell = (detail: Lost) => window.dispatchEvent(new CustomEvent("mw:unheard", { detail }));
 // A field says its text over and over, so the last one is all of it.
-const shownAs = (e: Lost): Shown[] => [e.text].flat().map((text) => ({ text, field: e.name === "change" || Array.isArray(e.text) ? e.node : undefined }));
+const shownAs = (e: Lost): Shown[] => [e.text].flat().map((text) => ({ text, run: e.run, field: Array.isArray(e.text) ? e.node : undefined }));
 
 // Another message says all that this one did, which is not sent.
 function passOver(msg: Record<string, unknown>) {
@@ -238,7 +249,7 @@ function hearAnswer(args: Record<string, unknown>) {
   if (args.taken === false) {
     const said = lostOf(one, false);
     // On another page a component of the same name is another one.
-    if (!args.left && one.msg.visit === onVisit) tell(said);
+    if (!args.left && !goingTo && one.msg.visit === onVisit) tell(said);
     if (!said.back) show(t("not_sent"), shownAs(said));
   }
   one.done?.(args.through !== false);
@@ -271,8 +282,7 @@ function noteLost(): Record<string, unknown> | undefined {
   // still to be told then.
   const gone = lost?.events ?? [];
   for (const w of waiting.values()) if (!byItself.has(w.msg) && (w.text !== "" || cutAt - w.at < JUST_BEFORE)) gone.push(lostOf(w, true));
-  // Of what a field said over and over, the last is what it says.
-  const events = gone.filter((e, i) => e.name !== "change" || !gone.some((o, k) => k > i && o.node === e.node && o.name === "change"));
+  const events = gone.filter((e, i) => e.name !== "change" || !gone.some((o, k) => k > i && o.name === "change" && o.node === e.node && o.run === e.run));
   const forms = [...unsaved].map(([node, texts]) => ({ node, texts: texts() })).filter((f) => f.texts.length);
   lost = { path: lost?.path ?? bare(boot.path), events, forms, texts: lost?.texts ?? [] };
   for (const [tag, one] of Array.from(waiting)) {
@@ -282,24 +292,26 @@ function noteLost(): Record<string, unknown> | undefined {
   return goingTo && cutAt - goingTo.at < JUST_BEFORE ? goingTo.msg : undefined;
 }
 
-// There is no other session after this one. The page stays as it is, with
-// what is in its fields, and what was sent and not answered is told of.
+// There is no other session after this one, and the page takes nothing any
+// more. So everything that was typed and not stored is told of.
 function endForGood(why: string) {
+  leaveField();
+  sayFirst();
   closedForGood = true;
   endReason = why;
   setStatus("closed");
   noteLost();
-  tellLost();
+  tellSoon();
 }
 
 // What a field said last that was not heard, while the new page is drawn.
 export function lostChange(node: string): Lost | undefined {
-  return lost?.events.find((e) => e.node === node && e.name === "change");
+  return lost?.events.findLast((e) => e.node === node && e.name === "change");
 }
 
 // A text that was typed is not in its field any more.
-export function noteGone(field: string | undefined, text: Typed, title = t("not_sent")) {
-  const gone = [text].flat().map((text) => ({ text, field }));
+export function noteGone(field: string | undefined, text: Typed, title = t("not_sent"), run?: string) {
+  const gone = [text].flat().map((text) => ({ text, field, run }));
   if (lost) lost.texts.push(...gone);
   else show(title, gone);
 }
@@ -316,7 +328,8 @@ function tellLost() {
   if (!lost) return;
   const { path, events, forms, texts } = lost;
   lost = null;
-  const here = samePath(path, bare(boot.path));
+  // With another page asked for, or no session any more, nothing is put back.
+  const here = samePath(path, bare(boot.path)) && !goingTo && !closedForGood;
   // A window that is closing is on the screen for a moment still.
   const stays = (id: string) => {
     const el = here ? document.querySelector(`[data-node="${CSS.escape(id)}"]`) : null;
@@ -335,11 +348,12 @@ function tellLost() {
 interface Shown {
   text: string | null;
   field?: string;
+  run?: string;
 }
 interface Notice {
   id: string;
   title: string;
-  texts: { text: string; field?: string }[];
+  texts: (Shown & { text: string })[];
 }
 let notice: Notice | null = null;
 
@@ -347,12 +361,12 @@ function show(title: string, more: Shown[]) {
   // A press that came to nothing did nothing, which can be seen.
   if (title !== t("not_through") && more.every((m) => m.text === "")) return;
   const texts = notice?.texts ?? [];
-  for (const { text, field } of more) {
+  for (const { text, field, run } of more) {
     if (!text) continue;
     // What was typed on in the same field stands for what it was before.
-    const at = field === undefined ? -1 : texts.findIndex((had) => had.field === field && (text.startsWith(had.text) || had.text.startsWith(text)));
-    if (at < 0) texts.push({ text, field });
-    else if (text.length > texts[at].text.length) texts[at] = { text, field };
+    const at = texts.findIndex((had) => (run !== undefined ? had.run === run : field !== undefined && had.field === field && (text.startsWith(had.text) || had.text.startsWith(text))));
+    if (at < 0) texts.push({ text, field, run });
+    else if (run !== undefined || text.length > texts[at].text.length) texts[at] = { text, field, run };
   }
   if (notice?.title === t("not_through")) title = notice.title;
   const all = texts.map((one) => one.text).join("\n");
@@ -404,10 +418,10 @@ export function emit(node: string, name: string, payload: unknown = null) {
   else say(node, name, payload, "");
 }
 
-function say(node: string, name: string, payload: unknown, text: Typed, done?: Waiting["done"]) {
+function say(node: string, name: string, payload: unknown, text: Typed, done?: Waiting["done"], run?: string) {
   const msg = { type: "event", node, name, payload, tag: String(++tagged), visit: spokenOn() };
   if (closedForGood) return done?.(false);
-  waiting.set(msg.tag, { msg, text, at: performance.now(), done });
+  waiting.set(msg.tag, { msg, text, run, at: performance.now(), done });
   send(msg);
 }
 if (typeof window !== "undefined") (window as unknown as { __mwEmit?: typeof emit }).__mwEmit = emit;
@@ -432,13 +446,14 @@ export async function emitHeard(node: string, name: string, payload: unknown = n
 // not when the handler raised, when it left work behind that may still
 // store something, or when the session is not waited for any longer. `text`
 // is what was typed, for an event that takes it along.
-export function emitAsked(node: string, name: string, payload: unknown = null, text: Typed = ""): Promise<boolean> {
+export function emitAsked(node: string, name: string, payload: unknown = null, text: Typed = "", run?: string): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = globalThis.setTimeout(() => resolve(false), HEARD_WITHIN);
-    say(node, name, payload, text, (through) => {
+    const done = (through: boolean) => {
       globalThis.clearTimeout(timer);
       resolve(through);
-    });
+    };
+    say(node, name, payload, text, done, run);
   });
 }
 
@@ -1085,6 +1100,12 @@ function here(): string {
 if (typeof window !== "undefined") {
   // A phone ends a page that is out of sight without a word.
   window.addEventListener("pagehide", sayFirst);
+  // An entry that waits for the line is on no server yet, and its field is
+  // empty. Loading the page again is what people do when it says that it is
+  // reconnecting.
+  window.addEventListener("beforeunload", (e) => {
+    if (status !== "open" && !closedForGood && Array.from(waiting.values()).some((w) => w.text !== "")) e.preventDefault();
+  });
   document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && sayFirst());
   window.addEventListener("popstate", () => {
     const path = here();

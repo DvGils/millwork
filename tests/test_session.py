@@ -1486,6 +1486,7 @@ def test_a_press_on_the_header_waits_for_the_page_that_is_on_its_way(tmp_path: P
         header = ui.Header(
             ui.Button("Help", key="help", on_click=lambda s, _: done.append(f"help on {name}")),
             ui.Button("New", key="new", on_click=new),
+            ui.Input(key="find", on_change=lambda s, v: done.append(f"{v} on {name}")),
             key="top",
         )
         return ui.Page(ui.Text(name), header=header)
@@ -1518,6 +1519,7 @@ def test_a_press_on_the_header_waits_for_the_page_that_is_on_its_way(tmp_path: P
         say(type="hello", path="/", protocol=5)
         nodes = mounted()["nodes"]
         at = {n["props"].get("label"): i for i, n in nodes.items() if n["type"] == "Button"}
+        [at_field] = [i for i, n in nodes.items() if n["type"] == "Input"]
 
         # A link was followed, which takes nothing back of a press on the header.
         say(type="navigate", path="/list")
@@ -1540,6 +1542,26 @@ def test_a_press_on_the_header_waits_for_the_page_that_is_on_its_way(tmp_path: P
         mounted()
         time.sleep(0.1)
         assert done == ["new on home"]
+        # Also when it comes in once the page is there, on a line that takes
+        # its time. Another press, made on that page, is a new one.
+        say(type="event", node=at["New"], name="click", payload=None, visit=visit)
+        time.sleep(0.1)
+        assert done == ["new on home"]
+        # A first press on another button is no part of it.
+        say(type="event", node=at["Help"], name="click", payload=None, visit=visit)
+        for _ in range(200):
+            if len(done) == 2:
+                break
+            time.sleep(0.01)
+        assert done.pop() == "help on list"
+        # What was typed in the header meanwhile is no second press.
+        say(type="event", node=at_field, name="change", payload="abc", visit=visit)
+        say(type="event", node=at["Help"], name="click", payload=None, visit=visit + 1)
+        for _ in range(200):
+            if len(done) == 3:
+                break
+            time.sleep(0.01)
+        assert done == ["new on home", "abc on list", "help on list"]
 
 
 async def test_a_handler_that_took_its_time_says_nothing_to_the_next_page() -> None:

@@ -11,6 +11,7 @@ import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { locale, t } from "../theme";
 import { onTopOf, ROW } from "../draft";
+import { setSaving } from "../saving";
 import { emitAsked, getSessionId, onStatus } from "../ws";
 import { formatSize, notTaken, uploadAll, type FileRef } from "./files";
 import { DatePickerControl, MultiSelectControl } from "./choices";
@@ -318,10 +319,26 @@ export const Form: Renderer = ({ node, props, emit }) => {
     const said = words(held.current);
     return said.length ? said : [""];
   });
-  // Who sends it, cancels it or follows a link has left its fields.
-  useTyping(node.id, () => (dirty.current && under.current !== edits.current && document.activeElement?.closest(FIELDS) && formRef.current?.contains(document.activeElement) ? words(held.current) : []));
+  // Who sends it, cancels it or follows a link has left its fields. What is
+  // typed while it is being saved is not saved with it, and the window it is
+  // in can close on that.
+  useTyping(node.id, () => {
+    const at = document.activeElement;
+    const inside = under.current !== edits.current && Boolean(at?.closest(FIELDS)) && Boolean(formRef.current?.contains(at));
+    return dirty.current && (late.current || inside) ? words(held.current) : [];
+  });
   const [issues, setIssues] = useState<Issue[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const formId = props.form_id ? String(props.form_id) : null;
+  useEffect(() => {
+    if (formId === null) return;
+    setSaving(formId, submitting);
+    return () => setSaving(formId, false);
+  }, [formId, submitting]);
+  // Whether it was last changed while it was being saved.
+  const late = useRef(false);
+  const busy = useRef(false);
+  busy.current = submitting;
 
   // A new `initial` replaces a clean draft, never a dirty one. With the same
   // `initial` the form was drawn again for something else, a label say, and
@@ -487,6 +504,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
   const change = useCallback((pointer: string, next: (was: unknown) => unknown) => {
     held.current = setAt(held.current, pointer, next(getAt(held.current, pointer))) as Draft;
     edits.current += 1;
+    late.current = busy.current;
     setDraft(held.current);
     mark(true);
     // What was said of the places under this one was said of what it held

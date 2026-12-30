@@ -132,14 +132,19 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
   const seen = useRef(anew);
   // A password is told of and not shown.
   const [secret] = useState(() => isSecret(node));
+  const run = () => `${node} ${own.run}`;
   const say = (text: string, payload: unknown = text) => {
     const mine = own.says(text);
-    void emitAsked(node, "change", payload, secret ? null : text).then((through) => {
+    void emitAsked(node, "change", payload, secret ? null : text, run()).then((through) => {
       if (controlled) settle(own.answered(mine, through));
     });
   };
   // A text that Python hears of when it is sent, and not as it is typed.
-  useHolds(node, () => (!listens && !secret && own.kept && draft ? [draft] : []));
+  const kept = () => (!listens && !secret && own.kept && draft ? [draft] : []);
+  useHolds(node, kept);
+  // Who follows a link or sends it has left the field, and who types on in it
+  // as the next page comes has not.
+  useTyping(node, () => (isIn(node) ? kept() : []));
   useEffect(() => {
     if (seen.current === anew) {
       if (controlled) settle(own.hears(value));
@@ -159,13 +164,14 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
       unheard.back = true;
       return say(draft, unheard.payload);
     }
+    const typed = run();
     const { take, gone } = own.startsAnew(now, draft, !controlled);
     if (take) {
       setDraft(now);
       onServer?.();
     }
     if (unheard) unheard.back = !gone;
-    if (gone && draft) noteGone(node, secret ? null : draft);
+    if (gone && draft) noteGone(node, secret ? null : draft, undefined, typed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlled, value, anew]);
   // The person went back with the keyboard in the field, and it goes along.
@@ -189,18 +195,18 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
   };
 }
 
-// A field that is emptied as its text is sent. When nobody heard it, the text
-// is put back, unless there is another one in the field by then.
-// One that is typed in without looking up, an entry and Enter and the next, is
-// not given back a text after a while: it would be one with what is typed by
-// then. The person is shown it.
-export function usePutBack(node: string, empties: boolean, current: string, put: (text: string) => void, later = true) {
+// A field for a longer text that is emptied as it is sent. When the page did
+// not take it, it is put back, unless there is another one by then. A line for
+// one entry after another is not given one back: the next is typed behind it.
+export function usePutBack(node: string, empties: boolean, current: string, put: (text: string) => void) {
   const live = useRef(current);
   live.current = current;
+  const returned = useReturned(node, current);
   useUnheard(node, "submit", (lost) => {
-    if (!empties || live.current !== "" || typeof lost.payload !== "string" || (lost.ended && !later)) return;
+    if (!empties || live.current !== "" || typeof lost.payload !== "string") return;
     live.current = lost.payload;
     lost.back = true;
+    returned(lost.payload);
     put(lost.payload);
   });
 }
@@ -232,10 +238,20 @@ export function useTyping(node: string | undefined, text: () => string | string[
   );
 }
 
-// Who closes a window is done with the field they were in, which says what
-// was typed as the keyboard leaves it, before the window is closed.
-export function leaveField() {
-  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+// Whether the keyboard is in a field of a component.
+const isIn = (node: string) => {
+  const at = document.activeElement;
+  return Boolean(at?.matches("input, textarea") && at.closest(`[data-node="${CSS.escape(node)}"]`));
+};
+
+// A text that was sent and is put back is no draft: who sent it can have gone
+// on without a look at it. When it goes as it was put back, it is shown.
+export function useReturned(node: string, current: string): (text: string) => void {
+  const back = useRef("");
+  useTyping(node, () => (back.current === current ? back.current : ""));
+  return (text) => {
+    back.current = text;
+  };
 }
 
 // What a component does when an event of its own came to nothing: the page
@@ -666,6 +682,25 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
   // typed, so leaving the field after one sends nothing more, also while a
   // controlled value has yet to follow.
   const typedSince = useRef(false);
+  // What it holds is not changed under the hands of someone who types.
+  const stands = useRef(selected);
+  if (!typedSince.current) stands.current = selected;
+  // Left without a choice, it shows what it holds by now.
+  const [, again] = useState(0);
+  const done = () => {
+    typedSince.current = false;
+    again((n) => n + 1);
+  };
+  const own = () => (allowCustom && typedSince.current ? text.trim() : "");
+  useTyping(node.id, own);
+  const shut = Boolean(props.disabled);
+  useEffect(() => {
+    const left = own();
+    if (!shut || !left) return;
+    typedSince.current = false;
+    noteGone(node.id, left);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shut]);
   const choose = (next: string | null) => {
     typedSince.current = false;
     if (!controlled) setDraft(next);
@@ -686,7 +721,7 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
   return (
     <UiCombobox
       items={items}
-      value={selected}
+      value={stands.current}
       onValueChange={(v) => choose(v ? (v as Opt).value : null)}
       // The typed row stays whatever is typed. With `on_search` the server
       // has done the matching.
@@ -714,14 +749,18 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
         // What is typed takes the place of what it holds.
         onFocus={(e: React.FocusEvent<HTMLInputElement>) => {
           const field = e.currentTarget;
-          window.setTimeout(() => document.activeElement === field && field.select());
+          window.setTimeout(() => document.activeElement === field && !typedSince.current && field.select());
         }}
-        onBlur={commitCustom}
+        onBlur={() => {
+          commitCustom();
+          done();
+        }}
         onChange={() => {
           typedSince.current = true;
         }}
         onKeyDown={(e: React.KeyboardEvent) => {
           if (e.key === "Enter" && !lit.current) commitCustom();
+          if (e.key === "Escape") done();
         }}
       />
       <ComboboxContent>
