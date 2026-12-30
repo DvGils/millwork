@@ -630,3 +630,31 @@ async def test_nobody_is_told_of_a_window_they_typed_nothing_in() -> None:
         assert await turns(page, "!document.querySelector('[role=dialog]')")
         await page.rest()
         assert await page.read("document.querySelector('[data-slot=toast]')") is None
+
+
+async def test_what_was_lost_is_remembered_until_there_is_a_page_to_tell_it_on() -> None:
+    app = mw.App("twice", public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Input(key="line", clear_on_submit=True, on_submit=lambda s, v: None),
+            ui.Textarea(value="", key="note", on_change=lambda s, v: None),
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        for find, text in (("input", "Milk"), ("textarea", "A note")):
+            await page.read(f"void document.querySelector({find!r}).focus()")
+            await page.tab.call("Input.insertText", text=text)
+            await page.key("Enter", 13)
+        await page.read("void document.activeElement.blur()")
+        # The next session is there, and the line goes before its page is.
+        await page.read("void (line.breaks = 'mount')")
+        await away(page, [])
+        assert await page.read("line.breaks") is None
+        said = "document.querySelector('[data-slot=toast-description]')?.innerText"
+        assert await turns(page, f"({said} ?? '').includes('Milk')")
+        assert "A note" in await page.read(said)

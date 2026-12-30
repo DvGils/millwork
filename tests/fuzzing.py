@@ -83,8 +83,12 @@ LINE = """(() => {
       this.heard = { last: 0, due: [] };
       line.open.add(this);
       super.onclose = (e) => this.shut(e);
-      // While the line is off there is no getting through.
-      if (line.off) setTimeout(() => this.drop());
+      // While the line is off there is no getting through, also not for a
+      // server that is quicker than the browser.
+      if (line.off) {
+        this.cut = true;
+        setTimeout(() => this.drop());
+      }
     }
     // One after another, each as late as the line is slow, none past another.
     later(way, ms, what) {
@@ -99,8 +103,17 @@ LINE = """(() => {
         if (line.due.length) this.next(line);
       }, line.due[0][0] - performance.now());
     }
-    send(data) { this.later("sent", line.up, () => this.readyState === 1 && super.send(data)); }
-    set onmessage(f) { super.onmessage = (e) => this.later("heard", line.down, () => this.cut || f(e)); }
+    send(data) { this.later("sent", line.up, () => this.readyState === 1 && !this.cut && super.send(data)); }
+    set onmessage(f) {
+      super.onmessage = (e) => this.later("heard", line.down, () => {
+        // The line goes as a message of this kind is on its way.
+        if (!this.cut && line.breaks && String(e.data).includes(`"${line.breaks}"`)) {
+          line.breaks = null;
+          this.drop();
+        }
+        if (!this.cut) f(e);
+      });
+    }
     set onclose(f) { this.closed = f; }
     shut(e) {
       if (!line.open.delete(this)) return;

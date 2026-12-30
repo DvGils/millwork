@@ -267,11 +267,14 @@ if (typeof window !== "undefined") {
 }
 
 function noteLost(): Record<string, unknown> | undefined {
-  const gone = [...waiting.values()].filter((w) => !byItself.has(w.msg) && (w.text !== "" || cutAt - w.at < JUST_BEFORE)).map((w) => lostOf(w, true));
+  // A session can end before its page is there. What was lost before it is
+  // still to be told then.
+  const gone = lost?.events ?? [];
+  for (const w of waiting.values()) if (!byItself.has(w.msg) && (w.text !== "" || cutAt - w.at < JUST_BEFORE)) gone.push(lostOf(w, true));
   // Of what a field said over and over, the last is what it says.
   const events = gone.filter((e, i) => e.name !== "change" || !gone.some((o, k) => k > i && o.node === e.node && o.name === "change"));
   const forms = [...unsaved].map(([node, texts]) => ({ node, texts: texts() })).filter((f) => f.texts.length);
-  lost = { path: bare(boot.path), events, forms, texts: [] };
+  lost = { path: lost?.path ?? bare(boot.path), events, forms, texts: lost?.texts ?? [] };
   for (const [tag, one] of Array.from(waiting)) {
     waiting.delete(tag);
     one.done?.(false);
