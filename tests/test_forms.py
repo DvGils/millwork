@@ -311,8 +311,7 @@ async def test_forms_over_the_wire_nested_lists_unions_and_rejections(tmp_path) 
             await page.submit("ro", {"name": "a"})
         with pytest.raises(LookupError, match="is disabled"):
             await page.submit("off", {"name": "a"})
-        # Each form hears that its submit went nowhere, so it can be sent again.
-        assert [c.name for c in page.commands[before:]] == ["unheard"] * 2
+        assert page.commands[before:] == []
         assert not any(isinstance(v, Strict) for v in got)
 
 

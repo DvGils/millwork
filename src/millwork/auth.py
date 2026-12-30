@@ -1179,7 +1179,9 @@ class Auth:
             # own, so one that is slow to listen keeps none of the others.
             said = app.theme.text("signed_out")
             for session in theirs:
-                session.dismiss(said)
+                # A public page is there for a visitor as well.
+                public = session.page.public
+                session.dismiss(said, to=session.leaving_for(None) if public else None)
         return response
 
     async def route_oauth_start(self, request: Request) -> Response:

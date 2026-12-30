@@ -748,12 +748,19 @@ async def test_a_submit_that_came_too_late_can_be_sent_again(tmp_path: Path) -> 
     wire = Wire()
     session = await open_session(desk_app(tmp_path), wire)
     session.event(pressed("off"))
-    session.event(pressed("form", "submit", {"text": "a"}))
+    late = pressed("form", "submit", {"text": "a"}).model_copy(update={"tag": "7"})
+    session.event(late)
     await idle(session)
     # The form was disabled in front of it. It waits for no answer any more.
     assert session.state.done == ["once"]
-    told = [m["args"] for m in wire.messages if m.get("name") == "unheard"]
-    assert told == [{"node": "root/form", "event": "submit"}]
+    told = [m["args"] for m in wire.messages if m.get("name") == "heard"]
+    assert told[0] == {
+        "node": "root/form",
+        "tag": "7",
+        "through": True,
+        "taken": False,
+        "left": False,
+    }
     await over(session)
 
 

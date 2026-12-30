@@ -4,6 +4,7 @@ import { type CSSProperties, useContext, useEffect, useId, useRef, useState, use
 import type { Renderer } from "../render";
 import { Slot } from "../render";
 import { useStatus } from "../ws";
+import { leaveField } from "./inputs";
 import { HiddenAbove, useHiddenAbove } from "../veil";
 import { t } from "../theme";
 import { store, useAnew, useMounts, useNode } from "../store";
@@ -299,6 +300,7 @@ export const Dialog: Renderer = ({ node, props, children, emit }) => {
     disablePointerDismissal={props.dismissable === false}
     onOpenChange={(open, details) => {
       if (!open && besideIt(details)) return;
+      if (!open) leaveField();
       if (!open && props.dismissable !== false && props.on_close) emit("close");
     }}
   >

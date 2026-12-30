@@ -6,7 +6,7 @@ import { Render, Slot } from "../render";
 import { HiddenAbove, useHiddenAbove } from "../veil";
 import { emitHeard, useStatus } from "../ws";
 import { FieldAround, useInField } from "./in-field";
-import { useListSaid } from "./inputs";
+import { leaveField, useListSaid } from "./inputs";
 import { useMounts, useNode } from "../store";
 import { cn } from "cn";
 import { has } from "../lib";
@@ -461,6 +461,7 @@ export const Sheet: Renderer = ({ node, props, children, emit }) => {
     disablePointerDismissal={props.dismissable === false}
     onOpenChange={(open, details) => {
       if (!open && besideIt(details)) return;
+      if (!open) leaveField();
       if (!open && props.dismissable !== false && props.on_close) emit("close");
     }}
   >

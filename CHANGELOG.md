@@ -155,12 +155,31 @@ minor versions, and a release says so here when it did.
   well, at least once in four times `debounce_ms`, and when the page is
   closed or a phone puts it away. It waited for a pause, however long that
   took, and a reload before it lost everything.
-- A text in a field with `value=` that was not saved yet when its session
-  ended is shown to be copied. It was gone, or stood in the field and was
-  stored nowhere. A field that is stored as it is typed goes on from what
-  was stored.
-- A message that a chat does not take shows what was in it, unless it is
-  back in the composer.
+- What someone typed is with the app, in its field, or shown to them with a
+  button to copy it. It was gone without a word when its page or its field
+  went while they typed, when a colleague's change closed the field, and when
+  the server restarted before it had dealt with an entry. That goes for a
+  text, a number, a cell of a table, an entry, a message to a chat and the
+  draft of a form in a window that is closed on the new page.
+- An entry that was sent as its page was being left does not turn up in the
+  field of the same name on the next page.
+- A form that is saved twice with a cut of the line in between keeps its button
+  off until the second save is answered. It could be sent a third time.
+- A field that is stored as it is typed goes on from what was stored when its
+  session is lost.
+- A date with a time in a form is chosen from the calendar, with a field for
+  the time beside it. The browser's own field went by the browser's language,
+  so 03/04 was another day than the date beside it said.
+- A tag with a comma in it stays one tag when another one is added. It
+  stands between quotes in the field.
+- A page that is open to everyone goes on as a visitor's when the person who
+  is signed in there signs out elsewhere. It said that it had ended, and
+  stood still.
+- A tab and its duplicate each have a session of their own after a reload.
+  They took it from each other in turn.
+- The number of digits, a multiple, and a date in the past or the future that
+  a form refuses are told in the theme's words. They were in English.
+- The cross of a `ui.Select` with `clearable=True` stands beside its arrow.
 - A field whose handler takes the spaces off its text leaves the one at the
   end for as long as someone types. The next word was joined to it.
 - A `ui.Sidebar(open=)` opens and closes on a phone as Python says, and tells

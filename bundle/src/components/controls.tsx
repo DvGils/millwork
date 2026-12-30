@@ -9,7 +9,7 @@ import { has, placed } from "../lib";
 import { icon } from "../icons";
 import { t } from "../theme";
 import { useInField } from "./in-field";
-import { emitHeard } from "../ws";
+import { emitAsked } from "../ws";
 import { Count, limitOf, PasswordInput, useDebounced, useOwnedText, usePutBack } from "./inputs";
 import { Button as UiButton, buttonVariants } from "@/components/ui/button";
 import { anchorProps } from "./anchor";
@@ -164,8 +164,8 @@ export const Input: Renderer = ({ node, props }) => {
         if (e.key === "Enter" && props.on_submit) {
           later.flush();
           // Answered, so that one that was heard is known from one that was not.
-          void emitHeard(node.id, "submit", current);
-          own.sent();
+          void emitAsked(node.id, "submit", current, secret ? null : current);
+          own.sent(true);
           // Emptied here and now, for the next entry: a handler that cleared
           // the value would do it a round trip later, on top of what was
           // typed meanwhile.

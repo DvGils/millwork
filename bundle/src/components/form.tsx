@@ -4,14 +4,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
-import { Count, grouped, limitOf, PasswordInput, useUnheard } from "./inputs";
+import { Count, grouped, limitOf, PasswordInput, useHolds, useTyping, useUnheard } from "./inputs";
 import { NumberField } from "./number-field";
 import { digitsTyped, numberOf, written } from "../cell-edit";
 import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { locale, t } from "../theme";
 import { onTopOf, ROW } from "../draft";
-import { emitAsked, getSessionId, onStatus, unsaved } from "../ws";
+import { emitAsked, getSessionId, onStatus } from "../ws";
 import { formatSize, notTaken, uploadAll, type FileRef } from "./files";
 import { DatePickerControl, MultiSelectControl } from "./choices";
 import { ColorPickerControl } from "./color";
@@ -198,6 +198,29 @@ function filledIn(f: FieldSpec | undefined, value: unknown): unknown {
   return variant ? filled(variant.fields, value) : value;
 }
 
+// What was typed in a form since it began, for a person to read: the name of
+// each field with its text. What was chosen can be chosen again, and a
+// password is not shown.
+const TYPED = new Set(["input", "textarea", "number", "tags"]);
+const FIELDS = "input, textarea";
+export function typedIn(fields: FieldSpec[], draft: Draft, begun: Draft | undefined): string[] {
+  return fields.flatMap((f) => typedOf(f, draft[f.name], begun?.[f.name]));
+}
+function typedOf(f: FieldSpec, value: unknown, was: unknown): string[] {
+  if (value === null || value === undefined || value === "" || JSON.stringify(value) === JSON.stringify(was)) return [];
+  if (f.widget === "list" && f.item && Array.isArray(value)) {
+    const { item } = f;
+    return value.flatMap((row, i) => typedOf(item, row, Array.isArray(was) ? was[i] : undefined));
+  }
+  if (plain(value)) {
+    const inner = f.widget === "fieldset" ? f.fields : f.widget === "union" ? variantOf(f, value)?.fields : undefined;
+    return inner ? typedIn(inner, value, plain(was) ? was : undefined) : [];
+  }
+  if (!TYPED.has(f.widget)) return [];
+  const text = Array.isArray(value) ? writeTags(value) : typeof value === "number" ? written(value, locale()) : String(value);
+  return text ? [`${f.label}: ${text}`] : [];
+}
+
 // The model of a union that a value says it is. A tag can be a number, and a
 // model can go by more than one.
 function variantOf(f: FieldSpec, value: Draft): Variant | undefined {
@@ -286,15 +309,17 @@ export const Form: Renderer = ({ node, props, emit }) => {
   // A change can come between a drawing of the page and what the form makes
   // of that, so it is known at once and not by the next drawing.
   const dirty = useRef(false);
-  const mark = useCallback(
-    (on: boolean) => {
-      dirty.current = on;
-      if (on) unsaved.add(node.id);
-      else unsaved.delete(node.id);
-    },
-    [node.id],
-  );
-  useEffect(() => () => void unsaved.delete(node.id), [node.id]);
+  const mark = useCallback((on: boolean) => {
+    dirty.current = on;
+  }, []);
+  const words = (what: Draft) => typedIn(schema.fields, what, begun.current);
+  useHolds(node.id, () => {
+    if (!dirty.current) return [];
+    const said = words(held.current);
+    return said.length ? said : [""];
+  });
+  // Who sends it, cancels it or follows a link has left its fields.
+  useTyping(node.id, () => (dirty.current && under.current !== edits.current && document.activeElement?.closest(FIELDS) && formRef.current?.contains(document.activeElement) ? words(held.current) : []));
   const [issues, setIssues] = useState<Issue[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -366,6 +391,8 @@ export const Form: Renderer = ({ node, props, emit }) => {
   // sent. What is typed while a form is being saved is not saved with it.
   const edits = useRef(0);
   const sentAt = useRef(0);
+  // The same while it is on its way, and has no answer yet.
+  const under = useRef<number | null>(null);
   useEffect(
     () =>
       onStatus((s) => {
@@ -373,13 +400,18 @@ export const Form: Renderer = ({ node, props, emit }) => {
       }),
     [],
   );
+  // The last word on one that was sent before can come when the next is on
+  // its way, after a cut, and is not about that one.
+  const nth = useRef(0);
   const say = (what: Draft) => {
     const session = getSessionId();
+    const mine = (nth.current += 1);
     cut.current = false;
     sentAt.current = edits.current;
+    under.current = edits.current;
     sent.current = what;
-    void emitAsked(node.id, "submit", what).then((through) => {
-      if (through || cut.current || getSessionId() !== session) setSubmitting(false);
+    void emitAsked(node.id, "submit", what, words(what)).then((through) => {
+      if (nth.current === mine && (through || cut.current || getSessionId() !== session)) setSubmitting(false);
     });
   };
 
@@ -403,6 +435,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
     const onIssues = (e: Event) => {
       const d = (e as CustomEvent<{ node: string; issues: Issue[] }>).detail;
       if (d.node !== node.id) return;
+      if (d.issues.length) under.current = null;
       const again = d.issues.some((i) => i.code === "form_changed") && renew.current();
       setIssues(again ? [{ pointer: "", message: t("form_again") }] : d.issues);
       setSubmitting(false);
@@ -419,7 +452,11 @@ export const Form: Renderer = ({ node, props, emit }) => {
 
   // The page did not take the submit: it is not answered, and what was
   // filled in can be sent again.
-  useUnheard(node.id, "submit", () => setSubmitting(false));
+  useUnheard(node.id, "submit", (lost) => {
+    lost.back = true;
+    under.current = null;
+    setSubmitting(false);
+  });
 
   // An issue for a place with no field of its own, one tag of a list of
   // tags or a field the form leaves out, is said at the nearest field above
@@ -925,16 +962,21 @@ function FileControl({ f, id, value, ctx, pointer, multiple }: { f: FieldSpec; i
 // has. A text made from the tags at every key would lose the comma, and with
 // it the way to a second one.
 export function readTags(text: string, numbers: boolean, exact = false): (string | number)[] {
-  return text
-    .split(",")
+  // One with a comma in it stands between quotes, a quote in it twice.
+  return (text.match(/(?:\s*"(?:[^"]|"")*"\s*(?=,|$))|[^,]+/g) ?? [])
     .map((s) => s.trim())
+    .map((s) => (/^"(?:[^"]|"")*"$/.test(s) ? s.slice(1, -1).replaceAll('""', '"').trim() : s))
     .filter(Boolean)
     .map((s) => (numbers ? ((exact ? digitsTyped : numberOf)(s, "en-US") ?? s) : s));
 }
 
+export function writeTags(tags: unknown[]): string {
+  return tags.map((tag) => (/^"|,/.test(String(tag)) ? `"${String(tag).replaceAll('"', '""')}"` : String(tag))).join(", ");
+}
+
 function TagsInput({ value, numbers, exact, onChange, ...props }: { value: unknown[]; numbers: boolean; exact?: boolean; onChange: (tags: unknown[]) => void } & Pick<React.ComponentProps<"input">, "id" | "disabled" | "placeholder" | "aria-invalid">) {
   const [text, setText] = useState("");
-  const shown = JSON.stringify(readTags(text, numbers, exact)) === JSON.stringify(value) ? text : value.join(", ");
+  const shown = JSON.stringify(readTags(text, numbers, exact)) === JSON.stringify(value) ? text : writeTags(value);
   return (
     <Input
       {...props}
@@ -1112,18 +1154,31 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
     case "tags":
       return <TagsInput {...common} value={Array.isArray(value) ? (value as unknown[]) : []} numbers={f.item?.widget === "number"} exact={f.item?.exact} placeholder={f.placeholder ?? "a, b, c"} onChange={set} />;
     case "datetime":
-      return <Moment {...common} type="datetime-local" value={str} onChange={set} />;
+      return <Moment id={id} value={str} disabled={ctx.disabled} readOnly={ctx.readOnly} invalid={invalid} onChange={set} />;
     default:
       return counted(f, id, str, <Input {...common} {...described(f, id)} value={str} maxLength={f.max_length} placeholder={f.placeholder ?? undefined} readOnly={ctx.readOnly} onChange={(e) => set(e.target.value || (f.clearable ? null : ""))} />);
   }
 }
 
-// A date with a time. One in a time zone is shown as it is there, and stays
-// in it when it is changed.
-function Moment({ value, onChange, ...props }: Omit<ComponentProps<typeof Input>, "value" | "onChange"> & { value: string; onChange: (v: string | null) => void }) {
-  const zone = useRef("");
-  if (value) zone.current = /T.*?(Z|[+-]\d\d:?\d\d)$/i.exec(value)?.[1] ?? "";
-  return <Input {...props} value={value.slice(0, 16)} onChange={(e) => onChange(e.target.value ? e.target.value + zone.current : null)} />;
+// A date and a time. The date is chosen from the calendar and shown as every
+// other date is. The browser has one field for both, which goes by its own
+// language: 03/04 is another day in one that is English. The part that is
+// filled in stands there on its own until the other one is, and is refused
+// when it is sent like that. A zone the value came with goes back with it.
+const MOMENT = /^(\d{4}-\d\d-\d\d)?(?:T(\d\d:\d\d)?(?::\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$/i;
+function Moment({ id, value, disabled, invalid, readOnly, onChange }: { id: string; value: string; disabled?: boolean; invalid?: boolean; readOnly?: boolean; onChange: (v: string | null) => void }) {
+  const [, day = "", time = "", zone = ""] = MOMENT.exec(value) ?? [];
+  const kept = useRef("");
+  if (zone) kept.current = zone;
+  const say = (day: string, time: string) => onChange(day || time ? `${day}T${time}${day && time ? kept.current : ""}` : null);
+  return (
+    <div className="flex gap-2">
+      <div className="min-w-0 grow">
+        <DatePickerControl id={id} value={day || null} disabled={disabled || readOnly} invalid={invalid} onChange={(next) => say(typeof next === "string" ? next : "", time)} />
+      </div>
+      <Input type="time" className="w-32 shrink-0" aria-labelledby={`${id}-label`} aria-invalid={invalid || undefined} disabled={disabled} readOnly={readOnly} value={time} onChange={(e) => say(day, e.target.value)} />
+    </div>
+  );
 }
 
 // Whether a field shows its count: one that was asked to, and holds text.

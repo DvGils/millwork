@@ -1,12 +1,13 @@
 """A tab whose session ended while it was away: a laptop that slept for longer
 than the app waits, or a server that was started again."""
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
 from browser import Page, holds, needs_a_browser, turns
 from fuzzing import LINE
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 import millwork as mw
 from millwork import ui
@@ -178,9 +179,8 @@ async def test_a_choice_that_python_forgot_goes_back_to_where_it_starts() -> Non
         assert await turns(page, f"{at('told', '[role=switch]')}.ariaChecked === 'false'")
         # What Python was never told of is the tab's, and so is a text.
         assert await shown() == ["false", "true", "One", ["Typed", "Typed"]]
-        # The text that was told last, with no word from the session since, is
-        # told once more. No choice is.
-        assert heard == ["Typed"]
+        # The text was heard before, and is not told once more.
+        assert heard == []
 
 
 async def test_what_went_into_a_dead_line_is_told_of_too() -> None:
@@ -513,3 +513,120 @@ async def test_a_secret_is_not_shown_when_it_is_lost() -> None:
         assert await turns(page, f"{TEXT}.includes('may not have come through')")
         said = await page.read(TEXT)
         assert "A name" in said and "hunter2" not in said
+
+
+async def test_entries_that_wait_for_a_slow_one_are_told_of_one_by_one() -> None:
+    app = mw.App("counter", public=None, components=None, session_grace=0.3)
+    taken: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        async def take(s: mw.Session, code: str) -> None:
+            if taken:
+                await asyncio.Event().wait()
+            taken.append(code)
+
+        return ui.Page(ui.Input(key="code", clear_on_submit=True, on_submit=take))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void document.querySelector('input').focus()")
+        for n in range(1, 5):
+            await page.tab.call("Input.insertText", text=f"C-{n}")
+            await page.key("Enter", 13)
+        assert await holds(lambda: taken == ["C-1"])
+        await page.rest()
+        await away(page, [])
+        said = "document.querySelector('[data-slot=toast-description]')?.innerText"
+        # The first was taken, and the page was drawn after it.
+        assert await turns(page, f"{said} === 'C-2\\nC-3\\nC-4'")
+        assert await page.read("document.querySelector('input').value") == ""
+
+
+async def test_the_draft_of_a_window_that_is_shut_is_shown() -> None:
+    class Sheet(BaseModel):
+        open: bool = False
+
+    class Report(BaseModel):
+        title: str = ""
+        dose: float = 0
+        code: SecretStr = SecretStr("")
+
+    app = mw.App("report", state=Sheet, public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session[Sheet]) -> ui.Component:
+        def show(s: mw.Session[Sheet], _: None) -> None:
+            s.state.open = True
+
+        return ui.Page(
+            ui.Button("Show", on_click=show),
+            ui.Sheet(
+                ui.Form(Report, key="report", on_submit=lambda s, report: None),
+                ui.Textarea(default="", key="remark", on_submit=lambda s, text: None),
+                title="Report",
+                open=s.state.open,
+                on_close=lambda s, _: None,
+            ),
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.press("Show")
+        assert await turns(page, "!!document.querySelector('[role=dialog] form')")
+        for find, text in (
+            ('[data-field="/title"] input', "A title"),
+            ('[data-field="/dose"] input', ".5"),
+            ('[data-field="/code"] input', "hunter2"),
+            ("[role=dialog] textarea", "A remark"),
+        ):
+            await page.read(f"void document.querySelector({find!r}).focus()")
+            await page.tab.call("Input.insertText", text=text)
+        await away(page, [])
+        said = "document.querySelector('[data-slot=toast-description]')?.innerText"
+        assert await turns(page, f"{said} === 'Title: A title\\nDose: 0.5\\nA remark'")
+
+
+async def test_nobody_is_told_of_a_window_they_typed_nothing_in() -> None:
+    class Sheet(BaseModel):
+        open: bool = False
+
+    class Report(BaseModel):
+        title: str = ""
+
+    app = mw.App("untouched", state=Sheet, public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session[Sheet]) -> ui.Component:
+        def show(s: mw.Session[Sheet], _: None) -> None:
+            s.state.open = True
+
+        return ui.Page(
+            ui.Button("Show", on_click=show),
+            ui.Input(key="code", on_submit=lambda s, code: None),
+            ui.Dialog(
+                ui.Form(Report, key="report", on_submit=lambda s, report: None),
+                ui.Input(key="line", on_change=lambda s, v: None),
+                title="Report",
+                open=s.state.open,
+                on_close=lambda s, _: None,
+            ),
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        # An entry that was sent long ago is with the app, also where the
+        # field still shows it.
+        await page.read("void document.querySelector('input').focus()")
+        await page.tab.call("Input.insertText", text="A-1")
+        await page.key("Enter", 13)
+        await page.press("Show")
+        assert await turns(page, "!!document.querySelector('[role=dialog] form')")
+        await page.rest()
+        await away(page, [])
+        assert await turns(page, "!document.querySelector('[role=dialog]')")
+        await page.rest()
+        assert await page.read("document.querySelector('[data-slot=toast]')") is None

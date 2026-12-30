@@ -157,9 +157,9 @@ async def test_a_moment_stays_in_its_time_zone() -> None:
     one = OneForm(lambda **on: ui.Form(Meeting, initial=held, **on))
     async with Page(one.app) as page:
         await page.read(
-            "(() => { const i = document.querySelector('form input');"
+            "(() => { const i = document.querySelector('form input[type=time]');"
             " Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')"
-            ".set.call(i, '2026-03-04T11:30');"
+            ".set.call(i, '11:30');"
             " i.dispatchEvent(new Event('input', { bubbles: true })); })()"
         )
         assert (await one.save(page)).at == dt.datetime(2026, 3, 4, 11, 30, tzinfo=zone)

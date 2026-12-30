@@ -3,6 +3,7 @@
 // into another order, and a text typed over where it stands. Both show what
 // was done at once and leave the last word to the page.
 
+import { useTyping } from "./components/inputs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { GripVerticalIcon } from "lucide-react";
 import { cn } from "cn";
@@ -429,6 +430,7 @@ export function Editable({ value, onCommit, label, placeholder, disabled = false
     }
   }, [draft]);
   const shown = mine ?? String(value);
+  useTyping(undefined, () => (draft === null || closed.current || draft.trim() === shown ? "" : draft));
   if (draft === null) {
     return (
       <button

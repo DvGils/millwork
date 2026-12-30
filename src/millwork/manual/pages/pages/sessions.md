@@ -148,12 +148,14 @@ its text. A switch, a select or another choice with a `default` and an
 `on_change` goes back to its default, since Python knows nothing of the
 choice any more.
 
-What the person did while there was no connection is not done on the new
-page, which can be on another record by then. The tab tells them so. It
-shows each text that was typed and is not in its field any more, to be
-copied from there. One case goes on by itself. When the app stored a text
-as it was typed, the rest of that text is stored as well. Files that were
-chosen before the new session have to be chosen again.
+What the last session had not answered is not done on the new page, which
+can be on another record by then. The tab tells the person so, and shows
+each text that was typed and is not in its field any more, with a button to
+copy it. That goes for an entry, a cell of a table and the draft of a form
+whose window is closed on the new page. One case goes on by itself. When
+the app stored a text as it was typed, the rest of that text is stored as
+well. Files that were chosen before the new session have to be chosen
+again.
 
 Everything includes what the page had open. A sheet or a dialog whose
 `open` is a field of the state is open again after a reload, because the

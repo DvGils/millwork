@@ -32,6 +32,7 @@ export class OwnedText {
   private last: { mine: number; through: boolean } | null = null;
   // The texts this tab has told, the last few of them.
   private wrote: string[] = [];
+  private handed = 0;
 
   constructor(value: string) {
     this.held = value;
@@ -72,8 +73,15 @@ export class OwnedText {
 
   // The text went off as a whole, with Enter say. What the server makes of
   // the field after that is not in the way of any typing.
-  sent() {
+  // `whole` when it was sent as an entry, and is not the tab's alone any more.
+  sent(whole = false) {
     this.writing = false;
+    if (whole) this.handed = this.typed;
+  }
+
+  // Whether there is a text in it that was typed and not sent as an entry.
+  get kept(): boolean {
+    return this.before !== null && this.typed > this.handed;
   }
 
   // Another value of the server's. Whether the field shows it.

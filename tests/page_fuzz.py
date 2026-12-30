@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 import millwork as mw
 from millwork import ui
+from millwork.theme import STRINGS
 
 # ---------------------------------------------------------------- a form
 
@@ -86,6 +87,18 @@ READ = {"price": number, "count": number, "tags": tags}
 
 def at(pointer: str) -> str:
     return f"document.querySelector('[data-field=\"{pointer}\"]')"
+
+
+# What a tab says of a text that is in no field any more, and that the app
+# does not have.
+NOTICES = (STRINGS["not_sent"], STRINGS["not_through"])
+NOTICED = "[...document.querySelectorAll('[data-slot=toast-title]')].map((e) => e.textContent)"
+
+
+async def no_notice(stage: Stage, p: Person) -> None:
+    """On a page whose fields all stay, nothing is told of as not sent."""
+    said = [n for n in await p.read(NOTICED) if n in NOTICES]
+    stage.expect("told of as not sent", said, [])
 
 
 @stage
@@ -296,7 +309,7 @@ class AForm(Stage):
         self.way = {"kind": kind, "name": self.way["name"], own: ""}
 
     async def do_add(self, p: Person) -> None:
-        if len(self.lines) < 4 and await p.press(saying("form button", "Add line")):
+        if len(self.lines) < 4 and await p.press(saying("form button", "Add line"), click=True):
             self.lines.append({"name": "", "count": "", "slip": None})
 
     def row_button(self, i: int) -> str:
@@ -306,7 +319,7 @@ class AForm(Stage):
         )
 
     async def do_remove(self, p: Person, i: int) -> None:
-        if i < len(self.lines) and await p.press(self.row_button(i)):
+        if i < len(self.lines) and await p.press(self.row_button(i), click=True):
             del self.lines[i]
 
     async def do_choose(self, p: Person, place: str, file: str) -> None:
@@ -365,7 +378,7 @@ class AForm(Stage):
         held = self.holder(place)
         if held is None or not held[0][held[1]]:
             return
-        if await p.press(inside(at(f"/{place}"), "button[aria-label=Remove]")):
+        if await p.press(inside(at(f"/{place}"), "button[aria-label=Remove]"), click=True):
             where, name = held
             where[name] = None if name == "slip" else where[name][1:]
 
@@ -381,13 +394,19 @@ class AForm(Stage):
     async def do_save(self, p: Person) -> None:
         self.got.clear()
         button = saying("form button", "Save")
-        if not await p.press(button):
-            return
+        if not await p.press(button, click=True):
+            if not await p.read("!!window.hit"):
+                return
+            # The page moved between the press and letting go, as a file came
+            # in say. Nothing was clicked, and a person presses once more.
+            if not await p.press(button, click=True):
+                return
         cuts = self.world.cuts
         going = await p.read("window.going")
         if self.coming and not await self.arrived(p) and going:
-            # Unless it was refused by the time Save was pressed.
-            await asyncio.sleep(0.3)
+            # Unless it was refused by the time Save was pressed, and what is
+            # saved takes as long as the line does.
+            await asyncio.sleep(0.3 + await p.read("line.up + line.down") / 1000)
             going = await p.read("window.gone") if self.got else going
             if any("big.txt" in name for name in going) or not self.got:
                 self.expect("a form without a file that was refused is saved", self.got, [])
@@ -408,7 +427,8 @@ class AForm(Stage):
             said = await p.read(
                 "[...document.querySelectorAll('[role=alert]')].map((e) => e.innerText)"
             )
-            self.wrong.append(f"Save is not heard, and the form says {said}")
+            how = await p.read(f"[{button}?.disabled, {button}?.innerText, line.open.size]")
+            self.wrong.append(f"Save is not heard, and the form says {said}, {how}")
             return
         if self.got[0] is not None:
             got, wanted = self.plain(self.got[0]), self.wanted()
@@ -424,6 +444,7 @@ class AForm(Stage):
         self.refuse = False
         if not self.wrong:
             await self.do_save(p)
+        await no_notice(self, p)
 
 
 # ------------------------------------------------- fields that Python holds
@@ -593,10 +614,15 @@ class LiveFields(Stage):
     async def do_number(self, p: Person, text: str) -> None:
         if not await p.press(inside(node("number"), "input")):
             return
+        was = await p.read(f"{inside(node('number'), 'input')}.value")
         await p.all()
         await p.key("Backspace", 8)
         await p.type(text)
         await p.key("Enter", 13)
+        if number(was) == number(text):
+            # The same over the same is no change, and says nothing.
+            self.meant.pop("number", None)
+            return
         self.meant["number"] = number(text)
 
     async def do_away(self, p: Person) -> None:
@@ -686,6 +712,7 @@ class LiveFields(Stage):
                     sorted(held) if several else held,
                     sorted(meant) if several else meant,
                 )
+        await no_notice(self, p)
 
 
 # ------------------------------------------------------- lists on a board
@@ -1368,7 +1395,8 @@ class Windows(Stage):
 
     async def check(self, p: Person) -> None:
         titles = "[...document.querySelectorAll('[role=dialog] h2, [role=dialog] [data-slot=dialog-title], [role=dialog] [data-slot=sheet-title]')].map((e) => e.textContent)"
-        there = sorted(set(await p.read(titles)))
+        # A word that is typed in a window as it closes is told of.
+        there = sorted(set(await p.read(titles)) - set(NOTICES))
         names = {"one": "One", "two": "Two", "side": "Side"}
         self.expect(
             "the windows that are open",

@@ -91,7 +91,7 @@ What a field is follows from its type.
 | `date`, `datetime` | A calendar, with a time |
 | `Literal`, `Enum` | A select |
 | `list` of a `Literal` or an `Enum` | Checkboxes |
-| `list[str]` | Tags |
+| `list[str]` | Tags in one line, with commas between them. A tag with a comma in it stands between quotes |
 | `mw.FileRef`, `list[mw.FileRef]` | An upload |
 | `SecretStr` | A password |
 | Another model | Its fields, in a group |

@@ -6,7 +6,8 @@
 import { useEffect, useState } from "react";
 import { applyTheme, t, theme, type ThemeBoot } from "./theme";
 import { store, type Node, type PatchOp } from "./store";
-import { base, samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
+import { copyText } from "./clipboard";
+import { base, isSigningOut, samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
 import { toast } from "@/components/ui/toast";
 import { invalidate, syncVersions } from "./custom";
 import { ensureTailwindRuntime, needsRuntime, runtimeLoaded } from "./tailwind-runtime";
@@ -126,29 +127,36 @@ function sendNow(msg: Record<string, unknown>, keep = false) {
 // that is sent again.
 const KEPT = 50;
 const KEPT_CHARS = 1_000_000;
-const sent: { seq: number; text: string; msg: Record<string, unknown>; at: number }[] = [];
+const sent: { seq: number; text: string; msg: Record<string, unknown> }[] = [];
 let sentChars = 0;
-// When the session was last heard, and when its connection went.
-let heardAt = 0;
+// When the connection went.
 let cutAt = 0;
 // What the tab calls itself, for the session to tell its numbers from those
 // of the page that was loaded before it.
 let lineName = "";
 
 function keepSent(seq: number, text: string, msg: Record<string, unknown>) {
-  sent.push({ seq, text, msg, at: performance.now() });
+  sent.push({ seq, text, msg });
   sentChars += text.length;
-  while (sent.length > KEPT || sentChars > KEPT_CHARS) dropSent();
+  // What someone typed is never left out, whatever a component says after it.
+  while (sent.length > KEPT || sentChars > KEPT_CHARS) {
+    const at = sent.findIndex((s) => !typedIn(s.msg));
+    if (at < 0) break;
+    dropSent(at);
+  }
 }
 
-function dropSent() {
-  sentChars -= sent.shift()!.text.length;
+const typedIn = (msg: Record<string, unknown>) => (waiting.get(String(msg.tag)) ?? { text: "" }).text !== "";
+
+function dropSent(at = 0) {
+  if (at >= 0) sentChars -= sent.splice(at, 1)[0].text.length;
 }
 
 function sendAgain(heard: number) {
   while (sent.length && sent[0].seq <= heard) dropSent();
   sent.forEach(({ text, msg }, i) => {
-    if (!overtaken(msg, sent[i + 1]?.msg)) socket?.send(text);
+    if (overtaken(msg, sent[i + 1]?.msg)) passOver(msg);
+    else socket?.send(text);
   });
 }
 
@@ -179,31 +187,74 @@ export function holdBack(say: () => void): () => void {
   };
 }
 
-// What a person did that no session heard, since the one it was for has
-// ended meanwhile. The new one begins its page anew, and a press that was
-// meant for the page as it was is not made on this one. It is told of once
-// the page is there: to the components it came from, which put a text back,
-// and to the person. What was sent shortly before the connection went, with
-// no word from the session since, may not have arrived either. Another page
-// that was asked for is gone to all the same.
-const JUST_BEFORE = 30_000;
-const OWN = new Set(["@show", "@mark"]);
-let lost: { path: string; events: Lost[]; forms: string[]; texts: string[] } | null = null;
-let telling = 0;
-// The forms with something in them that was not saved.
-export const unsaved = new Set<string>();
-let lostToast: string | null = null;
+// ------------------------------------------------------- what is not answered
+//
+// The session answers each event: it is done with it, or it did not take it.
+// Until then the tab keeps what was said. So a text that someone typed is in
+// one of three places. The session has it, its field has it, or the person is
+// shown it, to be copied: when the page did not take it, when its field went
+// while it was typed in, and when the session ended before it answered.
+//
+// What was typed, as the person would read it, one text or some. It is empty
+// for a press, and null for a text that is not to be shown.
+export type Typed = string | string[] | null;
+interface Waiting {
+  msg: Record<string, unknown>;
+  text: Typed;
+  at: number;
+  done?: (through: boolean) => void;
+}
+const waiting = new Map<string, Waiting>();
+let tagged = 0;
 
-// `back` is set by a component that has put the text of it in its field.
+// `back` is set by a component that has put the text of it in its field, or
+// has it there still.
 export interface Lost {
   node: string;
   name: string;
   payload: unknown;
   ended: boolean;
-  // What was typed, to be shown when there is no field to put it back in.
-  text: string;
+  text: Typed;
   back?: boolean;
 }
+
+const lostOf = ({ msg, text }: Waiting, ended: boolean): Lost => ({ node: String(msg.node), name: String(msg.name), payload: msg.payload, ended, text });
+const tell = (detail: Lost) => window.dispatchEvent(new CustomEvent("mw:unheard", { detail }));
+// A field says its text over and over, so the last one is all of it.
+const shownAs = (e: Lost): Shown[] => [e.text].flat().map((text) => ({ text, field: e.name === "change" || Array.isArray(e.text) ? e.node : undefined }));
+
+// Another message says all that this one did, which is not sent.
+function passOver(msg: Record<string, unknown>) {
+  const one = waiting.get(String(msg.tag));
+  waiting.delete(String(msg.tag));
+  one?.done?.(false);
+}
+
+function hearAnswer(args: Record<string, unknown>) {
+  const one = waiting.get(String(args.tag));
+  if (!one) return;
+  waiting.delete(String(args.tag));
+  dropSent(sent.findIndex((s) => s.msg === one.msg));
+  if (args.taken === false) {
+    const said = lostOf(one, false);
+    // On another page a component of the same name is another one.
+    if (!args.left && one.msg.visit === onVisit) tell(said);
+    if (!said.back) show(t("not_sent"), shownAs(said));
+  }
+  one.done?.(args.through !== false);
+}
+
+// A session that has ended answers nothing any more. A press that was meant
+// for the page as it was is not made on the one that comes: the person is
+// told, once that page is there. Another page that was asked for is gone to
+// all the same.
+const JUST_BEFORE = 30_000;
+const OWN = new Set(["@show", "@mark"]);
+let lost: { path: string; events: Lost[]; forms: { node: string; texts: string[] }[]; texts: Shown[] } | null = null;
+let telling = 0;
+// What holds a text that Python is not told of until it is sent, a form say,
+// and what was typed there, to read.
+export const unsaved = new Map<string, () => string[]>();
 
 // A component can say something by itself, a map or a player of the app's own
 // on a screen that nobody touches. That is not told as something a person did.
@@ -216,13 +267,16 @@ if (typeof window !== "undefined") {
 }
 
 function noteLost(): Record<string, unknown> | undefined {
-  const unsure = sent.filter((s) => s.at > heardAt && cutAt - s.at < JUST_BEFORE);
-  const all = [...unsure.map((s) => s.msg), ...queue];
-  const said = all.filter((m) => m.type === "event" && !OWN.has(String(m.name)) && !byItself.has(m));
+  const gone = [...waiting.values()].filter((w) => !byItself.has(w.msg) && (w.text !== "" || cutAt - w.at < JUST_BEFORE)).map((w) => lostOf(w, true));
   // Of what a field said over and over, the last is what it says.
-  const gone = said.filter((m, i) => m.name !== "change" || !said.some((o, k) => k > i && o.node === m.node && o.name === "change"));
-  if (gone.length || unsaved.size) lost = { path: bare(boot.path), texts: [], forms: [...unsaved], events: gone.map((m) => ({ node: String(m.node), name: String(m.name), payload: m.payload, ended: true, text: textOf(m) })) };
-  return all.filter((m) => m.type === "navigate").at(-1);
+  const events = gone.filter((e, i) => e.name !== "change" || !gone.some((o, k) => k > i && o.node === e.node && o.name === "change"));
+  const forms = [...unsaved].map(([node, texts]) => ({ node, texts: texts() })).filter((f) => f.texts.length);
+  lost = { path: bare(boot.path), events, forms, texts: [] };
+  for (const [tag, one] of Array.from(waiting)) {
+    waiting.delete(tag);
+    one.done?.(false);
+  }
+  return goingTo && cutAt - goingTo.at < JUST_BEFORE ? goingTo.msg : undefined;
 }
 
 // What a field said last that was not heard, while the new page is drawn.
@@ -231,10 +285,10 @@ export function lostChange(node: string): Lost | undefined {
 }
 
 // A text that was typed is not in its field any more.
-export function noteGone(node: string, text: string) {
-  lost ??= { path: bare(boot.path), events: [], forms: [], texts: [] };
-  lost.texts.push(isSecret(node) ? "" : text);
-  tellSoon();
+export function noteGone(field: string | undefined, text: Typed, title = t("not_sent")) {
+  const gone = [text].flat().map((text) => ({ text, field }));
+  if (lost) lost.texts.push(...gone);
+  else show(title, gone);
 }
 
 // Once the components are there to hear of it.
@@ -255,26 +309,63 @@ function tellLost() {
     const el = here ? document.querySelector(`[data-node="${CSS.escape(id)}"]`) : null;
     return el !== null && !el.closest("[data-closed]");
   };
-  for (const detail of events) if (stays(detail.node)) window.dispatchEvent(new CustomEvent("mw:unheard", { detail }));
+  for (const e of events) if (stays(e.node)) tell(e);
   const left = events.filter((e) => !(e.back && stays(e.node)));
-  // A form in a window that is not open any more took its text with it.
-  if (left.length || texts.length || !forms.every(stays)) sayLost([...left.map((e) => e.text), ...texts]);
+  const shut = forms.filter((f) => !stays(f.node));
+  if (left.length || texts.length || shut.length)
+    show(t("not_through"), [...left.flatMap(shownAs), ...texts, ...shut.flatMap((f) => f.texts.map((text) => ({ text, field: f.node })))]);
 }
 
-function sayLost(texts: string[]) {
-  if (lostToast) toast.close(lostToast);
-  lostToast = toast.add({ title: t("not_through"), description: [...new Set(texts.filter(Boolean))].join("\n") || undefined, type: "warning", timeout: 0 });
+// ------------------------------------------------------- the notice of it
+//
+// One for all of it, which stays until it is closed.
+interface Shown {
+  text: string | null;
+  field?: string;
+}
+interface Notice {
+  id: string;
+  title: string;
+  texts: { text: string; field?: string }[];
+}
+let notice: Notice | null = null;
+
+function show(title: string, more: Shown[]) {
+  // A press that came to nothing did nothing, which can be seen.
+  if (title !== t("not_through") && more.every((m) => m.text === "")) return;
+  const texts = notice?.texts ?? [];
+  for (const { text, field } of more) {
+    if (!text) continue;
+    // What was typed on in the same field stands for what it was before.
+    const at = field === undefined ? -1 : texts.findIndex((had) => had.field === field && (text.startsWith(had.text) || had.text.startsWith(text)));
+    if (at < 0) texts.push({ text, field });
+    else if (text.length > texts[at].text.length) texts[at] = { text, field };
+  }
+  if (notice?.title === t("not_through")) title = notice.title;
+  const all = texts.map((one) => one.text).join("\n");
+  const about = (copy: string) => ({
+    title,
+    description: all || undefined,
+    type: "warning",
+    timeout: 0,
+    actionProps: all ? { children: copy, onClick: () => void copyText(all).then(() => notice && toast.update(notice.id, about(t("copied")))) } : undefined,
+  });
+  if (notice) {
+    notice.title = title;
+    toast.update(notice.id, about(t("copy")));
+    return;
+  }
+  const made: Notice = { id: "", title, texts };
+  notice = made;
+  made.id = toast.add({
+    ...about(t("copy")),
+    onClose: () => {
+      if (notice === made) notice = null;
+    },
+  });
 }
 
-const isSecret = (node: string) => store.get(node)?.props.kind === "password";
-
-// The text of an event, when it is one that was typed for all to see.
-function textOf({ node, payload }: Record<string, unknown>): string {
-  const from = store.get(String(node));
-  if (from?.type === "Chat") return String((payload as { text?: unknown } | null)?.text ?? "");
-  const plain = (from?.type === "Textarea" || from?.type === "Input") && !isSecret(String(node));
-  return plain && typeof payload === "string" ? payload : "";
-}
+export const isSecret = (node: string) => store.get(node)?.props.kind === "password";
 
 function sayFirst() {
   if (unsaid.size === 0) return;
@@ -290,13 +381,21 @@ function send(msg: Record<string, unknown>) {
   sayFirst();
   if (socket && socket.readyState === WebSocket.OPEN && status === "open") sendNow(msg, true);
   else if (!closedForGood) {
-    if (queue.length && overtaken(queue[queue.length - 1], msg)) queue.pop();
+    if (queue.length && overtaken(queue[queue.length - 1], msg)) passOver(queue.pop()!);
     queue.push(msg);
   }
 }
 
 export function emit(node: string, name: string, payload: unknown = null) {
-  send({ type: "event", node, name, payload, visit: spokenOn() });
+  if (OWN.has(name)) send({ type: "event", node, name, payload, visit: spokenOn() });
+  else say(node, name, payload, "");
+}
+
+function say(node: string, name: string, payload: unknown, text: Typed, done?: Waiting["done"]) {
+  const msg = { type: "event", node, name, payload, tag: String(++tagged), visit: spokenOn() };
+  if (closedForGood) return done?.(false);
+  waiting.set(msg.tag, { msg, text, at: performance.now(), done });
+  send(msg);
 }
 if (typeof window !== "undefined") (window as unknown as { __mwEmit?: typeof emit }).__mwEmit = emit;
 
@@ -308,13 +407,9 @@ export function answer(request: string, payload: unknown) {
 //
 // A component may wait to hear that the session is done with an event it
 // sent: the handler has run, or there was none, and the page is drawn.
-// Such an event goes with a tag, and the session says the tag back. A
-// session that says nothing, its connection gone or the page the event was
-// for left behind, is not waited for longer than this. It is long, so that
-// a handler that takes its time is waited for.
+// A session that says nothing is not waited for longer than this. It is
+// long, so that a handler that takes its time is waited for.
 const HEARD_WITHIN = 30000;
-const unheard = new Map<string, (through: boolean) => void>();
-let tagged = 0;
 
 export async function emitHeard(node: string, name: string, payload: unknown = null): Promise<void> {
   await emitAsked(node, name, payload);
@@ -322,24 +417,16 @@ export async function emitHeard(node: string, name: string, payload: unknown = n
 
 // The same, and whether the page as it is now is the last word on it. It is
 // not when the handler raised, when it left work behind that may still
-// store something, or when the session is not waited for any longer.
-export function emitAsked(node: string, name: string, payload: unknown = null): Promise<boolean> {
-  const tag = String(++tagged);
-  send({ type: "event", node, name, payload, tag, visit: spokenOn() });
+// store something, or when the session is not waited for any longer. `text`
+// is what was typed, for an event that takes it along.
+export function emitAsked(node: string, name: string, payload: unknown = null, text: Typed = ""): Promise<boolean> {
   return new Promise((resolve) => {
-    const done = (through: boolean) => {
-      if (!unheard.delete(tag)) return;
+    const timer = globalThis.setTimeout(() => resolve(false), HEARD_WITHIN);
+    say(node, name, payload, text, (through) => {
       globalThis.clearTimeout(timer);
       resolve(through);
-    };
-    const timer = globalThis.setTimeout(() => done(false), HEARD_WITHIN);
-    unheard.set(tag, done);
+    });
   });
-}
-
-// Another session: what was sent to the one before is heard by nobody.
-function forgetHeard() {
-  for (const done of Array.from(unheard.values())) done(false);
 }
 
 // ---------------------------------------------------------------- requests
@@ -602,13 +689,17 @@ let poppedScroll: number | null = null;
 // the last of those is answered the address is not this tab's to change.
 let asked = 0;
 let popping: number | null = null;
+// The last one, until the session has said where the tab is.
+let goingTo: { msg: Record<string, unknown>; at: number } | null = null;
 export function navigate(path: string, byButton = false) {
   asked += 1;
   popping = byButton ? asked : null;
   if (byButton) window.dispatchEvent(new CustomEvent("mw:popped"));
   const [bare, hash] = path.split("#", 2);
   pendingHash = hash || null;
-  send({ type: "navigate", path: bare, asked });
+  const msg = { type: "navigate", path: bare, asked };
+  goingTo = { msg, at: performance.now() };
+  send(msg);
 }
 
 // What a word of the session's on where the tab is comes to: whether the
@@ -617,6 +708,7 @@ export function navigate(path: string, byButton = false) {
 function answered(args: Record<string, unknown>): { further: boolean; back: boolean } {
   const back = popping !== null && args.asked === popping;
   if (back) popping = null;
+  if (args.asked === undefined || args.asked === goingTo?.msg.asked) goingTo = null;
   return { further: popping !== null, back };
 }
 
@@ -717,7 +809,6 @@ function apply(m: ServerMessage) {
           window.dispatchEvent(new CustomEvent("mw:files-gone"));
         }
         forgetReplies();
-        forgetHeard();
         // The marks were the other session's.
         marks.set([]);
       }
@@ -937,7 +1028,7 @@ function command(name: string, args: Record<string, unknown>) {
     case "leave":
       // The sign-in behind this session is over: the page goes, not only its input.
       closedForGood = true;
-      window.location.assign(safeUrl(String(args.to ?? "/")));
+      if (!isSigningOut()) window.location.assign(safeUrl(String(args.to ?? "/")));
       break;
     case "reload_component":
       invalidate(args.name ? String(args.name) : undefined, args.version ? String(args.version) : undefined);
@@ -955,17 +1046,11 @@ function command(name: string, args: Record<string, unknown>) {
     case "form_issues":
       window.dispatchEvent(new CustomEvent("mw:form-issues", { detail: { node: String(args.node), issues: args.issues ?? [] } }));
       break;
-    case "unheard": {
-      const said: Lost = { node: String(args.node), name: String(args.event), payload: args.payload, ended: false, text: textOf(args) };
-      window.dispatchEvent(new CustomEvent("mw:unheard", { detail: said }));
-      if (!said.back && said.text) toast.add({ title: t("not_sent"), description: said.text, type: "warning", timeout: 0 });
-      break;
-    }
     case "moved":
       window.dispatchEvent(new CustomEvent("mw:moved", { detail: { node: String(args.node) } }));
       break;
     case "heard":
-      unheard.get(String(args.tag))?.(args.through !== false);
+      hearAnswer(args);
       break;
     case "reset":
       store.reset(Array.isArray(args.ids) ? args.ids.map(String) : []);
@@ -1043,7 +1128,6 @@ export function connect() {
     }
     try {
       handle(JSON.parse(ev.data as string) as Envelope<ServerMessage>);
-      heardAt = performance.now();
     } catch (e) {
       console.error("millwork: bad message", e);
     }
@@ -1055,8 +1139,15 @@ export function connect() {
     rejectPending(t("disconnected"));
     if (closedForGood || ev.code === 4426) return;
     if (ev.code === 4409) {
-      // Another tab took this session over.
+      // Another tab took this session over. A duplicate begins with what this
+      // one had stored, so this one goes on with a session of its own, or
+      // each would take it from the other in turn.
       closedForGood = true;
+      try {
+        sessionStorage.removeItem(kept());
+      } catch {
+        // storage may be unavailable
+      }
       endReason = t("other_tab");
       setStatus("closed");
       return;

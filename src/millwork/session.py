@@ -333,6 +333,9 @@ class Session[S]:
         self._print_asked = False
         self._moves_heard: list[str] = []
         self._events_heard: list[tuple[str, str, bool]] = []
+        # The events the tab was told are not taken, until whoever deals
+        # with them is through.
+        self._refused: set[str] = set()
         # The component that is to get the keyboard once the next drawing
         # has gone out, by the name it was asked for with, and whether that
         # was said after another page was asked for, and so is for that one.
@@ -896,7 +899,12 @@ class Session[S]:
         self._print_asked = False
         self._resets_asked = []
         self._moves_heard = []
-        self._events_heard = []
+        # The tab keeps what it said until it is answered, and there is no
+        # drawing of the page that is left to say it behind. For a component
+        # that goes along to the next page this drawing is not its last word.
+        told, self._events_heard = self._events_heard, []
+        for node, tag, _ in told:
+            self.command("heard", node=node, tag=tag, through=False)
         if not self._focus_is_for_next:
             self._focus_asked = None
         self._focus_is_for_next = False
@@ -1032,17 +1040,26 @@ class Session[S]:
         node = self.tree.nodes.get(event.node) if self.tree is not None else None
         if event.name == "move" and (node is None or node.type == "Sortable"):
             self.command("moved", node=event.node)
-        # A form waits for an answer to its submit, and can be sent again
-        # once it hears that there is none coming. A field and a chat that
-        # were emptied as their text was sent put it back.
-        sends = {"submit": ("Form", "Input", "Textarea"), "message": ("Chat",)}
-        if event.name in sends and (node is None or node.type in sends[event.name]):
-            # With the text, for the field that was emptied as it was sent.
-            text = {} if node is not None and node.type == "Form" else {"payload": event.payload}
-            self.command("unheard", node=event.node, event=event.name, **text)
-        # A component of the app's own waits to hear of an event it sent,
-        # and is told at once of one that reached no handler.
+        # A form can be sent again once it hears that there is no answer
+        # coming, and a field and a chat that were emptied as their text was
+        # sent put it back. On a page that is being left there is no place
+        # for it, and the person is shown what they typed.
         if event.tag is not None:
+            self._refused.add(event.tag)
+            left = not self.ready or self.of_another_page(event) or self.outdated(event)
+            self.command(
+                "heard", node=event.node, tag=event.tag, through=True, taken=False, left=left
+            )
+
+    def _dealt_with(self, event: Event) -> None:
+        """Tell the tab that the session is done with an event it ran no
+        handler for, unless it was told that already. The tab keeps what it
+        said until it hears so."""
+        if event.tag is None:
+            return
+        if event.tag in self._refused:
+            self._refused.discard(event.tag)
+        elif not self.over:
             self.command("heard", node=event.node, tag=event.tag, through=True)
 
     def command(self, name: str, **args: Any) -> None:
@@ -1634,10 +1651,12 @@ class Session[S]:
         thread, index, payload = target
         if thread.busy:
             self.toast(self.text("wait_for_reply"), tone="warning")
+            self._let_go(event)
             return
         text = str(payload.get("text") or "").strip()
         if len(text) > component.max_chars:
             self.toast(self.text("message_too_long"), tone="warning")
+            self._let_go(event)
             return
         message = thread.messages[index]
         files = [p for p in message.parts if p.get("type") == "file"]
@@ -2386,6 +2405,7 @@ class Session[S]:
                 log.warning("session %s: %d messages pending, dropping", self.id, MAX_INFLIGHT)
                 self.post(ServerError(message=self.text("too_many_actions"), fatal=False))
             self._let_go(event)
+            self._dealt_with(event)
             return
         self._overflowed = False
         self._inflight += 1
@@ -2555,6 +2575,7 @@ class Session[S]:
         component = self.tree.components.get(event.node)
         if component is None:
             log.debug("event %r for unknown node %r", event.name, event.node)
+            self._let_go(event)
             return None
         ask = self._answered(event, component)
         if ask is not None:

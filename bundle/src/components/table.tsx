@@ -27,7 +27,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ownPress } from "../press";
-import { emitHeard } from "../ws";
+import { emitAsked, emitHeard, noteGone } from "../ws";
+import { useTyping } from "./inputs";
 import { type Grip, RowGrip, useRowDrag } from "../lent";
 import { type Way, fieldText, neighbor, same, typed } from "../cell-edit";
 import { NumberField } from "./number-field";
@@ -847,7 +848,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
   useLayoutEffect(() => {
     if (!opened) return;
     const at = names.indexOf(opened.name);
-    if (at >= view.first && at < view.last) {
+    if (at >= view.first && at < view.last && typedCols.includes(opened.col)) {
       openedAt.current = at;
       return;
     }
@@ -858,11 +859,15 @@ export const Table: Renderer = ({ node, props, emit }) => {
       return;
     }
     setOpened(null);
-    if (at >= 0) return;
+    if (at >= 0) {
+      if (typing.current) noteGone(node.id, typing.current);
+      return;
+    }
     onCell.current = null;
     const lost = !document.activeElement || document.activeElement === document.body;
     if (lost) root.current?.focus({ preventScroll: true });
-    toast.add({ title: t("row_gone"), type: "warning" });
+    if (typing.current) noteGone(node.id, typing.current, t("row_gone"));
+    else toast.add({ title: t("row_gone"), type: "warning" });
   });
   // The cell the keyboard is on, and its place. A row that goes while the
   // keyboard is on one of its cells would take the keyboard off the page
@@ -896,7 +901,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
   useLayoutEffect(() => {
     before.current = new Set(entries.map((e) => e.id));
   }, [entries]);
-  const tell = (entry: Entry, name: string, col: string, value: unknown) => {
+  const tell = (entry: Entry, name: string, col: string, value: unknown, text = "") => {
     const id = `${name}\n${col}`;
     const mine = (said.current.get(id) ?? 0) + 1;
     said.current.set(id, mine);
@@ -915,7 +920,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
         return next;
       });
     };
-    void emitHeard(node.id, "edit", { key: entry.key, column: col, value }).then(answered, answered);
+    void emitAsked(node.id, "edit", { key: entry.key, column: col, value }, text).then(answered, answered);
   };
   const cellNow: CellAct = (what, name, col, payload, how) => {
     const at = names.indexOf(name);
@@ -947,7 +952,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
     if (payload !== null) {
       const got = typed(String(payload), column.format ?? "text", locale());
       if (!got.ok) return "wrong";
-      if (!same(got.value, shown())) tell(entry, name, col, got.value);
+      if (!same(got.value, shown())) tell(entry, name, col, got.value, String(payload));
     }
     setOpened(null);
     if (how === undefined || how === "blur") return "left";
@@ -956,6 +961,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
     goTo(to ? { name: names[to[0]], col: typedCols[to[1]] } : { name, col });
     return "placed";
   };
+  useTyping(node.id, () => (opened && typing.current) || "");
   const cellLive = useRef(cellNow);
   cellLive.current = cellNow;
   const cell = useCallback<CellAct>((what, name, col, payload, how) => cellLive.current(what, name, col, payload, how), []);

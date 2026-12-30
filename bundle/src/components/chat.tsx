@@ -10,7 +10,7 @@ import { cn } from "cn";
 import { icon } from "../icons";
 import { namesAnd, safeUrl } from "../lib";
 import { useUnheard } from "./inputs";
-import { fileType, runsNothing } from "../ws";
+import { emitAsked, fileType, runsNothing } from "../ws";
 import { rest, sent, useLiveReply } from "../replies";
 import { droppedFiles, notTaken, upload, uploadAll, useFileUrl } from "./files";
 import { seenRunning, type Part, type UIMessage } from "../stream";
@@ -60,6 +60,7 @@ interface Tools {
   busy: boolean;
   max?: number;
   emit: (name: string, payload?: unknown) => void;
+  change: (id: string, text: string) => void;
 }
 
 // The reading aids a Chat asked for; each is off unless its prop is set.
@@ -198,7 +199,7 @@ export const Chat: Renderer = ({ node, props, emit }) => {
 
   const sendMessage = (text: string, files: FileRefWire[], command: string | null) => {
     if (!props.on_message || busy) return;
-    emit("message", { text, files, command });
+    void emitAsked(node.id, "message", { text, files, command }, text);
     sent(node.id);
   };
 
@@ -217,6 +218,7 @@ export const Chat: Renderer = ({ node, props, emit }) => {
     busy: busy || Boolean(props.disabled),
     max: typeof props.max_chars === "number" ? props.max_chars : undefined,
     emit,
+    change: (id, text) => void emitAsked(node.id, "edit", { id, text }, text),
   };
   // Only the latest answer can be regenerated: an earlier one would take the
   // whole conversation after it along.
@@ -339,7 +341,7 @@ function ChatMessage({ message, inline, showSteps, streaming, tools, last, aids 
             max={tools.max}
             busy={tools.busy}
             onSave={(next) => {
-              tools.emit("edit", { id: message.id, text: next });
+              tools.change(message.id, next);
               setEditing(false);
             }}
             onCancel={() => setEditing(false)}

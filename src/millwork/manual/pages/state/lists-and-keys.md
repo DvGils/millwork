@@ -153,3 +153,9 @@ Everything is kept when the path is the same and only its query changed.
 A list that should stay as it is while the detail beside it changes
 keeps which one is chosen in state and stays on its page, and a draft
 that should outlive its page is kept in state too.
+
+The fields of such a detail need the id of the record in their `key`, as in
+`key=f"note-{order.id}"`. Without it the field of one record is the field of
+the next one, and what is typed while the next one is on its way is stored
+there. One key on the component around them, a `ui.Stack` or a `ui.Card`,
+does it for all of them.

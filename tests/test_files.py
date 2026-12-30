@@ -808,14 +808,15 @@ def test_chat_and_form_uploads_take_their_specs_from_the_node(tmp_path: Path) ->
         # A chat message only carries files uploaded for that chat, and does
         # not go without one it names.
         chat_ref = upload(ws, "root/chat", "b.txt", b"yo")["payload"]
-        message = {"type": "event", "node": "root/chat", "name": "message"}
+        message = {"type": "event", "node": "root/chat", "name": "message", "tag": "1"}
         session = app.sessions[sid]
         for other in (form_ref, {"id": "zz", "name": "file"}):
             send(ws, {**message, "payload": {"text": "", "files": [chat_ref, other]}})
             assert recv(ws)["args"]["message"] == "file is no longer there. Choose it again."
             back = recv(ws)["args"]
-            assert back["node"] == "root/chat" and back["payload"]["files"] == [chat_ref, other]
+            assert back["node"] == "root/chat" and back["taken"] is False
             assert session.chat("chat").messages == []
+        del message["tag"]
         send(ws, {**message, "payload": {"text": "", "files": [chat_ref, "junk"]}})
         assert recv(ws)["type"] == "patch"
         parts = session.chat("chat").messages[0].parts

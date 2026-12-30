@@ -1,0 +1,339 @@
+"""What someone types is with the app, in its field, or shown to them."""
+
+import asyncio
+import datetime as dt
+from functools import partial
+from typing import Any
+
+from browser import Page, holds, needs_a_browser, turns
+from fuzzing import LINE
+from pydantic import BaseModel, SecretStr
+
+import millwork as mw
+from millwork import ui
+
+pytestmark = needs_a_browser
+
+NOTICE = "document.querySelector('[data-slot=toast-description]')?.innerText"
+ENTRY = 'document.querySelector(\'[data-node$="/entry"] input, input[data-node$="/entry"]\')'
+
+
+async def write(page: Page, find: str, text: str) -> None:
+    await page.read(f"void document.querySelector({find!r}).focus()")
+    await page.tab.call("Input.insertText", text=text)
+
+
+async def test_what_is_typed_on_a_page_that_is_being_left_stays_out_of_the_next() -> None:
+    app = mw.App("records", public=None, components=None)
+    notes: dict[str, str] = {}
+    entries: list[tuple[str, str]] = []
+    there = asyncio.Event()
+
+    @app.page("/at/{record}")
+    def home(s: mw.Session) -> ui.Component:
+        record = s.params["record"]
+        return ui.Page(
+            ui.Link(label="Next", href="/at/b"),
+            ui.Text(f"Record {record}"),
+            ui.Textarea(value=notes.get(record, ""), key="note", on_change=partial(keep, record)),
+            ui.Input(
+                key="entry",
+                clear_on_submit=True,
+                on_submit=lambda s, text: entries.append((record, text)),
+            ),
+        )
+
+    def keep(record: str, s: mw.Session, text: str) -> None:
+        notes[record] = text
+
+    @home.connect
+    async def look_up(s: mw.Session, record: str) -> None:
+        if record == "b":
+            await there.wait()
+
+    async with Page(app) as page:
+        await page.go("/at/a")
+        await write(page, "textarea", "Before")
+        assert await holds(lambda: notes == {"a": "Before"})
+        await page.read("void document.querySelector('a[href=\"/at/b\"]').click()")
+        await write(page, "textarea", " and after")
+        await write(page, "input", "An entry")
+        await page.key("Enter", 13)
+        await asyncio.sleep(0.4)
+        there.set()
+        assert await turns(page, "document.body.innerText.includes('Record b')")
+        assert await turns(page, f"{NOTICE} === 'Before and after\\nAn entry'")
+        assert await page.read("document.querySelector('textarea').value") == ""
+        assert await page.read("document.querySelector('input').value") == ""
+        assert notes == {"a": "Before"} and entries == []
+        # The notice hands it over.
+        await page.read("void (navigator.clipboard.writeText = async (t) => { window.had = t; })")
+        await page.press("Copy")
+        assert await turns(page, "window.had === 'Before and after\\nAn entry'")
+        assert await turns(page, "document.body.innerText.includes('Copied')")
+
+
+async def test_a_field_that_goes_while_someone_types_leaves_the_text_with_them() -> None:
+    class Sheet(BaseModel):
+        title: str = ""
+        code: SecretStr = SecretStr("")
+
+    app = mw.App("closes", public=None, components=None)
+    changed = mw.Signal()
+    how = {"now": "open"}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        off = how["now"] == "off"
+
+        def hear(s: mw.Session, value: Any) -> None: ...
+
+        fields: list[ui.Component] = [
+            ui.NumberInput(value=1, key="amount", disabled=off, on_change=hear),
+            ui.Table(
+                rows=[{"id": 1, "cell": "x"}],
+                columns=[ui.Column(key="cell", editable=not off)],
+                key="cells",
+                on_edit=None if off else hear,
+            ),
+            ui.Form(Sheet, key="form", on_submit=hear),
+        ]
+        return ui.Page(ui.Text("Here"), *(() if how["now"] == "gone" else fields))
+
+    @home.connect
+    def follow(s: mw.Session) -> None:
+        s.follow(changed)
+
+    amount = '[data-node$="/amount"] input'
+    for now, find, typed, said in (
+        ("gone", amount, "25", "125"),
+        ("off", amount, "25", "125"),
+        ("gone", "[data-cell]", "Bolt", "Bolt"),
+        ("off", "[data-cell]", "Bolt", "Bolt"),
+        ("gone", '[data-field="/title"] input', "A title", "Title: A title"),
+        ("gone", '[data-field="/code"] input', "hunter2", None),
+    ):
+        how["now"] = "open"
+        async with Page(app) as page:
+            await page.go("/")
+            if find == "[data-cell]":
+                await page.read("void document.querySelector('[data-cell]').focus()")
+                await page.key("F2", 113)
+                find = "table input"
+            await write(page, find, typed)
+            how["now"] = now
+            changed.fire()
+            if said is None:
+                gone = "!document.querySelector('form')"
+                assert await turns(page, gone)
+                assert "hunter2" not in await page.read("document.body.innerText")
+            else:
+                assert await turns(page, f"{NOTICE} === {said!r}"), (now, find)
+
+
+async def test_a_window_that_someone_closes_hears_the_number_typed_in_it() -> None:
+    class Box(BaseModel):
+        open: bool = True
+        amount: float = 1
+
+    app = mw.App("box", state=Box, public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Box]) -> ui.Component:
+        def keep(s: mw.Session[Box], value: float) -> None:
+            s.state.amount = value
+
+        def close(s: mw.Session[Box], _: None) -> None:
+            s.state.open = False
+
+        field = ui.NumberInput(value=s.state.amount, key="amount", on_change=keep)
+        return ui.Page(
+            ui.Text(f"There are {s.state.amount:g}"),
+            ui.Dialog(field, title="Amount", open=s.state.open, on_close=close),
+        )
+
+    async with Page(app) as page:
+        await page.go("/")
+        assert await turns(page, "!!document.querySelector('[role=dialog] input')")
+        await write(page, "[role=dialog] input", "2")
+        await page.key("Escape", 27)
+        assert await turns(page, "!document.querySelector('[role=dialog]')")
+        assert await turns(page, "document.body.innerText.includes('There are 12')")
+        assert await page.read(NOTICE) is None
+
+
+async def test_a_duplicate_and_its_first_tab_each_have_a_session() -> None:
+    app = mw.App("double", public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("Here"))
+
+    async with Page(app) as page:
+        await page.go("/")
+        kept = await page.read("JSON.stringify({...sessionStorage})")
+        [first] = app.sessions
+        # Another tab begins with what this one had stored.
+        await page.read(
+            "void (window.frame = Object.assign(document.createElement('iframe'), {src: '/'}),"
+            " document.body.append(window.frame))"
+        )
+        assert await turns(page, "document.body.innerText.includes('opened in another tab')")
+        assert list(app.sessions) == [first]
+        assert kept != await page.read("JSON.stringify({...sessionStorage})")
+
+
+async def test_a_date_with_a_time_is_read_as_every_date_is() -> None:
+    class Visit(BaseModel):
+        at: dt.datetime = dt.datetime(2027, 4, 3, 9, 30)
+        next: dt.datetime | None = None
+
+    app = mw.App("visit", public=None, components=None)
+    got: list[Visit] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Form(Visit, key="form", on_submit=lambda s, visit: got.append(visit)))
+
+    async with Page(app) as page:
+        await page.go("/")
+        shown = "[...document.querySelectorAll('[data-field] button')].map((b) => b.innerText)"
+        assert "Apr 3, 2027" in (await page.read(shown))[0]
+        times = "document.querySelectorAll('input[type=time]')"
+        assert await page.read(f"[...{times}].map((e) => e.value)") == ["09:30", ""]
+        fill = (
+            "(e, v) => (Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')"
+            ".set.call(e, v), e.dispatchEvent(new Event('input', {bubbles: true})))"
+        )
+        await page.read(f"void ({fill})({times}[0], '14:05')")
+        # A time without its day is not taken for nothing at all.
+        await page.read(f"void ({fill})({times}[1], '10:00')")
+        await page.read("void document.querySelector('form').requestSubmit()")
+        assert await turns(page, "document.body.innerText.includes('Enter a date and a time.')")
+        assert got == []
+        await page.read(f"void ({fill})({times}[1], '')")
+        await page.read("void document.querySelector('form').requestSubmit()")
+        assert await holds(lambda: got == [Visit(at=dt.datetime(2027, 4, 3, 14, 5))])
+
+
+async def test_no_line_of_the_page_is_lost_on_a_slow_one() -> None:
+    app = mw.App("slow", public=None, components=None)
+    got: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Input(key="entry", clear_on_submit=True, on_submit=lambda s, v: got.append(v))
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void Object.assign(line, {up: 150, down: 150})")
+        for n in range(6):
+            await write(page, "input", f"No {n}")
+            await page.key("Enter", 13)
+        assert await holds(lambda: got == [f"No {n}" for n in range(6)])
+        assert await page.read(NOTICE) is None
+
+
+async def test_a_form_that_is_sent_and_goes_is_no_loss() -> None:
+    class Card(BaseModel):
+        name: str = ""
+
+    class Desk(BaseModel):
+        saving: bool = False
+        saved: str = ""
+
+    app = mw.App("saves", state=Desk, public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Desk]) -> ui.Component:
+        async def save(s: mw.Session[Desk], card: Card) -> None:
+            s.state.saving = True
+            await s.task(asyncio.sleep(0.3))
+            s.state.saving, s.state.saved = False, card.name
+
+        if s.state.saving:
+            return ui.Page(ui.Text("Saving"))
+        return ui.Page(ui.Form(Card, key="card", on_submit=save), ui.Text(f"Saved {s.state.saved}"))
+
+    async with Page(app) as page:
+        await page.go("/")
+        await write(page, "form input", "Ada")
+        # As Enter does it, with the keyboard in the field.
+        await page.read("void document.querySelector('form').requestSubmit()")
+        assert await turns(page, "document.body.innerText.includes('Saving')")
+        assert await turns(page, "document.body.innerText.includes('Saved Ada')")
+        await page.rest()
+        assert await page.read("document.querySelector('[data-slot=toast]')") is None
+
+
+async def test_what_was_typed_into_a_dead_line_arrives_behind_whatever_else_was_said() -> None:
+    app = mw.App("dead", public=None, components=None)
+    got: list[str] = []
+    turned: list[bool] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Input(key="entry", clear_on_submit=True, on_submit=lambda s, v: got.append(v)),
+            ui.Switch(key="switch", on_change=lambda s, v: turned.append(v)),
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        # The line is dead, and the browser has not noticed.
+        await page.read("void Object.assign(line, {up: 600000})")
+        for text in ("One", "Two"):
+            await write(page, "input", text)
+            await page.key("Enter", 13)
+        say = "window.__mwEmit('root/switch', 'change', n % 2 === 1)"
+        await page.read(f"void Array.from({{length: 80}}, (_, n) => {say})")
+        await page.read("void Object.assign(line, {up: 0})")
+        await page.read("void [...line.open].forEach((s) => s.drop())")
+        assert await holds(lambda: got == ["One", "Two"], 10)
+        await page.rest()
+        assert await page.read("document.querySelector('[data-slot=toast]')") is None
+
+
+async def test_a_late_word_on_one_save_does_not_open_the_form_for_a_third() -> None:
+    class Card(BaseModel):
+        name: str = ""
+
+    app = mw.App("twice", public=None, components=None)
+    got: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def save(s: mw.Session, card: Card) -> None:
+            got.append(card.name)
+
+        return ui.Page(ui.Form(Card, key="card", on_submit=save))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        # The line goes as the first save is told of, before the session is
+        # done with it. The second is pressed right behind it, and someone in
+        # a hurry goes on pressing until that one is told of as well.
+        await page.read(
+            """void (() => {
+              const form = document.querySelector('form');
+              let told = 0;
+              window.addEventListener('mw:form-issues', () => {
+                told += 1;
+                if (told === 1) {
+                  [...line.open].forEach((s) => s.drop());
+                  Object.assign(line, {up: 300});
+                  window.hurry = setInterval(() => form.requestSubmit(), 20);
+                } else clearInterval(window.hurry);
+              });
+              form.requestSubmit();
+            })()"""
+        )
+        assert await holds(lambda: len(got) >= 2, 10)
+        await asyncio.sleep(0.5)
+        await page.rest()
+        assert len(got) == 2

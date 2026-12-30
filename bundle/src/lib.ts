@@ -92,8 +92,13 @@ export function signOutUrl(next?: unknown): string {
   return typeof next === "string" && next ? safeUrl(next) : mw("/login");
 }
 
-// Sign out, then leave the page whether or not the server answered.
+// Sign out, then leave the page whether or not the server answered. The
+// session of this tab ends with the others, and where that would send the
+// tab is not where the person who signs out goes.
+let leaving = false;
+export const isSigningOut = () => leaving;
 export async function signOut(): Promise<void> {
+  leaving = true;
   let next: unknown = null;
   try {
     const response = await fetch(mw("/auth/logout"), { method: "POST" });

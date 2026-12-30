@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { carried, defaults, getAt, rebase, setAt } from "../components/form";
+import { carried, defaults, getAt, readTags, rebase, setAt, writeTags } from "../components/form";
 
 describe("form pointers", () => {
   it("places a field at its parent's place plus what its pointer adds", () => {
@@ -86,5 +86,22 @@ describe("a row that becomes another variant", () => {
     // holds what the row does not show by it.
     expect(carried(counted, reached, { ...row, "@row": 2 })["@row"]).toBe(2);
     expect(carried(counted, reached, null)).toEqual({});
+  });
+});
+
+describe("tags in one line of text", () => {
+  it("are apart by a comma", () => {
+    expect(readTags(" red, light green,,", false)).toEqual(["red", "light green"]);
+    expect(readTags("", false)).toEqual([]);
+    expect(writeTags(["red", "light green"])).toBe("red, light green");
+    expect(readTags("1, 2.5, x", true)).toEqual([1, 2.5, "x"]);
+  });
+
+  it("keep a comma of their own between quotes", () => {
+    const tags = ["Tea, no milk", 'a "good" one', '"quoted"', 'both, "so"', "plain"];
+    expect(readTags(writeTags(tags), false)).toEqual(tags);
+    expect(readTags(`${writeTags(["Tea, no milk"])}, Soap`, false)).toEqual(["Tea, no milk", "Soap"]);
+    // One that is not closed yet is still being typed.
+    expect(readTags('"Tea, no', false)).toEqual(['"Tea', "no"]);
   });
 });

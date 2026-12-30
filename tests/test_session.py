@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -1391,12 +1391,14 @@ def test_what_comes_in_is_for_the_page_it_was_done_on(tmp_path: Path) -> None:
             while True:
                 msg: dict[str, Any] = ws.receive_json()["msg"]
                 if msg["type"] == "command":
-                    heard.append(msg["name"])
+                    taken = msg["args"].get("taken", True)
+                    heard.append(msg["name"] if taken else "not taken")
                 if msg["type"] == kind:
                     return msg
 
         def do(node: str, name: str, payload: Any = None, visit: int = 1) -> None:
-            say(type="event", node=f"root/{node}", name=name, payload=payload, visit=visit)
+            what = {"node": f"root/{node}", "name": name, "payload": payload}
+            say(type="event", **what, tag=str(seq), visit=visit)
 
         say(type="hello", path="/", protocol=5)
         assert until("mount")["visit"] == 1
@@ -1419,7 +1421,7 @@ def test_what_comes_in_is_for_the_page_it_was_done_on(tmp_path: Path) -> None:
             until("command")
         assert done == ["note a in open", "search redder in open"]
         # The form is told that the one before it came to nothing.
-        assert "unheard" in heard
+        assert "not taken" in heard
         done.clear()
 
         # The same once the page is there, from a tab that has not drawn it.
@@ -1762,3 +1764,74 @@ async def test_a_session_goes_to_pages_of_its_own_app() -> None:
     async with TestApp(app).open("/") as page:
         await page.click("go")
         assert page.session.path == "/?back=https://example.org"
+
+
+def test_every_event_is_answered_once_whatever_becomes_of_it() -> None:
+    class Card(BaseModel):
+        name: str = ""
+
+        @field_validator("name")
+        @classmethod
+        def known(cls, name: str) -> str:
+            return {"a": name}[name]  # A mistake of the app's.
+
+    app = mw.App("answers", public=None, components=None)
+
+    async def slowly() -> bytes:
+        return b"x"
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def undo(s: mw.Session, _: None) -> None: ...
+
+        return ui.Page(
+            ui.Button(
+                "Toast", key="b", on_click=lambda s, _: s.toast("Done", action=("Undo", undo))
+            ),
+            ui.Button("Raises", key="raises", on_click=lambda s, _: 1 / 0),
+            ui.Button("Asks", key="asks", on_click=undo, confirm="Sure?"),
+            ui.Download("Slow", key="slow", filename="a.txt", content=slowly),
+            ui.Download("Fast", key="fast", filename="a.txt", content=lambda: b"x"),
+            ui.Form(Card, key="form", on_submit=undo),
+            ui.Chat(key="chat", on_message=undo, on_stop=undo),
+        )
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        hello(ws)
+        while recv(ws)["type"] != "mount":
+            pass
+        seq = 1
+        answers: list[str] = []
+        toast = ""
+
+        def do(node: str, name: str, payload: Any = None) -> str:
+            nonlocal seq
+            seq += 1
+            what = {"type": "event", "node": node, "name": name, "payload": payload}
+            send(ws, {**what, "tag": str(seq)}, seq)
+            return str(seq)
+
+        def until(tag: str) -> None:
+            nonlocal toast
+            while tag not in answers:
+                msg = recv(ws)
+                if msg.get("name") == "heard":
+                    answers.append(msg["args"]["tag"])
+                elif msg.get("name") == "toast" and msg["args"].get("action"):
+                    toast = msg["args"]["action"]["id"]
+
+        until(do("root/b", "click"))
+        for node, name, payload in (
+            (f"toast:{toast}", "action", None),
+            (f"toast:{toast}", "action", None),
+            ("root/raises", "click", None),
+            ("root/slow", "download", None),
+            ("root/fast", "download", None),
+            ("root/form", "submit", {"name": "b"}),
+            ("root/chat", "stop", None),
+            ("root/chat", "edit", {"id": "none", "text": "a"}),
+            ("root/gone", "click", None),
+        ):
+            until(do(node, name, payload))
+        until(do("root/b", "click"))
+        assert len(answers) == len(set(answers)) == 11

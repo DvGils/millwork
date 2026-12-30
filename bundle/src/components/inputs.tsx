@@ -4,7 +4,7 @@
 // the state and the control shows exactly that; the draft lives here only
 // when the key is absent.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useInField } from "./in-field";
 import type { Renderer } from "../render";
@@ -40,7 +40,7 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import { useAnew } from "../store";
-import { asOf, emit as wsEmit, emitAsked, emitHeard, holdBack, lostChange, noteGone, request, spot, type Lost, type Ongoing } from "../ws";
+import { asOf, emitAsked, holdBack, isSecret, lostChange, noteGone, request, spot, unsaved, type Lost, type Ongoing } from "../ws";
 import { Label } from "@/components/ui/label";
 
 interface Opt {
@@ -130,11 +130,16 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
   };
   const anew = useAnew();
   const seen = useRef(anew);
+  // A password is told of and not shown.
+  const [secret] = useState(() => isSecret(node));
   const say = (text: string, payload: unknown = text) => {
     const mine = own.says(text);
-    if (!controlled) return wsEmit(node, "change", payload);
-    void emitAsked(node, "change", payload).then((through) => settle(own.answered(mine, through)));
+    void emitAsked(node, "change", payload, secret ? null : text).then((through) => {
+      if (controlled) settle(own.answered(mine, through));
+    });
   };
+  // A text that Python hears of when it is sent, and not as it is typed.
+  useHolds(node, () => (!listens && !secret && own.kept && draft ? [draft] : []));
   useEffect(() => {
     if (seen.current === anew) {
       if (controlled) settle(own.hears(value));
@@ -160,7 +165,7 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
       onServer?.();
     }
     if (unheard) unheard.back = !gone;
-    if (gone && draft) noteGone(node, draft);
+    if (gone && draft) noteGone(node, secret ? null : draft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlled, value, anew]);
   // The person went back with the keyboard in the field, and it goes along.
@@ -198,6 +203,39 @@ export function usePutBack(node: string, empties: boolean, current: string, put:
     lost.back = true;
     put(lost.payload);
   });
+}
+
+// What was typed in a component that Python is not told of until it is sent.
+// When the session ends and the component goes with it, the person is shown
+// it. An empty text stands for something that was lost and cannot be read.
+export function useHolds(node: string, texts: () => string[]) {
+  const live = useRef(texts);
+  live.current = texts;
+  useEffect(() => {
+    unsaved.set(node, () => live.current());
+    return () => void unsaved.delete(node);
+  }, [node]);
+}
+
+// What is typed in a component right now, which says it when it is left. When
+// the component goes before that, the person is shown it.
+export function useTyping(node: string | undefined, text: () => string | string[]) {
+  const live = useRef(text);
+  live.current = text;
+  // Before it is off the page, while the keyboard is still in it.
+  useLayoutEffect(
+    () => () => {
+      const left = live.current();
+      if (left.length) noteGone(node, left);
+    },
+    [node],
+  );
+}
+
+// Who closes a window is done with the field they were in, which says what
+// was typed as the keyboard leaves it, before the window is closed.
+export function leaveField() {
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
 }
 
 // What a component does when an event of its own came to nothing: the page
@@ -322,7 +360,7 @@ export const Select: Renderer = ({ props, emit }) => {
       <SelectTrigger
         {...said}
         {...(blank ? CHOSEN : undefined)}
-        className={cn("w-full", clearable && "pr-8", props.cls as string)}
+        className={cn("w-full", clearable && "*:data-[slot=select-value]:pr-6", props.cls as string)}
         onKeyDownCapture={() => {
           // Until the key has been dealt with, which is within this task.
           keyed.current = true;
@@ -484,8 +522,8 @@ export const Textarea: Renderer = ({ node, props }) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && props.on_submit) {
           later.flush();
           // Answered, so that one that was heard is known from one that was not.
-          void emitHeard(node.id, "submit", current);
-          own.sent();
+          void emitAsked(node.id, "submit", current, current);
+          own.sent(true);
           if (props.clear_on_submit) {
             // Emptied here and now, for the next entry: a handler that
             // cleared the value would do it a round trip later, on top of
@@ -517,6 +555,7 @@ export const NumberInput: Renderer = ({ node, props }) => {
     sent.current = undefined;
     setWrong(false);
   }, (payload) => written(payload, locale()));
+  useTyping(node.id, () => (props.on_change && own.unsaid ? current : ""));
   useEffect(() => {
     sent.current = undefined;
   }, [props.value]);
