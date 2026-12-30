@@ -98,6 +98,12 @@ What a field is follows from its type.
 | `list` of a model | Rows that are added and removed |
 | A union with a `discriminator` | A choice of its type, and the fields of that |
 
+A `datetime` field does not convert between time zones. It shows the time as
+it is given and hands it back with the same offset from UTC, or without one
+when it had none. A place with summer time has another offset in the other
+half of the year. For an appointment there, use a plain `datetime` and set the
+zone in the handler with `when.replace(tzinfo=zone)`.
+
 `T | None` is the field of `T` that can be left empty.
 
 ## Labels and overrides

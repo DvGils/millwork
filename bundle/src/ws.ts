@@ -338,7 +338,10 @@ function tellLost() {
   for (const e of events) if (stays(e.node)) tell(e);
   const left = events.filter((e) => !(e.back && stays(e.node)));
   const shut = forms.filter((f) => !stays(f.node));
-  if (left.length || texts.length || shut.length)
+  // What is back in its place was sent all the same, and nobody knows whether
+  // it was handled. A field goes on from what it said, and says it again.
+  const again = events.some((e) => e.name !== "change");
+  if (left.length || texts.length || shut.length || again)
     show(t("not_through"), [...left.flatMap(shownAs), ...texts, ...shut.flatMap((f) => f.texts.map((text) => ({ text, field: f.node })))]);
 }
 

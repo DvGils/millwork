@@ -80,6 +80,11 @@ each field caps what can be typed with `max_length`, which is the shape
 of any list a visitor can grow: a page that renders on every keystroke
 should not be asked to render a thousand cards.
 
+A handler gets what was bound when the page was drawn. So bind what says
+which entry it is, an id for instance, and read what can change from
+`s.state` in the handler. Text that someone types right before a press is in
+the state by then, and not in what was bound.
+
 ## Keys
 <!-- keywords: name a component, show and hide, conditional, visibility -->
 

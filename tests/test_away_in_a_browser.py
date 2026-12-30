@@ -862,3 +862,50 @@ async def test_a_text_for_a_combobox_that_nobody_heard_is_shown() -> None:
         await away(page, [])
         said = "document.querySelector('[data-slot=toast-description]')?.innerText"
         assert await turns(page, f"{said} === 'Hornbeam'")
+
+
+async def test_what_comes_back_after_a_session_is_lost_is_told_of_as_well() -> None:
+    app = mw.App("again", public=None, components=None, session_grace=0.3)
+    got: list[str] = []
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        got.append(turn.text)
+        async with turn.reply() as reply:
+            await reply.text("Yes")
+
+    @app.page("/chat")
+    def chat(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Chat(key="c", on_message=answer, cls="h-60"))
+
+    @app.page("/entry")
+    def entry(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Textarea(key="c", clear_on_submit=True, on_submit=lambda s, v: got.append(v))
+        )
+
+    said = "(document.querySelector('[data-slot=toast]')?.innerText ?? '')"
+    for path, ctrl in (("/chat", 0), ("/entry", 2)):
+        got.clear()
+        async with Page(app) as page:
+            await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+            await page.go(path)
+            await page.read("void document.querySelector('textarea').focus()")
+            await page.tab.call("Input.insertText", text="Once")
+            # It is handled, and the answer gets lost with the session.
+            await page.read("void (line.down = 5000)")
+            for kind in ("keyDown", "keyUp"):
+                await page.tab.call(
+                    "Input.dispatchKeyEvent",
+                    type=kind,
+                    key="Enter",
+                    code="Enter",
+                    windowsVirtualKeyCode=13,
+                    modifiers=ctrl,
+                    **({"text": "\r"} if kind == "keyDown" else {}),
+                )
+            assert await holds(lambda: got == ["Once"])
+            await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+            assert await holds(lambda: not app.sessions, 10)
+            await page.read("void Object.assign(line, {off: false, down: 0})")
+            assert await turns(page, "document.querySelector('textarea').value === 'Once'", 15)
+            assert await turns(page, f"{said}.includes('may not have come through')"), path

@@ -470,11 +470,9 @@ export const Form: Renderer = ({ node, props, emit }) => {
   // The page did not take the submit: it is not answered, and what was
   // filled in can be sent again.
   useUnheard(node.id, "submit", (lost) => {
-    // It keeps what is in it. With the session gone nobody knows whether it
-    // was saved, and that is said, since it looks as it does when it was.
-    // What was sent is told of as well when something was typed over it.
-    if (!lost.ended) lost.back = true;
-    else if (edits.current === sentAt.current) lost.text = "";
+    // It keeps what is in it. What was sent is shown when the session is gone
+    // and something was typed over it since.
+    lost.back = !lost.ended || edits.current === sentAt.current;
     under.current = null;
     setSubmitting(false);
   });
