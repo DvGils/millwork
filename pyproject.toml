@@ -82,6 +82,11 @@ exclude = ["src/millwork/manual/pages"]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
 ignore = ["ASYNC109"]  # `timeout` is the parameter name the API documents
 
+[tool.ruff.lint.per-file-ignores]
+# Most of what these say to the browser is a line of its own language.
+"tests/fuzzing.py" = ["E501"]
+"tests/page_fuzz.py" = ["E501"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
