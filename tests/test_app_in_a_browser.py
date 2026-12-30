@@ -3,6 +3,7 @@ browser's own buttons, two apps in one tab, questions and what is hidden."""
 
 import asyncio
 import contextlib
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -335,6 +336,50 @@ async def test_a_sidebar_at_the_right_is_beside_the_page() -> None:
             assert 0 < body < side
 
 
+async def test_a_tab_that_was_away_is_loaded_again_for_who_is_there_now() -> None:
+    async def allow(username: str, password: str) -> bool:
+        return True
+
+    signs_in = auth.Auth(
+        [auth.Password(allow)], on_login=lambda i: auth.User(id=i.subject, name=i.subject)
+    )
+    app = mw.App("desk", public=None, components=None, secret="s" * 32, auth=signs_in)
+    saved: list[tuple[str, str]] = []
+
+    @app.page("/", public=True)
+    def home(s: mw.Session) -> ui.Component:
+        def save(s: mw.Session, text: str) -> None:
+            saved.append((s.user.id if s.user else "", text))
+
+        return ui.Page(
+            ui.Input(key="note", on_change=save), header=ui.Header(title="Desk", user_menu=True)
+        )
+
+    async def become(name: str) -> None:
+        # As another tab of this browser does.
+        sign_in = (
+            "fetch('/_mw/auth/login', { method: 'POST', headers: { 'Content-Type':"
+            " 'application/json' }, body: JSON.stringify({ username: NAME, password: 'x' }) })"
+            ".then((r) => r.status)"
+        )
+        assert await page.read(sign_in.replace("NAME", json.dumps(name))) < 400
+
+    header = "(document.querySelector('header')?.innerText ?? '')"
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await become("ada")
+        await page.go("/")
+        assert "ada" in await page.read(header)
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        await page.read("void document.querySelector('input').focus()")
+        await page.tab.call("Input.insertText", text="Of Ada")
+        await become("bob")
+        await page.read("void (line.off = false)")
+        assert await turns(page, f"{header}.includes('bob')", 10)
+        assert await page.read("document.querySelector('input').value") == ""
+        assert [who for who, _ in saved if who == "bob"] == []
+
+
 async def test_nobody_goes_back_to_a_page_of_someone_else() -> None:
     async def allow(username: str, password: str) -> bool:
         return True
@@ -383,3 +428,39 @@ async def test_nobody_goes_back_to_a_page_of_someone_else() -> None:
             assert await turns(page, f"!{TEXT}.includes('ada')")
             typed = "[...document.querySelectorAll('input')].map((e) => e.value).join('')"
             assert "ada" not in await page.read(typed)
+
+
+async def test_a_sidebar_that_python_opens_opens_on_a_phone() -> None:
+    class Panel(BaseModel):
+        open: bool = False
+
+    app = mw.App("panel", state=Panel, public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session[Panel]) -> ui.Component:
+        def turn(s: mw.Session[Panel], _: None) -> None:
+            s.state.open = not s.state.open
+
+        def told(s: mw.Session[Panel], open: bool) -> None:
+            s.state.open = open
+
+        side = ui.Sidebar(ui.Text("The notes"), side="right", open=s.state.open, on_toggle=told)
+        says = ui.Text("Python has it open" if s.state.open else "Python has it shut")
+        return ui.Page(side, ui.Button("Notes", on_click=turn), says)
+
+    shown = "!!document.querySelector('[role=dialog]')"
+    async with Page(app) as page:
+        await page.tab.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=390,
+            height=780,
+            deviceScaleFactor=1,
+            mobile=True,
+        )
+        await page.rest()
+        for _ in range(2):
+            await page.press("Notes")
+            assert await turns(page, shown)
+            await page.key("Escape", 27)
+            assert await turns(page, f"!{shown}")
+            assert await turns(page, f"{TEXT}.includes('Python has it shut')")

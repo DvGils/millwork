@@ -123,12 +123,15 @@ minor versions, and a release says so here when it did.
   out the comma of 12,5 and made it 125. Once the keyboard has left it, the
   field shows how the number was read. The arrow keys still go a step up
   and down, and the two small arrows at its end are gone.
+- **A `Decimal` in a form is a number field.** It was a line of text, which
+  refused 12,50 in an app that writes numbers that way and took 1.250 for
+  1.25. It has its limits, and keeps the digits that were typed.
 - **A choice goes back to its default when its session is lost.** A tab that
   was away for longer than `session_grace`, or while the server was started
   again, gets a new session, and a switch, a select, tabs or another control
   with a `default` and an `on_change` starts over with it. It stood as it was
   while Python knew nothing of it, so a switch could say something else than
-  the list under it. Text that was typed stays.
+  the list under it. A field with a `default` keeps the text that was typed.
 - **`s.navigate` to another site raises.** It showed "Page not found". A
   link or a button with that `href` leads there.
 - **The filter of a percent column takes the number that is shown.** 80 is
@@ -139,8 +142,35 @@ minor versions, and a release says so here when it did.
 
 - A tab that comes back to a new session, after a long sleep or a restart
   of the server, says when something the person did last may not have come
-  through, and puts back a text that was sent off. It dropped both without
-  a word.
+  through, and shows a text that was sent off, to be typed again. It dropped
+  both without a word.
+- A tab that was away while someone else signed in at the same browser loads
+  its page again. It showed the name and the unsaved text of the one before
+  them, and saved that text as theirs.
+- Going back after signing out and in again ends on a page of the app. With
+  a second tab open it could end in a redirect without end.
+- A table that is wider than the sheet it is printed on takes more lines for
+  a row, and its menus and unused sort arrows stay off the paper.
+- `on_change` of a text field fires while someone types without a pause as
+  well, at least once in four times `debounce_ms`, and when the page is
+  closed or a phone puts it away. It waited for a pause, however long that
+  took, and a reload before it lost everything.
+- A text in a field with `value=` that was not saved yet when its session
+  ended is shown to be copied. It was gone, or stood in the field and was
+  stored nowhere. A field that is stored as it is typed goes on from what
+  was stored.
+- A message that a chat does not take shows what was in it, unless it is
+  back in the composer.
+- A field whose handler takes the spaces off its text leaves the one at the
+  end for as long as someone types. The next word was joined to it.
+- A `ui.Sidebar(open=)` opens and closes on a phone as Python says, and tells
+  Python when the person closes it there.
+- What is typed in a `ui.Combobox` takes the place of what it holds. It was
+  put behind it, and `allow_custom` took the two for one.
+- The composer of a chat fits a phone with commands and a paperclip, and
+  says why a file was refused on a line of its own.
+- "Reconnecting" shows over an open sheet or question, and on a phone at the
+  top, where it covers no button.
 - A draft that was begun in a session that has ended can be saved. It is
   laid over the form as it is now, and the person looks it over and saves
   again. Every save was refused until the page was loaded again, which lost

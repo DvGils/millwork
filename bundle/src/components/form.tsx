@@ -6,12 +6,12 @@ import { cn } from "cn";
 import { icon } from "../icons";
 import { Count, grouped, limitOf, PasswordInput, useUnheard } from "./inputs";
 import { NumberField } from "./number-field";
-import { numberOf, written } from "../cell-edit";
+import { digitsTyped, numberOf, written } from "../cell-edit";
 import { blankChosen, CHOSEN, optionLabel } from "./option-label";
 import { InfoTip, Marked, Tipped } from "./info-tip";
 import { locale, t } from "../theme";
 import { onTopOf, ROW } from "../draft";
-import { emitAsked, getSessionId, onStatus } from "../ws";
+import { emitAsked, getSessionId, onStatus, unsaved } from "../ws";
 import { formatSize, notTaken, uploadAll, type FileRef } from "./files";
 import { DatePickerControl, MultiSelectControl } from "./choices";
 import { ColorPickerControl } from "./color";
@@ -72,6 +72,7 @@ interface FieldSpec {
   counter?: boolean;
   rows?: number;
   integer?: boolean;
+  exact?: boolean;
   min?: number;
   max?: number;
   step?: number;
@@ -285,6 +286,15 @@ export const Form: Renderer = ({ node, props, emit }) => {
   // A change can come between a drawing of the page and what the form makes
   // of that, so it is known at once and not by the next drawing.
   const dirty = useRef(false);
+  const mark = useCallback(
+    (on: boolean) => {
+      dirty.current = on;
+      if (on) unsaved.add(node.id);
+      else unsaved.delete(node.id);
+    },
+    [node.id],
+  );
+  useEffect(() => () => void unsaved.delete(node.id), [node.id]);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -398,7 +408,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
       setSubmitting(false);
       if (d.issues.length) return;
       accepted.current = sent.current;
-      if (edits.current === sentAt.current) dirty.current = false;
+      if (edits.current === sentAt.current) mark(false);
       settle.current();
     };
     window.addEventListener("mw:form-issues", onIssues);
@@ -441,7 +451,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
     held.current = setAt(held.current, pointer, next(getAt(held.current, pointer))) as Draft;
     edits.current += 1;
     setDraft(held.current);
-    dirty.current = true;
+    mark(true);
     // What was said of the places under this one was said of what it held
     // before: the rows of a list that has lost one, the fields of a variant
     // that was swapped for another.
@@ -456,7 +466,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
   const sending = useCallback((files: Promise<boolean>) => {
     const one: Promise<boolean> = files.finally(() => coming.current.delete(one));
     coming.current.add(one);
-    dirty.current = true;
+    mark(true);
   }, []);
   const here = useRef(true);
   useEffect(() => {
@@ -914,24 +924,24 @@ function FileControl({ f, id, value, ctx, pointer, multiple }: { f: FieldSpec; i
 // A field of tags holds what was typed for as long as that says the tags it
 // has. A text made from the tags at every key would lose the comma, and with
 // it the way to a second one.
-export function readTags(text: string, numbers: boolean): (string | number)[] {
+export function readTags(text: string, numbers: boolean, exact = false): (string | number)[] {
   return text
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)
-    .map((s) => (numbers ? (numberOf(s, "en-US") ?? s) : s));
+    .map((s) => (numbers ? ((exact ? digitsTyped : numberOf)(s, "en-US") ?? s) : s));
 }
 
-function TagsInput({ value, numbers, onChange, ...props }: { value: unknown[]; numbers: boolean; onChange: (tags: unknown[]) => void } & Pick<React.ComponentProps<"input">, "id" | "disabled" | "placeholder" | "aria-invalid">) {
+function TagsInput({ value, numbers, exact, onChange, ...props }: { value: unknown[]; numbers: boolean; exact?: boolean; onChange: (tags: unknown[]) => void } & Pick<React.ComponentProps<"input">, "id" | "disabled" | "placeholder" | "aria-invalid">) {
   const [text, setText] = useState("");
-  const shown = JSON.stringify(readTags(text, numbers)) === JSON.stringify(value) ? text : value.join(", ");
+  const shown = JSON.stringify(readTags(text, numbers, exact)) === JSON.stringify(value) ? text : value.join(", ");
   return (
     <Input
       {...props}
       value={shown}
       onChange={(e) => {
         setText(e.target.value);
-        onChange(readTags(e.target.value, numbers));
+        onChange(readTags(e.target.value, numbers, exact));
       }}
     />
   );
@@ -954,6 +964,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
         <NumberField
           {...common}
           value={value}
+          exact={f.exact}
           min={f.min}
           max={f.max}
           step={f.step}
@@ -1099,7 +1110,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
       );
     }
     case "tags":
-      return <TagsInput {...common} value={Array.isArray(value) ? (value as unknown[]) : []} numbers={f.item?.widget === "number"} placeholder={f.placeholder ?? "a, b, c"} onChange={set} />;
+      return <TagsInput {...common} value={Array.isArray(value) ? (value as unknown[]) : []} numbers={f.item?.widget === "number"} exact={f.item?.exact} placeholder={f.placeholder ?? "a, b, c"} onChange={set} />;
     case "datetime":
       return <Moment {...common} type="datetime-local" value={str} onChange={set} />;
     default:

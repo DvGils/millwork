@@ -101,6 +101,7 @@ _PATH = re.compile(r"^/(?!/)[A-Za-z0-9._~/-]+$")
 STRINGS: dict[str, str] = {
     "loading": "Loading…",
     "reconnecting": "Reconnecting…",
+    "not_sent": "This was not sent.",
     "not_through": "The connection was gone for too long. What you did last may not have come "
     "through.",
     "session_ended": "This session has ended.",

@@ -338,6 +338,10 @@ body.mw-dragging * {
   [data-slot="header"] {
     display: none;
   }
+  /* A table that is wider than the sheet takes more lines for a row. */
+  [data-slot="table"] :is(th, td) {
+    white-space: normal !important;
+  }
   /* A chart is drawn for the width of the screen, and scaled to its place on
      the sheet. */
   .recharts-responsive-container > div,

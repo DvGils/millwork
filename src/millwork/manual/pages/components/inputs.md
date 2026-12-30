@@ -17,6 +17,11 @@ changes. A control with `value=` shows what Python says and only changes
 when Python changes it. Give one or the other. Pass `value` when the page
 needs to read or reset the control, and `default` when it does not.
 
+A `default` is what a control starts with each time the page opens, after a
+reload as well. When Python keeps what `on_change` said, the control starts
+with that, as in `default=s.state.search`, or it would say one thing and the
+page another.
+
 ```python live
 from pydantic import BaseModel
 
@@ -166,8 +171,10 @@ ui.ButtonGroup(
 validation, from `text`, `password`, `email`, `number`, `search` and
 `url`. `prefix_icon` and `suffix` decorate it, and `clearable` adds a
 clear button. A password has a button that shows what was typed, as does
-a password field in a form and on the sign-in page. `on_change` fires after a pause in typing, set by
-`debounce_ms` and 250 ms by default, and `on_submit` fires on Enter.
+a password field in a form and on the sign-in page. `on_change` fires
+after a pause in typing, set by `debounce_ms` and 250 ms by default. For
+someone who types on without one it fires after four times that. `on_submit`
+fires on Enter.
 
 An input is as wide as where it sits, and `cls="w-40"` gives it a width
 of its own. [Stack and Row](/components/layout#stack-and-row) says how

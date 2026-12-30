@@ -46,7 +46,9 @@ LINE = """(() => {
   const line = (window.line = { up: 0, down: 0, open: new Set() });
   window.failed = [];
   const note = (what) => window.failed.length < 20 && window.failed.push(String(what).slice(0, 400));
-  addEventListener("error", (e) => note(e.message));
+  // Two notices that come at once are measured in one go, which a browser
+  // remarks on and nobody sees.
+  addEventListener("error", (e) => e.message.startsWith("ResizeObserver loop") || note(e.message));
   addEventListener("unhandledrejection", (e) => note("a promise: " + (e.reason?.message ?? e.reason)));
   // A press that is aimed at something and lands beside it, since the page
   // moved in that moment, does nothing, and the one who aimed is told.
@@ -67,8 +69,9 @@ LINE = """(() => {
         window.going = window.gone = going();
         setTimeout(() => { window.gone = going(); }, 40);
       }
-      if (kind === "pointerdown") window.before = undefined;
-      if (window.aim.contains(e.target)) window.hit ||= kind === "pointerdown" ? "down" : false;
+      if (kind === "pointerdown") window.before = window.clicked = undefined;
+      if (kind === "click" && window.aim.contains(e.target)) window.clicked = true;
+      if (window.aim.contains(e.target)) window.hit ||= kind === "pointerdown" || kind === "click" ? kind : false;
       else if (!window.hit) { e.stopImmediatePropagation(); e.preventDefault(); }
     }, true);
   const say = console.error;
@@ -169,14 +172,18 @@ class Person:
         how = {"button": "left", "clickCount": 1, **more}
         await self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, **how)
 
-    async def press(self, find: str) -> bool:
+    async def press(self, find: str, *, click: bool = False) -> bool:
+        """Press something, and say whether that landed. A ``click`` is a press
+        that also came up on it: the page can move in between, and a box is
+        ticked by a click alone."""
         at = await self.at(find)
         if at is None:
             return False
         await self.read(f"void (window.hit = false, window.aim = {find})")
         await self.mouse("mousePressed", *at)
         await self.mouse("mouseReleased", *at)
-        hit = await self.read("(window.aim = null, !!window.hit)")
+        landed = "window.clicked" if click else "window.hit"
+        hit = await self.read(f"(window.aim = null, !!{landed})")
         return bool(hit)
 
     async def key(self, name: str, code: int, **more: Any) -> None:

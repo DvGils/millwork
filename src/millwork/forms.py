@@ -20,6 +20,7 @@ from types import MappingProxyType, UnionType
 from typing import Any, NamedTuple, Union, get_args, get_origin
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, SecretBytes, SecretStr, ValidationError
+from pydantic.json_schema import GenerateJsonSchema
 from pydantic_core import PydanticKnownError, to_jsonable_python
 
 from millwork.colors import as_colors
@@ -357,6 +358,17 @@ ROW = "@row"
 START = "@start"
 _NOTHING: Any = object()
 _NO_FIELDS: list[dict[str, Any]] = []
+
+
+_DECIMAL = "x-millwork-decimal"
+
+
+class _Schema(GenerateJsonSchema):
+    """A decimal is a number or a text in a schema, as ``float | str`` is.
+    This one says which of the two it is."""
+
+    def decimal_schema(self, schema: Any) -> dict[str, Any]:
+        return {**super().decimal_schema(schema), _DECIMAL: True}
 
 
 class _Spec:
@@ -929,7 +941,7 @@ def humanize(name: str) -> str:
 
 def field_spec(model: type[BaseModel]) -> dict[str, Any]:
     """The whole form as a spec: ``{"fields": [...], "title": ...}``."""
-    schema = model.model_json_schema()
+    schema = model.model_json_schema(schema_generator=_Schema)
     walker = _Walker(schema.get("$defs", {}), factory_defaults(model))
     # The schema of a model that holds itself is a reference to its own
     # definition, which is where its title then is.
@@ -1099,6 +1111,17 @@ class _Walker:
         if "oneOf" in prop or ("anyOf" in prop and "discriminator" in prop):
             self.union(prop, spec)
             return
+        if prop.get(_DECIMAL):
+            # A number that keeps its digits, in a schema a number or a text.
+            # The app can have made something else of it.
+            branches = prop.get("anyOf") or [prop]
+            number = next((b for b in branches if b.get("type") == "number"), None)
+            if number is not None:
+                one = {**number, **{k: v for k, v in prop.items() if k != "anyOf"}}
+                del one[_DECIMAL]
+                self.classify(one, spec, name)
+                spec["exact"] = True
+                return
         if "enum" in prop:
             spec["widget"] = "select"
             spec["options"] = [self.option(v) for v in prop["enum"]]

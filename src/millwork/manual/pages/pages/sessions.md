@@ -142,12 +142,18 @@ reconnects within it, after a reload, a sleep or a dropped network, gets
 its session back with everything in it, and no hook runs.
 
 A tab that is back later than that, or after the server was started again,
-gets a new session on the same page. What was typed in a form or a field
-that Python does not own is still there. A switch, a select or another
-choice with a `default` and an `on_change` goes back to its default, since
-Python knows nothing of the choice any more. What the person did while
-there was no connection is not done on the new page, and the tab tells
-them so. Files that were chosen before it have to be chosen again.
+gets a new session on the same page. A form keeps its draft. A field with
+`value=` shows what the new session has, and a field with `default=` keeps
+its text. A switch, a select or another choice with a `default` and an
+`on_change` goes back to its default, since Python knows nothing of the
+choice any more.
+
+What the person did while there was no connection is not done on the new
+page, which can be on another record by then. The tab tells them so. It
+shows each text that was typed and is not in its field any more, to be
+copied from there. One case goes on by itself. When the app stored a text
+as it was typed, the rest of that text is stored as well. Files that were
+chosen before the new session have to be chosen again.
 
 Everything includes what the page had open. A sheet or a dialog whose
 `open` is a field of the state is open again after a reload, because the

@@ -615,13 +615,13 @@ class LiveFields(Stage):
         here = node(name)
         if name in ("switch", "check"):
             control = inside(here, f"[role={'switch' if name == 'switch' else 'checkbox'}]")
-            if await p.press(control):
+            if await p.press(control, click=True):
                 self.meant[name] = await p.read("window.before") != "true"
                 await self.unless_written(p, name)
         elif name in ("radio", "boxes"):
             label = f"[...{here}.querySelectorAll('label')].find((l) => l.textContent === '{wood}')"
             was = await p.read(f"((e) => {SHOWS[name]})({here})")
-            if await p.press(label):
+            if await p.press(label, click=True):
                 # A press on the one that is on says nothing.
                 if name == "radio" and was != WOODS.index(wood):
                     self.meant[name] = wood
@@ -638,7 +638,7 @@ class LiveFields(Stage):
             button = (
                 f"[...{here}.querySelectorAll('button')].find((l) => l.textContent === '{wood}')"
             )
-            if await p.press(button):
+            if await p.press(button, click=True):
                 self.meant[name] = None if await p.read("window.before") == "true" else wood
         elif name == "slider":
             await p.read(f"void {here}.querySelector('input').focus()")

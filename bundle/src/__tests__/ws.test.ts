@@ -44,7 +44,7 @@ const storage: Record<string, string> = {};
   setTimeout: (...a: any[]) => (globalThis.setTimeout as any)(...a),
 };
 (globalThis as any).WebSocket = FakeSocket;
-(globalThis as any).document = { title: "" };
+(globalThis as any).document = { title: "", addEventListener: vi.fn() };
 
 const ws = await import("../ws");
 const { store } = await import("../store");

@@ -94,6 +94,13 @@ export function numberOf(text: string, locale: string): number | string | null |
   return tooLong(digits) ? digits.replace(/^\+/, "") : Number(digits);
 }
 
+// The same with every digit as it was typed, 12.50 for a price, as text.
+export function digitsTyped(text: string, locale: string): string | null | undefined {
+  const read = numberOf(text, locale);
+  if (typeof read !== "number") return read;
+  return digitsOf(text.trim(), locale)?.replace(/^\+/, "").replace(/\.$/, "") ?? String(read);
+}
+
 // A number as it stands in a number field: with the decimals it came with,
 // and what is no number as it is.
 export function written(value: unknown, locale: string): string {

@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
+from starlette.responses import RedirectResponse
+
 from millwork.protocol import PROTOCOL_VERSION
 from millwork.theme import Theme, under
 
@@ -37,6 +39,13 @@ def root_of(scope: Mapping[str, Any]) -> str:
     when the request came in."""
     root = scope.get("millwork.root")
     return check_prefix(str(scope.get("root_path") or "") if root is None else str(root))
+
+
+def redirect(url: str) -> RedirectResponse:
+    """On to another address for this once, as who is signed in says. A
+    browser that kept the answer would be sent there again after that has
+    changed, and back from there without end."""
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
 
 
 TEMPLATE = """<!doctype html>

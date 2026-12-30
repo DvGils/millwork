@@ -81,6 +81,25 @@ def example(s):
     )
 ```
 
+What a field is follows from its type.
+
+| Type in the model | Field in the form |
+| --- | --- |
+| `str` | A line of text, or several with a `max_length` over 200 |
+| `int`, `float`, `Decimal` | A number, typed the way the theme's `locale` writes one |
+| `bool` | A switch |
+| `date`, `datetime` | A calendar, with a time |
+| `Literal`, `Enum` | A select |
+| `list` of a `Literal` or an `Enum` | Checkboxes |
+| `list[str]` | Tags |
+| `mw.FileRef`, `list[mw.FileRef]` | An upload |
+| `SecretStr` | A password |
+| Another model | Its fields, in a group |
+| `list` of a model | Rows that are added and removed |
+| A union with a `discriminator` | A choice of its type, and the fields of that |
+
+`T | None` is the field of `T` that can be left empty.
+
 ## Labels and overrides
 <!-- keywords: customize a field, widget, placeholder -->
 

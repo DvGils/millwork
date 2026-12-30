@@ -57,6 +57,47 @@ describe("a text the server owns", () => {
     expect(f.hears("")).toBe(true);
   });
 
+  it("leaves the space at the end of what is being typed", () => {
+    const { f, mine } = field("", "Wie ");
+    expect(f.hears("Wie")).toBe(false);
+    f.answered(mine[0], true);
+    f.types();
+    const more = f.says("Wie zijn");
+    expect(f.hears("Wie zijn")).toBe(false);
+    f.answered(more, true);
+    f.types();
+    const last = f.says("Wie zijn ");
+    f.answered(last, true);
+    // Once the keyboard has left, the field shows what there is.
+    expect(f.leaves(false)).toBe(true);
+    expect(f.held).toBe("Wie zijn");
+  });
+
+  it("says when a text that was typed is not in the field of a new session", () => {
+    const typed = () => {
+      const { f, mine } = field("", "typed");
+      f.hears("typed");
+      f.answered(mine[0], true);
+      return f;
+    };
+    // It is there: the page had stored it.
+    expect(typed().startsAnew("typed", "typed", false)).toEqual({ take: false, gone: false });
+    // Someone goes on typing, and sees what there is when they are done.
+    const inside = typed();
+    expect(inside.startsAnew("", "typed", false)).toEqual({ take: false, gone: true });
+    expect(inside.leaves(false)).toBe(true);
+    const left = typed();
+    left.leaves(false);
+    expect(left.startsAnew("theirs", "typed", false)).toEqual({ take: true, gone: true });
+    // A field that nobody typed in takes what there is without a word.
+    expect(left.startsAnew("newer", "theirs", false)).toEqual({ take: true, gone: false });
+    // One that keeps its own text goes on, unless its default has changed.
+    expect(typed().startsAnew("", "typed", true)).toEqual({ take: false, gone: false });
+    expect(typed().startsAnew("theirs", "typed", true)).toEqual({ take: true, gone: true });
+    expect(typed().isOwn("typed")).toBe(true);
+    expect(typed().isOwn("")).toBe(false);
+  });
+
   it("does not let go of what was not told yet", () => {
     const { f } = field("ten");
     f.types();

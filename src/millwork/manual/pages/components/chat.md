@@ -91,6 +91,11 @@ default, so a thread holds a known amount whatever a visitor sends.
 `s.drop_chat(key)` forgets a thread altogether, which suits an app that
 keeps its threads in a store and only the open one in the session.
 
+A file that came with a message belongs to the session, and is gone with it.
+An app that stores its threads stores the bytes of `turn.files` as well.
+When it loads the thread again it gives each to `s.files.add`, and puts the
+`id` of what that returns in the `fileId` of the message's file part.
+
 ```python live
 ui.Row(
     ui.Button(

@@ -18,6 +18,8 @@ export class OwnedText {
   // What was typed is about to be told, once the typing has stopped for a
   // moment. The keyboard can have left the field by then.
   private due = false;
+  // What the server held when the person began on the text that is there now.
+  private before: string | null = null;
   // The changes made by hand, counted: how many there were, up to which one
   // the server was told, up to which one it has had its say, and up to which
   // one the field went by that.
@@ -28,6 +30,8 @@ export class OwnedText {
   // What the server was told and has not answered yet, oldest first.
   private told: { text: string; mine: number }[] = [];
   private last: { mine: number; through: boolean } | null = null;
+  // The texts this tab has told, the last few of them.
+  private wrote: string[] = [];
 
   constructor(value: string) {
     this.held = value;
@@ -39,6 +43,7 @@ export class OwnedText {
   }
 
   types(due = false) {
+    this.before ??= this.held;
     this.typed += 1;
     this.writing = true;
     this.due = due;
@@ -51,6 +56,7 @@ export class OwnedText {
     this.owed = false;
     this.due = false;
     this.told.push({ text, mine: this.typed });
+    this.wrote = [...this.wrote.slice(-49), text];
     this.last = { mine: this.typed, through: false };
     return this.typed;
   }
@@ -81,11 +87,17 @@ export class OwnedText {
       this.told = this.told.slice(at + 1);
       return false;
     }
-    const answers = this.told.length > 0 && !this.unsaid;
+    // A handler that takes the space off its end would join the next word to
+    // this one. It shows once the person is done.
+    const last = this.told.at(-1)?.text;
+    const answers = this.told.length > 0 && !this.unsaid && !(this.writing && last !== value && last?.trim() === value.trim());
     if (this.due || (this.inside && this.writing && !answers)) {
       this.owed = true;
       return false;
     }
+    // What the server made of the text is the person's still. Another one's
+    // is not.
+    if (!answers) this.before = null;
     this.takes();
     return true;
   }
@@ -99,6 +111,43 @@ export class OwnedText {
     if (this.last && this.last.mine >= mine && !this.told.length) this.last.through = through;
     if (through) this.judged = Math.max(this.judged, mine);
     return this.settles();
+  }
+
+  // Whether this is a text the tab told before: what is stored is the
+  // person's own then, and nobody else has changed it.
+  isOwn(value: string): boolean {
+    return value !== "" && this.wrote.includes(value);
+  }
+
+  // Another session has the page and holds this `value`, while `text` is what
+  // stands in the field. Nothing is told to it: what the one before heard can
+  // be stored, and this one can be on another record. So the field shows the
+  // value, at once or when the person who types in it is done. `gone` says
+  // that a text the person typed is not in it then. A field that keeps its
+  // own text, `keeps`, goes on with it unless its default has changed.
+  startsAnew(value: string, text: string, keeps: boolean): { take: boolean; gone: boolean } {
+    const began = this.before;
+    this.told = [];
+    this.held = value;
+    if (began === null || value === text) {
+      this.takes();
+      if (value !== text) this.before = null;
+      return { take: value !== text, gone: false };
+    }
+    if (this.due || (this.inside && this.unsaid)) return { take: false, gone: false };
+    if (keeps && (value === began || this.isOwn(value))) return { take: false, gone: false };
+    if (!keeps && this.inside && this.writing) {
+      this.owed = true;
+      return { take: false, gone: true };
+    }
+    this.before = null;
+    this.takes();
+    return { take: true, gone: true };
+  }
+
+  // Whether what stands in the field was typed there.
+  get byHand(): boolean {
+    return this.before !== null;
   }
 
   enters() {
@@ -117,6 +166,7 @@ export class OwnedText {
   private settles(): boolean {
     if (this.inside || this.told.length || this.unsaid) return false;
     if (!this.owed && (this.judged !== this.typed || this.settled === this.typed)) return false;
+    if (this.owed && this.wrote.at(-1)?.trim() !== this.held.trim()) this.before = null;
     this.takes();
     return true;
   }

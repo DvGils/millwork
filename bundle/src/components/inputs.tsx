@@ -39,7 +39,8 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { asOf, emit as wsEmit, emitAsked, holdBack, request, spot, type Lost, type Ongoing } from "../ws";
+import { useAnew } from "../store";
+import { asOf, emit as wsEmit, emitAsked, emitHeard, holdBack, lostChange, noteGone, request, spot, type Lost, type Ongoing } from "../ws";
 import { Label } from "@/components/ui/label";
 
 interface Opt {
@@ -119,18 +120,55 @@ export function useOwned<T>(controlled: boolean, value: T, initial: T): [T, (v: 
 // The same for a text that is typed, which says a change at a time while the
 // person goes on typing. `onServer` hears when the server's value has taken
 // the place of what was typed.
-export function useOwnedText(node: string, controlled: boolean, value: string, initial: string, onServer?: () => void) {
+export function useOwnedText(node: string, controlled: boolean, value: string, initial: string, listens: boolean, onServer?: () => void, reads: (payload: unknown) => string = String) {
   const [draft, setDraft] = useState(controlled ? value : initial);
-  const [own] = useState(() => new OwnedText(value));
+  const [own] = useState(() => new OwnedText(controlled ? value : initial));
   const settle = (taken: boolean) => {
     if (!taken) return;
     setDraft(own.held);
     onServer?.();
   };
+  const anew = useAnew();
+  const seen = useRef(anew);
+  const say = (text: string, payload: unknown = text) => {
+    const mine = own.says(text);
+    if (!controlled) return wsEmit(node, "change", payload);
+    void emitAsked(node, "change", payload).then((through) => settle(own.answered(mine, through)));
+  };
   useEffect(() => {
-    if (controlled) settle(own.hears(value));
+    if (seen.current === anew) {
+      if (controlled) settle(own.hears(value));
+      return;
+    }
+    // Another session has the page.
+    seen.current = anew;
+    // A text that Python was never told of is the tab's alone.
+    if (!listens && own.byHand) return;
+    const now = controlled ? value : initial;
+    const began = !controlled && own.held === now;
+    // What was typed while there was no session at all is told to this one
+    // when it holds a text of this tab's: it goes on from there.
+    const unheard = lostChange(node);
+    if (unheard && reads(unheard.payload) === draft && (own.isOwn(now) || began)) {
+      own.held = now;
+      unheard.back = true;
+      return say(draft, unheard.payload);
+    }
+    const { take, gone } = own.startsAnew(now, draft, !controlled);
+    if (take) {
+      setDraft(now);
+      onServer?.();
+    }
+    if (unheard) unheard.back = !gone;
+    if (gone && draft) noteGone(node, draft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlled, value]);
+  }, [controlled, value, anew]);
+  // The person went back with the keyboard in the field, and it goes along.
+  useEffect(() => {
+    const on = () => own.sent();
+    window.addEventListener("mw:popped", on);
+    return () => window.removeEventListener("mw:popped", on);
+  }, [own]);
   return {
     current: draft,
     own,
@@ -140,11 +178,7 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
       own.types(due);
       setDraft(next);
     },
-    say: (text: string, payload: unknown = text) => {
-      const mine = own.says(text);
-      if (!controlled) return wsEmit(node, "change", payload);
-      void emitAsked(node, "change", payload).then((through) => settle(own.answered(mine, through)));
-    },
+    say,
     onFocus: () => own.enters(),
     onBlur: (e: React.FocusEvent) => settle(own.leaves(document.activeElement === e.currentTarget)),
   };
@@ -152,11 +186,14 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
 
 // A field that is emptied as its text is sent. When nobody heard it, the text
 // is put back, unless there is another one in the field by then.
-export function usePutBack(node: string, empties: boolean, current: string, put: (text: string) => void) {
+// One that is typed in without looking up, an entry and Enter and the next, is
+// not given back a text after a while: it would be one with what is typed by
+// then. The person is shown it.
+export function usePutBack(node: string, empties: boolean, current: string, put: (text: string) => void, later = true) {
   const live = useRef(current);
   live.current = current;
   useUnheard(node, "submit", (lost) => {
-    if (!empties || live.current !== "" || typeof lost.payload !== "string") return;
+    if (!empties || live.current !== "" || typeof lost.payload !== "string" || (lost.ended && !later)) return;
     live.current = lost.payload;
     lost.back = true;
     put(lost.payload);
@@ -206,10 +243,13 @@ export interface Debounced {
 // A debounce timer. `flush` runs what is pending now: before a submit, when
 // the component goes away, and before anything else the tab sends, so the
 // last change is never lost and never arrives after what followed it.
+// How many times that pause a change is held back at most.
+const LONGEST = 4;
 export function useDebounced(ms: number): Debounced {
   const timer = useRef<number | null>(null);
   const pending = useRef<(() => void) | null>(null);
   const release = useRef<(() => void) | null>(null);
+  const begun = useRef(0);
   const flush = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = null;
@@ -223,12 +263,14 @@ export function useDebounced(ms: number): Debounced {
   const later = useCallback(
     (fn: () => void) => {
       if (timer.current) window.clearTimeout(timer.current);
+      else begun.current = performance.now();
       // It is of the page it was typed on, also when that has gone by the
       // time it is said.
       const at = spot();
       pending.current = () => asOf(at, fn);
       release.current ??= holdBack(flush);
-      timer.current = window.setTimeout(flush, ms);
+      // Who types on and on is heard as well, now and then.
+      timer.current = window.setTimeout(flush, Math.min(ms, Math.max(0, begun.current + LONGEST * ms - performance.now())));
     },
     [flush, ms],
   ) as Debounced;
@@ -396,9 +438,9 @@ export function Count({ id, length, max }: { id?: string; length: number; max?: 
 
 // Text controls: a controlled one shows the server's value and emits each change
 // (debounced); an uncontrolled one keeps its draft and emits the same way.
-export const Textarea: Renderer = ({ node, props, emit }) => {
+export const Textarea: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
-  const { current, own, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, String(props.value ?? ""), String(props.default ?? ""));
+  const { current, own, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, String(props.value ?? ""), String(props.default ?? ""), Boolean(props.on_change));
   const later = useDebounced(typeof props.debounce_ms === "number" ? props.debounce_ms : 250);
   const change = (next: string) => {
     type(next);
@@ -441,7 +483,8 @@ export const Textarea: Renderer = ({ node, props, emit }) => {
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && props.on_submit) {
           later.flush();
-          emit("submit", current);
+          // Answered, so that one that was heard is known from one that was not.
+          void emitHeard(node.id, "submit", current);
           own.sent();
           if (props.clear_on_submit) {
             // Emptied here and now, for the next entry: a handler that
@@ -470,10 +513,10 @@ export const NumberInput: Renderer = ({ node, props }) => {
   // number may be tried again.
   const sent = useRef<number | string | null | undefined>(undefined);
   const [wrong, setWrong] = useState(false);
-  const { current, own, show, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, written(props.value, locale()), written(props.default, locale()), () => {
+  const { current, own, show, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, written(props.value, locale()), written(props.default, locale()), Boolean(props.on_change), () => {
     sent.current = undefined;
     setWrong(false);
-  });
+  }, (payload) => written(payload, locale()));
   useEffect(() => {
     sent.current = undefined;
   }, [props.value]);
@@ -629,6 +672,11 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
         placeholder={props.placeholder ? String(props.placeholder) : undefined}
         showClear={Boolean(props.clearable) && current !== null}
         className={cn("w-full", props.cls as string)}
+        // What is typed takes the place of what it holds.
+        onFocus={(e: React.FocusEvent<HTMLInputElement>) => {
+          const field = e.currentTarget;
+          window.setTimeout(() => document.activeElement === field && field.select());
+        }}
         onBlur={commitCustom}
         onChange={() => {
           typedSince.current = true;

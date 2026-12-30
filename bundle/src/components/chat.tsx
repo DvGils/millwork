@@ -810,9 +810,10 @@ function Composer({
           }
         }}
       />
-      <div className="flex items-center gap-2">
+      {error ? <p className="px-2.5 text-xs text-destructive">{error}</p> : null}
+      <div className="flex flex-wrap items-center gap-2">
         {commands.length ? (
-          <ToggleGroup value={command ? [command] : []} onValueChange={(v) => setCommand(((v as string[])[0] ?? null) as string | null)} size="sm">
+          <ToggleGroup className="flex-wrap" value={command ? [command] : []} onValueChange={(v) => setCommand(((v as string[])[0] ?? null) as string | null)} size="sm">
             {commands.map((c) => {
               const I = icon(c.icon);
               return (
@@ -839,7 +840,6 @@ function Composer({
             ))}
           </ChatContext.Provider>
         ) : null}
-        {error ? <span className="truncate text-xs text-destructive">{error}</span> : null}
         <span className="grow" />
         {busy && canStop ? (
           <Button type="button" variant="outline" size="sm" onClick={onStop}>

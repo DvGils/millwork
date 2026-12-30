@@ -504,7 +504,7 @@ const Row = memo(function Row({ row, rowKey, part, tone, cellTones, selected, co
         );
       })}
       {actions.length ? (
-        <TableCell data-free="" className="py-(--mw-cell-y) whitespace-nowrap">
+        <TableCell data-free="" className="py-(--mw-cell-y) whitespace-nowrap print:hidden">
           <RowActions items={actions} label={name ? t("actions_for", { row: name }) : t("actions")} onPick={(id) => act("action", rowKey, id)} />
         </TableCell>
       ) : null}
@@ -1168,7 +1168,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
                     {c.sortable ? (
                       <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={(e) => toggleSort(c.id, e.shiftKey)}>
                         {c.header}
-                        {Arrow ? <Arrow className={cn("size-3", !sorted && "opacity-40")} /> : null}
+                        {Arrow ? <Arrow className={cn("size-3", !sorted && "opacity-40 print:hidden")} /> : null}
                       </button>
                     ) : (
                       c.header

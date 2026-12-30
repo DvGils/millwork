@@ -158,3 +158,56 @@ async def test_a_long_thread_keeps_up_with_a_reply() -> None:
         assert await turns(page, f"{TEXT}.includes('w99')", 10)
         # Reading every message again for each word takes many seconds.
         assert await page.read("window.blocked") < 1500
+
+
+async def test_the_composer_fits_a_phone() -> None:
+    app = mw.App("phone", public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        commands = [ui.Command(id=w, label=w) for w in ("Weather", "Watering", "Harvest")]
+        return ui.Page(
+            ui.Chat(
+                key="c",
+                on_message=lambda s, turn: None,
+                commands=commands,
+                attachments=ui.Accept(accept=[".txt"]),
+            )
+        )
+
+    async with Page(app) as page:
+        await page.tab.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=390,
+            height=780,
+            deviceScaleFactor=1,
+            mobile=True,
+        )
+        await page.rest()
+        send = "document.querySelector('button[aria-label=Send]').getBoundingClientRect().right"
+        assert await page.read(send) <= 390
+        assert await page.read("document.documentElement.scrollWidth") <= 390
+
+
+async def test_a_message_the_page_refuses_is_in_the_composer_again() -> None:
+    app = mw.App("busy", public=None, components=None)
+    done = asyncio.Event()
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+            async with turn.reply() as reply:
+                await done.wait()
+                await reply.text("Yes")
+
+        return ui.Page(ui.Chat(key="c", on_message=answer))
+
+    async with Page(app) as page:
+        # The second one is sent before the tab knows of the reply.
+        await page.read("void document.querySelector('textarea').focus()")
+        await page.tab.call("Input.insertText", text="First")
+        await page.key("Enter", 13)
+        second = "{ text: 'Second', files: [], command: null }"
+        await page.read(f"void window.__mwEmit('root/c', 'message', {second})")
+        assert await turns(page, "document.querySelector('textarea').value === 'Second'")
+        done.set()

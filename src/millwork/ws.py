@@ -117,6 +117,13 @@ async def websocket_endpoint(ws: WebSocket) -> None:
         log.exception("identity lookup failed")
         await refuse("something_went_wrong", 4500)
         return
+    if first.user is not None and user is not None and first.user != str(user.id):
+        # Someone else signed in at this browser, in another tab, while this
+        # one was away. It has the name of the one before them and what they
+        # typed, so it loads the page again.
+        await ws.send_text(pack(0, Command(name="reload", args={"bundle": f"{serving} user"})))
+        await ws.close(code=4426)
+        return
     session: Session[Any] | None = None
     seen = 0
     zone = zone_of(first.timezone)

@@ -105,6 +105,7 @@ export function PageWithSidebar({
   const hidden = Boolean(p.hidden);
   return (
     <SidebarProvider
+      led={controlled}
       open={controlled ? Boolean(p.open) : own}
       onOpenChange={(open) => {
         if (!controlled) setOwn(open);

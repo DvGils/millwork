@@ -192,6 +192,9 @@ class Hello(Wire):
     # its messages, and sends again what the session had not heard when a
     # connection went. A client that sends nothing again names nothing.
     line: str | None = Field(None, max_length=32)
+    # The id of who the page was drawn for, as its header names them, for a
+    # tab that runs the bundle.
+    user: str | None = None
 
 
 # A node's id, which the server made and a tab says back.

@@ -31,7 +31,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, Response
 
 from millwork import context
 from millwork.access import Forbidden
@@ -40,7 +40,7 @@ from millwork.icons import check_icon
 from millwork.nodes import Component, Tree, build
 from millwork.proxy import network_of
 from millwork.scope import Scope
-from millwork.shell import root_of
+from millwork.shell import redirect, root_of
 from millwork.theme import Theme, _check_path
 
 log = logging.getLogger("millwork.auth")
@@ -1198,9 +1198,7 @@ class Auth:
             "exp": int(dt.datetime.now(dt.UTC).timestamp()) + STATE_LIFETIME,
         }
         signed = sign(self.secret, f"oauth-state:{self.app}", payload)
-        response = RedirectResponse(
-            provider.authorize(self._callback_url(request, provider), state), status_code=302
-        )
+        response = redirect(provider.authorize(self._callback_url(request, provider), state))
         response.set_cookie(
             cookie_name(request.scope, STATE_COOKIE),
             signed,
@@ -1240,7 +1238,7 @@ class Auth:
         user = await self.login(identity)
         if user is None:
             return self._login_redirect(request, next_path, _says(request, "sign_in_denied"))
-        response = RedirectResponse(f"{root_of(request.scope)}{next_path}", status_code=302)
+        response = redirect(f"{root_of(request.scope)}{next_path}")
         self.set_cookie(request, response, user)
         response.delete_cookie(cookie_name(request.scope, STATE_COOKIE), path=_cookie_path(request))
         return response
@@ -1256,9 +1254,7 @@ class Auth:
         # Signed, so that the page says only what the app has to say.
         said = {"error": error, "exp": time.time() + REFUSAL_SECONDS}
         token = sign(self.secret, f"refusal:{self.app}", said)
-        return RedirectResponse(
-            f"{root}/_mw/login?{urlencode({'next': next_path, 'error': token})}", status_code=302
-        )
+        return redirect(f"{root}/_mw/login?{urlencode({'next': next_path, 'error': token})}")
 
     def refusal(self, token: str | None) -> str | None:
         """Why a sign-in was refused, as the address of the login page has it."""

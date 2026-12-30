@@ -8,7 +8,7 @@ from collections.abc import Callable
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from browser import Page, needs_a_browser, turns
+from browser import Page, holds, needs_a_browser, turns
 from pydantic import BaseModel, Field, SecretStr
 
 import millwork as mw
@@ -260,11 +260,11 @@ async def test_a_number_is_typed_the_way_the_app_writes_one() -> None:
     own = "document.querySelector('[data-node$=\"/own\"] input')"
     async with Page(app) as page:
         await fill(page, "/amount", "1.234,5")
-        await fill(page, "/cost", "12.50")
+        await fill(page, "/cost", "12,50")
         await page.read("document.querySelector('form').requestSubmit()")
-        assert await turns(page, "true")
-        await page.rest()
-        assert got == [Reading(amount=1234.5, cost=Decimal("12.5"))]
+        assert await holds(lambda: got)
+        assert got == [Reading(amount=1234.5, cost=Decimal("12.50"))]
+        assert str(got[0].cost) == "12.50"
         got.clear()
         await page.read(f"void {own}.focus()")
         await page.tab.call("Input.insertText", text="1x5")
@@ -398,3 +398,87 @@ async def test_a_change_counts_that_comes_before_the_next_drawing() -> None:
         await page.read(twice.format("b.ariaLabel === 'Remove'"))
         await page.rest()
         assert len((await one.save(page)).lines) == 3
+
+
+async def test_who_types_without_a_pause_is_heard() -> None:
+    app = mw.App("typing", public=None, components=None)
+    heard: list[str] = []
+    app.page("/")(lambda s: ui.Page(ui.Input(key="t", on_change=lambda s, v: heard.append(v))))
+    async with Page(app) as page:
+        await page.read("void document.querySelector('input').focus()")
+        for _ in range(30):
+            await page.tab.call("Input.insertText", text="a")
+            await asyncio.sleep(0.06)
+        # Long before the typing stopped, and not for every letter.
+        assert 1 <= len(heard) <= 4
+        await page.tab.call("Input.insertText", text="b")
+        await page.read("void window.dispatchEvent(new Event('pagehide'))")
+        await asyncio.sleep(0.1)
+        assert heard[-1] == "a" * 30 + "b"
+
+
+async def test_a_text_takes_the_place_of_the_choice_there_was() -> None:
+    app = mw.App("combo", public=None, components=None)
+    got: list[Any] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        options = ["Beans", "Peas"]
+        return ui.Page(
+            ui.Combobox(
+                options=options,
+                default="Beans",
+                allow_custom=True,
+                on_change=lambda s, v: got.append(v),
+            )
+        )
+
+    async with Page(app) as page:
+        await page.click("input")
+        await asyncio.sleep(0.1)
+        await page.tab.call("Input.insertText", text="Leeks")
+        await page.key("Tab", 9)
+        await page.rest()
+        assert got == ["Leeks"]
+
+
+async def test_back_takes_a_search_field_along() -> None:
+    app = mw.App("search", public=None, components=None)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        q = s.query.get("q", "")
+        return ui.Page(
+            ui.Input(value=q, key="q", on_change=lambda s, v: s.navigate(f"/?q={v}")),
+            ui.Text(f"Results for {q}."),
+        )
+
+    async with Page(app) as page:
+        await page.read("void document.querySelector('input').focus()")
+        for text, whole in (("rosa", "rosa"), ("x", "rosax")):
+            await page.tab.call("Input.insertText", text=text)
+            assert await turns(page, f"document.body.innerText.includes('Results for {whole}.')")
+        await page.read("history.back()")
+        assert await turns(page, "document.body.innerText.includes('Results for rosa.')")
+        assert await turns(page, "document.querySelector('input').value === 'rosa'")
+
+
+async def test_words_stay_apart_where_the_handler_takes_the_spaces_off() -> None:
+    app = mw.App("tidy", public=None, components=None)
+    held = {"text": ""}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def keep(s: mw.Session, text: str) -> None:
+            held["text"] = text.strip()
+
+        return ui.Page(ui.Input(value=held["text"], key="t", on_change=keep))
+
+    async with Page(app) as page:
+        await page.read("void document.querySelector('input').focus()")
+        for word in ("Who ", "are ", "they "):
+            await page.tab.call("Input.insertText", text=word)
+            await asyncio.sleep(0.4)
+        assert held["text"] == "Who are they"
+        await page.read("void document.activeElement.blur()")
+        assert await turns(page, "document.querySelector('input').value === 'Who are they'")

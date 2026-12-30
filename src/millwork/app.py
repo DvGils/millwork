@@ -51,7 +51,7 @@ from millwork.nodes import Component
 from millwork.protocol import PATH_LIMIT, Command
 from millwork.proxy import ASGIApp, Proxied, host_name
 from millwork.scope import Scope
-from millwork.shell import Shell, plain, root_of
+from millwork.shell import Shell, plain, redirect, root_of
 from millwork.theme import Theme, find_theme, under
 from millwork.visitors import Visitor, Visitors
 from millwork.work import live
@@ -1266,7 +1266,7 @@ class App:
         user = await self.user_for(request)
         if user is not None:
             # Already signed in, by a cookie or by the proxy: nothing to show.
-            return self._greeted(request, RedirectResponse(f"{base}{next_path}", 302), user)
+            return self._greeted(request, redirect(f"{base}{next_path}"), user)
         error = self.auth.refusal(request.query_params.get("error"))
         revoked = bool(request.scope.get("millwork.revoked"))
         if error is None and revoked:
@@ -1340,7 +1340,7 @@ class App:
                 self.auth.clear_cookie(request, response)
                 return response
             login = f"{base}{PREFIX}/login?{urlencode({'next': address})}"
-            return RedirectResponse(login, status_code=302)
+            return redirect(login)
         if status == 200 and not self.may(user, page, params).ok:
             # The page the session lands on says so. The status is for whatever
             # reads statuses, and the shell is the forbidden page's, so not
@@ -1444,7 +1444,7 @@ class _Guarded:
             if base and (path == base or path.startswith(base + "/")):
                 path = path[len(base) :] or "/"
             login = f"{base}{PREFIX}/login?{urlencode({'next': _address(scope, path)})}"
-            response = RedirectResponse(login, status_code=302)
+            response = redirect(login)
         await response(scope, receive, send)
 
 

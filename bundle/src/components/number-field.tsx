@@ -5,7 +5,7 @@
 
 import { useRef, useState, type ComponentProps } from "react";
 import { Input } from "@/components/ui/input";
-import { numberOf, stepped, tidied, written } from "../cell-edit";
+import { digitsTyped, numberOf, stepped, tidied, written } from "../cell-edit";
 import { locale } from "../theme";
 
 // The number pad of an iPhone has no minus, so a field that takes a number
@@ -53,8 +53,9 @@ export function NumberText({ text, onText, min, max, step, onKeyDown, ...props }
 const STRANGE = /[^\d\s.,'’+\-−–e%\p{Sc}]/iu;
 
 // The number of it: a number, nothing, or the text as it is when it is no
-// number or one with more digits than a browser can hold.
-export function NumberField({ value, onNumber, onBlur, ...props }: Shared & Limits & { value: unknown; onNumber: (value: number | string | null) => void }) {
+// number or one with more digits than a browser can hold. An `exact` one is
+// its digits as text.
+export function NumberField({ value, exact, onNumber, onBlur, ...props }: Shared & Limits & { value: unknown; exact?: boolean; onNumber: (value: number | string | null) => void }) {
   // "12,0" is 12 on the way to 12,05, and "-" is nothing yet on the way to
   // -5. So the text stays for as long as it says the number there is, or the
   // value is what was made of that text.
@@ -62,7 +63,7 @@ export function NumberField({ value, onNumber, onBlur, ...props }: Shared & Limi
   const made = useRef({ text, value });
   if (made.current.text !== text) made.current = { text, value };
   const read = (s: string) => {
-    const n = numberOf(s, locale());
+    const n = (exact ? digitsTyped : numberOf)(s, locale());
     return n === undefined ? s : n;
   };
   const stays = made.current.value === value || read(text) === (value === undefined || value === "" ? null : value);

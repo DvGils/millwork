@@ -1,10 +1,10 @@
 """A tab whose session ended while it was away: a laptop that slept for longer
 than the app waits, or a server that was started again."""
 
-import asyncio
 from pathlib import Path
+from typing import Any
 
-from browser import Page, needs_a_browser, turns
+from browser import Page, holds, needs_a_browser, turns
 from fuzzing import LINE
 from pydantic import BaseModel, Field
 
@@ -25,7 +25,7 @@ async def away(page: Page, doing: list[str]) -> None:
     await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
     for what in doing:
         await page.press(what)
-    await asyncio.sleep(0.7)
+    assert await holds(lambda: not page.app.sessions, 10)
     await page.read("void (line.off = false)")
     assert await turns(page, f"!{TEXT}.includes('Reconnecting')", 10)
     await page.rest()
@@ -62,11 +62,12 @@ async def test_what_no_session_heard_is_said_and_not_done(tmp_path: Path) -> Non
         await away(page, ["Count", "Save"])
         assert await turns(page, f"{TEXT}.includes('may not have come through')")
         assert heard == []
-        # What was sent off is there again, and so is the button to save.
-        assert await turns(page, f"{line}.value === 'Milk'")
+        # What was sent off is there to read, and so is the button to save.
+        said = await page.read("document.querySelector('[data-slot=toast-description]').innerText")
+        assert said == "Milk"
         assert await page.read(f"{field('text')}.value") == "Draft"
         await page.press("Save")
-        assert await turns(page, "true") and heard == ["Draft"]
+        assert await holds(lambda: heard == ["Draft"])
 
 
 async def test_a_draft_goes_on_in_the_form_as_it_is_now() -> None:
@@ -96,7 +97,7 @@ async def test_a_draft_goes_on_in_the_form_as_it_is_now() -> None:
         shown = [await page.read(f"{field(name)}.value") for name in ("name", "city")]
         assert shown == ["Eva Vos", "Gouda"]
         await page.press("Save")
-        await page.rest()
+        assert await holds(lambda: saved)
         assert saved == [Member(version=2, name="Eva Vos", city="Gouda")]
 
 
@@ -171,14 +172,15 @@ async def test_a_choice_that_python_forgot_goes_back_to_where_it_starts() -> Non
             await page.read(f"void document.querySelectorAll('input[type=text]')[{field}].focus()")
             await page.tab.call("Input.insertText", text="Typed")
         await page.rest()
-        assert await turns(page, "true")
         assert (await shown())[:3] == ["true", "true", "Two"]
         heard.clear()
         await away(page, [])
         assert await turns(page, f"{at('told', '[role=switch]')}.ariaChecked === 'false'")
         # What Python was never told of is the tab's, and so is a text.
         assert await shown() == ["false", "true", "One", ["Typed", "Typed"]]
-        assert heard == []
+        # The text that was told last, with no word from the session since, is
+        # told once more. No choice is.
+        assert heard == ["Typed"]
 
 
 async def test_what_went_into_a_dead_line_is_told_of_too() -> None:
@@ -207,12 +209,307 @@ async def test_what_went_into_a_dead_line_is_told_of_too() -> None:
         await away(page, [])
         assert await turns(page, f"{TEXT}.includes('may not have come through')")
         assert heard == []
-        # One is in the field again, and the other is there to read.
-        assert await page.read(f"{line}.value") == "Milk"
-        assert "Eggs" in await page.read(TEXT)
+        # Both are there to read.
+        said = await page.read("document.querySelector('[data-slot=toast-description]').innerText")
+        assert said.split() == ["Milk", "Eggs"]
         # A page that was asked for meanwhile is gone to.
         await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
         await page.read("void document.querySelector('a[href=\"/other\"]').click()")
         await away(page, [])
         assert await turns(page, f"{TEXT}.includes('The other page')")
         assert await page.read("location.pathname") == "/other"
+
+
+async def test_a_text_that_is_saved_as_it_is_typed_goes_on() -> None:
+    app = mw.App("saves", public=None, components=None, session_grace=0.3)
+    held: dict[str, Any] = {"text": "", "amount": None}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def keep(name: str) -> Any:
+            return lambda s, value: held.update({name: value})
+
+        return ui.Page(
+            ui.Textarea(value=held["text"], key="text", on_change=keep("text")),
+            ui.NumberInput(value=held["amount"], key="amount", on_change=keep("amount")),
+        )
+
+    async def write(find: str, text: str) -> None:
+        await page.read(f"void document.querySelector('{find}').focus()")
+        await page.tab.call("Input.insertText", text=text)
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await write("textarea", "One.")
+        await write("input", "2")
+        await page.read("void document.activeElement.blur()")
+        assert await holds(lambda: held == {"text": "One.", "amount": 2})
+        await page.rest()
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        await write("textarea", " Two.")
+        await write("input", ".5")
+        await page.read("void document.activeElement.blur()")
+        await away(page, [])
+        # What is stored is this tab's own text, and it goes on from there.
+        assert await holds(lambda: held == {"text": "One. Two.", "amount": 2.5})
+        assert "come through" not in await page.read(TEXT)
+
+
+async def test_no_text_is_stored_where_it_was_not_typed() -> None:
+    class Choice(BaseModel):
+        record: int = 1
+
+    app = mw.App("records", state=Choice, public=None, components=None, session_grace=0.3)
+    notes = {1: "", 2: "", 3: ""}
+
+    @app.page("/")
+    def home(s: mw.Session[Choice]) -> ui.Component:
+        def choose(s: mw.Session[Choice], _: None) -> None:
+            s.state.record = 3
+
+        def store(s: mw.Session[Choice], text: str) -> None:
+            notes[s.state.record] = text
+
+        return ui.Page(
+            ui.Button("Third", on_click=choose),
+            ui.Text(f"Record {s.state.record}"),
+            ui.Textarea(value=notes[s.state.record], key="note", on_change=store),
+        )
+
+    note = "document.querySelector('textarea')"
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.press("Third")
+        assert await turns(page, f"{TEXT}.includes('Record 3')")
+        await page.read(f"void {note}.focus()")
+        await page.tab.call("Input.insertText", text="Owes us 400")
+        assert await holds(lambda: notes[3] == "Owes us 400")
+        await page.read(f"void {note}.blur()")
+        await page.rest()
+        await away(page, [])
+        assert await turns(page, f"{TEXT}.includes('Record 1') && {note}.value === ''")
+        await page.rest()
+        assert notes == {1: "", 2: "", 3: "Owes us 400"}
+
+
+async def test_a_window_that_went_with_its_text_is_told_of() -> None:
+    class Note(BaseModel):
+        text: str = ""
+
+    app = mw.App("sheet", public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        async def ask(s: mw.Session, _: None) -> None:
+            await s.ask(ui.Form(Note, key="note"))
+
+        return ui.Page(ui.Button("Ask", on_click=ask))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.press("Ask")
+        assert await turns(page, f"!!{field('text')}")
+        await page.type("/text", "Half of it")
+        await away(page, [])
+        assert await turns(page, f"{TEXT}.includes('may not have come through')")
+
+
+async def test_a_lost_entry_is_not_put_in_the_next_one() -> None:
+    app = mw.App("till", public=None, components=None, session_grace=0.3)
+    heard: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        entry = ui.Input(key="e", clear_on_submit=True, on_submit=lambda s, v: heard.append(v))
+        return ui.Page(entry, ui.Input(default="", key="find", on_change=lambda s, v: None))
+
+    entry = "document.querySelectorAll('input')[0]"
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read(f"void {entry}.focus()")
+        # One that was heard, and changed nothing on the page.
+        await page.tab.call("Input.insertText", text="1")
+        await page.key("Enter", 13)
+        assert await holds(lambda: heard == ["1"])
+        await page.rest()
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        await page.tab.call("Input.insertText", text="2")
+        await page.key("Enter", 13)
+        assert await holds(lambda: not page.app.sessions, 10)
+        await page.read("void (line.off = false)")
+        assert await turns(page, f"{TEXT}.includes('come through')", 10)
+        await page.tab.call("Input.insertText", text="9")
+        await page.key("Enter", 13)
+        assert await holds(lambda: heard == ["1", "9"])
+        # It is there to read, and the one that was heard is not.
+        said = await page.read("document.querySelector('[data-slot=toast-description]').innerText")
+        assert said == "2"
+
+
+async def test_a_text_that_was_heard_is_not_told_twice() -> None:
+    class Search(BaseModel):
+        find: str = ""
+
+    app = mw.App("search", state=Search, public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session[Search]) -> ui.Component:
+        def find(s: mw.Session[Search], text: str) -> None:
+            s.state.find = text
+
+        found = s.state.find
+        return ui.Page(ui.Input(default="", key="q", on_change=find), ui.Text(f"For: {found}."))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void document.querySelector('input').focus()")
+        await page.tab.call("Input.insertText", text="mo")
+        assert await turns(page, f"{TEXT}.includes('For: mo.')")
+        await away(page, [])
+        assert await turns(page, f"{TEXT}.includes('For: .')")
+        await page.rest()
+        # The field keeps its own text, and says it when it is typed in.
+        assert await page.read("document.querySelector('input').value") == "mo"
+        assert "For: ." in await page.read(TEXT)
+        await page.read("void document.querySelector('input').focus()")
+        await page.tab.call("Input.insertText", text="s")
+        assert await turns(page, f"{TEXT}.includes('For: mos.')")
+
+
+async def test_a_text_that_was_not_saved_yet_is_shown() -> None:
+    class Draft(BaseModel):
+        title: str = ""
+        body: str = "Start"
+
+    app = mw.App("draft", state=Draft, public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session[Draft]) -> ui.Component:
+        def keep(name: str) -> object:
+            return lambda s, value: setattr(s.state, name, value)
+
+        return ui.Page(
+            ui.Input(value=s.state.title, key="title", on_change=keep("title")),
+            ui.Textarea(value=s.state.body, key="body", on_change=keep("body")),
+            ui.Text(f"Python has {s.state.title} and {s.state.body}."),
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        for find, text in (("input", "A title"), ("textarea", "A text")):
+            field = f"document.querySelector('{find}')"
+            await page.read(f"void ({field}.focus(), {field}.select())")
+            await page.tab.call("Input.insertText", text=text)
+        assert await turns(page, f"{TEXT}.includes('Python has A title and A text.')")
+        await page.read("void document.activeElement.blur()")
+        await page.rest()
+        await away(page, [])
+        assert await turns(page, f"{TEXT}.includes('Python has and Start.')")
+        said = await page.read("document.querySelector('[data-slot=toast-description]').innerText")
+        assert said.splitlines() == ["A title", "A text"]
+
+
+async def test_a_tab_that_nobody_typed_in_says_nothing_to_a_new_session() -> None:
+    app = mw.App("idle", public=None, components=None, session_grace=0.3)
+    held: dict[str, object] = {"note": "Old", "title": "Old title", "amount": 1.0}
+    heard: list[object] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def keep(name: str) -> Any:
+            def handler(s: mw.Session, value: object) -> None:
+                heard.append(value)
+                held[name] = value
+
+            return handler
+
+        note, title, amount = held["note"], held["title"], held["amount"]
+        return ui.Page(
+            ui.Textarea(default=note, key="note", on_change=keep("note")),
+            ui.Input(default=title, key="title", on_change=keep("title")),
+            ui.NumberInput(default=amount, key="amount", on_change=keep("amount")),
+        )
+
+    shown = "[...document.querySelectorAll('textarea, input')].map((e) => e.value)"
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        # The note is typed in and stored, and someone else writes over it.
+        await page.read(
+            "void (document.activeElement, document.querySelector('textarea').select())"
+        )
+        await page.tab.call("Input.insertText", text="Mine")
+        assert await holds(lambda: held["note"] == "Mine")
+        heard.clear()
+        held.update(note="Theirs", title="New title", amount=2.5)
+        await away(page, [])
+        assert await turns(page, f"{shown}.join() === 'Theirs,New title,2.5'")
+        assert heard == [] and held["note"] == "Theirs"
+
+
+async def test_a_text_in_a_dialog_that_closed_is_told_of() -> None:
+    class Sheet(BaseModel):
+        open: bool = False
+
+    app = mw.App("dialog", state=Sheet, public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session[Sheet]) -> ui.Component:
+        def show(s: mw.Session[Sheet], _: None) -> None:
+            s.state.open = True
+
+        note = ui.Input(default="", key="note", on_change=lambda s, v: None)
+        return ui.Page(
+            ui.Button("Show", on_click=show),
+            ui.Dialog(note, title="Note", open=s.state.open, on_close=lambda s, _: None),
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.press("Show")
+        assert await turns(page, "!!document.querySelector('[role=dialog] input')")
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        await page.read("void document.querySelector('[role=dialog] input').focus()")
+        await page.tab.call("Input.insertText", text="A thought")
+        await away(page, [])
+        assert await turns(page, f"{TEXT}.includes('A thought')")
+        assert await page.read("document.querySelector('[role=dialog] input')") is None
+
+
+async def test_a_secret_is_not_shown_when_it_is_lost() -> None:
+    class Sheet(BaseModel):
+        open: bool = False
+
+    app = mw.App("secret", state=Sheet, public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session[Sheet]) -> ui.Component:
+        def show(s: mw.Session[Sheet], _: None) -> None:
+            s.state.open = True
+
+        fields = [
+            ui.Input(kind="password", key="p", on_change=lambda s, v: None),
+            ui.Input(key="n", on_change=lambda s, v: None),
+        ]
+        return ui.Page(ui.Button("Show", on_click=show), *(fields if s.state.open else ()))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.press("Show")
+        assert await turns(page, "document.querySelectorAll('input').length === 2")
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        for n, text in enumerate(("hunter2", "A name")):
+            await page.read(f"void document.querySelectorAll('input')[{n}].focus()")
+            await page.tab.call("Input.insertText", text=text)
+        await away(page, [])
+        assert await turns(page, f"{TEXT}.includes('may not have come through')")
+        said = await page.read(TEXT)
+        assert "A name" in said and "hunter2" not in said

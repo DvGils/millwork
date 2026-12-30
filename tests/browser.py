@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -265,3 +267,14 @@ async def turns(page: Page, script: str, within: float = 5) -> bool:
             return True
         await asyncio.sleep(0.05)
     return False
+
+
+async def holds(so: Callable[[], object], within: float = 5) -> bool:
+    """Whether something of the test's own is so in time, such as what a
+    handler was given."""
+    end = time.monotonic() + within
+    while not so():
+        if time.monotonic() > end:
+            return False
+        await asyncio.sleep(0.02)
+    return True

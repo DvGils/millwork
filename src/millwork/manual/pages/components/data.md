@@ -277,7 +277,9 @@ with Tab alone.
 A blank row at the end is a way to add one. The next cell of it is often
 typed in before the first one is stored, so a blank row has a key of its
 own, a new one each time, and `on_edit` knows a stored row by the key it
-had as well.
+had as well. Where several people fill in one table, someone else's row can
+come in between, and Tab goes on to the row below. A page like that puts a
+person's blank row right under their own last one.
 
 Each row has a key that tells it from the others, and a cell that is
 typed over is one line. A press on a cell opens it, so `on_edit` does

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
 import pytest
-from browser import ALT, DRAWN, WINDOW, Page, needs_a_browser, turns
+from browser import ALT, DRAWN, WINDOW, Page, holds, needs_a_browser, turns
 from pydantic import BaseModel, Field
 
 import millwork as mw
@@ -6074,8 +6074,7 @@ async def test_a_field_that_is_only_passed_through_says_nothing() -> None:
         await page.rest()
         assert await page.read(f"{field('number')}.value") == "8"
         await page.read("document.activeElement.blur()")
-        assert await turns(page, "true")
-        await page.rest()
+        assert await holds(lambda: len(said) > 1)
         assert said == [("number", 7), ("number", 8)]
         # And a number of someone else's shows where nothing was typed.
         await page.read(f"{field('number')}.focus()")

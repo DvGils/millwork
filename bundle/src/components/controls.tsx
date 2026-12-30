@@ -9,6 +9,7 @@ import { has, placed } from "../lib";
 import { icon } from "../icons";
 import { t } from "../theme";
 import { useInField } from "./in-field";
+import { emitHeard } from "../ws";
 import { Count, limitOf, PasswordInput, useDebounced, useOwnedText, usePutBack } from "./inputs";
 import { Button as UiButton, buttonVariants } from "@/components/ui/button";
 import { anchorProps } from "./anchor";
@@ -101,9 +102,9 @@ export const Button: Renderer = ({ props, emit }) => {
 };
 
 // Input: on the wire `value` means server-owned (shown as is); `default` keeps a draft here.
-export const Input: Renderer = ({ node, props, emit }) => {
+export const Input: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
-  const { current, own, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, String(props.value ?? ""), String(props.default ?? ""));
+  const { current, own, type, say, onFocus, onBlur } = useOwnedText(node.id, controlled, String(props.value ?? ""), String(props.default ?? ""), Boolean(props.on_change));
   const later = useDebounced(typeof props.debounce_ms === "number" ? props.debounce_ms : 250);
   const Prefix = icon(props.prefix_icon);
   const Clear = icon("x");
@@ -129,7 +130,7 @@ export const Input: Renderer = ({ node, props, emit }) => {
     type(next);
     if (props.on_change) say(next);
   };
-  usePutBack(node.id, Boolean(props.clear_on_submit), current, change);
+  usePutBack(node.id, Boolean(props.clear_on_submit), current, change, false);
   const clear = () => {
     change("");
     // The button goes away with the text, and the focus would go with it.
@@ -162,7 +163,8 @@ export const Input: Renderer = ({ node, props, emit }) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter" && props.on_submit) {
           later.flush();
-          emit("submit", current);
+          // Answered, so that one that was heard is known from one that was not.
+          void emitHeard(node.id, "submit", current);
           own.sent();
           // Emptied here and now, for the next entry: a handler that cleared
           // the value would do it a round trip later, on top of what was

@@ -1,5 +1,6 @@
 import json
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -648,7 +649,7 @@ def test_overrides_know_every_hint_the_browser_draws_a_field_from() -> None:
     assert spec is not None
     drawn = set(re.findall(r"^  (\w+)\??:", spec[1], re.MULTILINE))
     # What the model makes of a field, and no hint.
-    made = {"name", "pointer", "item", "fields", "discriminator", "variants", "fixed"}
+    made = {"name", "pointer", "item", "fields", "discriminator", "variants", "fixed", "exact"}
     assert drawn - made <= set(FIELD_KEYS)
     # Read by the server alone.
     assert set(FIELD_KEYS) - drawn == {"choices", "max_size_mb"}
@@ -1616,6 +1617,33 @@ def test_a_star_is_at_what_has_to_be_filled_in() -> None:
     assert {f["name"] for f in fields if f["required"]} == {
         *("text", "text_that_starts_empty", "number", "tags_at_least_one"),
         *("tags_that_start_empty", "buttons", "asked_for"),
+    }
+
+
+def test_a_decimal_is_a_number_unless_the_app_says_otherwise() -> None:
+    def only(kind: str) -> Any:
+        def change(schema: dict[str, Any]) -> None:
+            schema.pop("anyOf", None)
+            schema["type"] = kind
+
+        return change
+
+    class Prices(BaseModel):
+        plain: Decimal = Decimal("1.50")
+        some: list[Decimal] = []
+        number: Decimal = Field(Decimal(1), json_schema_extra=only("number"))
+        text: Decimal = Field(Decimal(1), json_schema_extra=only("string"))
+        other: float | str = 1.0
+        named: str = Field("", json_schema_extra={"decimal": True})
+
+    widgets = {f["name"]: f["widget"] for f in field_spec(Prices)["fields"]}
+    assert widgets == {
+        "plain": "number",
+        "some": "tags",
+        "number": "number",
+        "text": "input",
+        "other": "input",
+        "named": "input",
     }
 
 
