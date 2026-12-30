@@ -150,7 +150,9 @@ built without setting up a headless browser.
 
 ## Status
 
-millwork is still in beta and moving fast. Version 1.0.0 will be the first stable release. 
+millwork is stable from 1.0 on. An app written for one release runs on the next,
+and [What stays the same](https://millwork-ui.com/running/stability) says what that covers
+and how a change to it is announced.
 
 ## Contributing
 

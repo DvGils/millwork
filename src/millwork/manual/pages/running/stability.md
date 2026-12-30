@@ -48,3 +48,10 @@ millwork runs on Python 3.12 and every release after it. The tests run on
 all of them on Linux, and on the oldest and the newest on Windows and
 macOS. They also run with the oldest version of each package that
 millwork accepts.
+
+## Browsers
+<!-- keywords: supported browsers, chrome, edge, firefox, safari, ios, android, internet explorer -->
+
+Pages are made for the current versions of Chrome, Edge, Firefox and Safari,
+on a computer, a tablet and a phone. millwork's own tests run in a Chromium
+browser, which is what Chrome and Edge are built on.
