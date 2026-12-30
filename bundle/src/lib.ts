@@ -126,14 +126,14 @@ export function mw(path: string): string {
 
 // A "." or ".." segment in any spelling, which a browser resolves before it
 // asks the server and which could climb out of the app's prefix. A segment
-// that does not decode counts as one.
+// that does not decode, 50% say, is none.
 export function hasDotSegment(path: string): boolean {
   return path.split(/[?#]/, 1)[0].split("/").some((seg) => {
     let plain = seg;
     try {
       plain = decodeURIComponent(seg);
     } catch {
-      return true;
+      return false;
     }
     return plain === "." || plain === "..";
   });

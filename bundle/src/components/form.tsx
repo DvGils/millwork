@@ -1,6 +1,6 @@
 // The Form: a field spec from Python, a draft kept here, issues by JSON pointer.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import type { Renderer } from "../render";
 import { cn } from "cn";
 import { icon } from "../icons";
@@ -94,7 +94,9 @@ interface FieldSpec {
 // One of the models a union field can hold. `unseen` names what a row of
 // it holds and the form does not show.
 interface Variant {
-  tag: string;
+  tag: string | number;
+  // All of them, for a model that goes by more than one.
+  tags?: (string | number)[];
   label: string;
   fields: FieldSpec[];
   unseen?: string[];
@@ -175,6 +177,30 @@ export function defaults(fields: FieldSpec[]): Draft {
   return out;
 }
 
+const plain = (v: unknown): v is Draft => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// What a form opens with, with the start of every field it leaves out, at any
+// depth: a field shows what the model has for it, which is what is saved.
+export function filled(fields: FieldSpec[], value: Draft): Draft {
+  const out: Draft = { ...defaults(fields), ...value };
+  for (const f of fields) if (f.name in value) out[f.name] = filledIn(f, value[f.name]);
+  return out;
+}
+function filledIn(f: FieldSpec | undefined, value: unknown): unknown {
+  if (f?.widget === "list" && Array.isArray(value)) return value.map((row) => filledIn(f.item, row));
+  if (!f || !plain(value)) return value;
+  if (f.widget === "fieldset") return filled(f.fields ?? [], value);
+  const variant = f.widget === "union" ? variantOf(f, value) : undefined;
+  return variant ? filled(variant.fields, value) : value;
+}
+
+// The model of a union that a value says it is. A tag can be a number, and a
+// model can go by more than one.
+function variantOf(f: FieldSpec, value: Draft): Variant | undefined {
+  const tag = String(value[f.discriminator ?? "type"] ?? "");
+  return f.variants?.find((v) => (v.tags ?? [v.tag]).some((t) => String(t) === tag));
+}
+
 // Widgets whose value has a shape of its own, which two fields share only
 // when they are the same field.
 const SHAPED = new Set(["fieldset", "list", "union", "file", "files"]);
@@ -247,7 +273,7 @@ export const Form: Renderer = ({ node, props, emit }) => {
   const readOnly = Boolean(props.read_only);
   const disabled = Boolean(props.disabled);
 
-  const start = useMemo(() => ({ ...defaults(schema.fields), ...(initial ?? {}) }), [schema, initial]);
+  const start = useMemo(() => filled(schema.fields, initial ?? {}), [schema, initial]);
   const [draft, setDraft] = useState<Draft>(start);
   // The draft as it is now, for what goes on beside the drawing: a file that
   // comes in, and a submit that waited for one.
@@ -440,9 +466,15 @@ export const Form: Renderer = ({ node, props, emit }) => {
       ref={formRef}
       id={props.form_id ? `mw-form-${String(props.form_id)}` : undefined}
       className={cn("flex flex-col gap-5", props.cls as string)}
+      // What a field takes is for the server to say, in the theme's words and
+      // knowing what the form opened with. Only a date that is half typed is
+      // the browser's to tell of, since it hands over nothing.
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        void submit();
+        const half = Array.from(e.currentTarget.elements).find((c) => c instanceof HTMLInputElement && c.validity.badInput);
+        if (half) (half as HTMLInputElement).reportValidity();
+        else void submit();
       }}
     >
       <FieldGroup className={cn(gridCols > 0 && "mw-grid grid gap-4")} style={gridCols > 0 ? (gridColumns({ sm: 1, md: gridCols }) as CSSProperties) : undefined}>
@@ -614,6 +646,7 @@ function OneField({ f, base, schemaBase, ctx }: { f: FieldSpec; base: string; sc
   if (f.widget === "hidden") return null;
 
   if (f.widget === "fieldset") {
+    const inside = value === null || value === undefined ? withStart(ctx, pointer, () => defaults(f.fields ?? [])) : ctx;
     return (
       <FieldSet data-field={pointer}>
         <FieldLegend className={f.tooltip ? "flex items-center gap-1.5" : undefined}>
@@ -624,7 +657,7 @@ function OneField({ f, base, schemaBase, ctx }: { f: FieldSpec; base: string; sc
         <FieldGroup>
           <Beside on={ctx.orientation === "horizontal"}>
             {/* A model in a model is one cell of a form in columns, as a group is. */}
-            <Fields fields={f.fields ?? []} base={pointer} schemaBase={f.pointer} ctx={ctx.columns ? { ...ctx, columns: false } : ctx} />
+            <Fields fields={f.fields ?? []} base={pointer} schemaBase={f.pointer} ctx={ctx.columns ? { ...inside, columns: false } : inside} />
           </Beside>
         </FieldGroup>
         {invalid ? <FieldError errors={errors} /> : null}
@@ -700,13 +733,28 @@ function OneField({ f, base, schemaBase, ctx }: { f: FieldSpec; base: string; sc
   );
 }
 
+// The fields of a model that is not there, which a person can fill in. They
+// show what the model has for them, and all of that comes with the first one
+// that is changed.
+function withStart(ctx: Ctx, pointer: string, start: () => Draft): Ctx {
+  const change = (at: string, next: (was: unknown) => unknown) =>
+    ctx.change(pointer, (was) => {
+      const model = was ?? start();
+      const inside = at.slice(pointer.length);
+      return setAt(model, inside, next(getAt(model, inside)));
+    });
+  return { ...ctx, draft: setAt(ctx.draft, pointer, start()) as Draft, change, update: (at, value) => change(at, () => value) };
+}
+
 // A list item or a union value: a fieldset's fields, or a variant chosen by its tag.
 function ItemField({ item, pointer, schemaPointer, ctx }: { item: FieldSpec; pointer: string; schemaPointer: string; ctx: Ctx }) {
   if (item.widget === "union") {
     const current = getAt(ctx.draft, pointer) as Record<string, unknown> | null;
     const disc = item.discriminator ?? "type";
-    const tag = current ? String(current[disc] ?? "") : "";
-    const variant = item.variants?.find((v) => v.tag === tag) ?? item.variants?.[0];
+    // One that may be none has no fields until its type is chosen.
+    const known = current ? variantOf(item, current) : undefined;
+    const variant = known ?? (current || !item.clearable ? item.variants?.[0] : undefined);
+    const tag = known ? String(known.tag) : "";
     return (
       <>
         <Field>
@@ -714,9 +762,9 @@ function ItemField({ item, pointer, schemaPointer, ctx }: { item: FieldSpec; poi
           <Select
             value={tag || null}
             disabled={ctx.disabled}
-            items={(item.variants ?? []).map((v) => ({ value: v.tag, label: v.label }))}
+            items={(item.variants ?? []).map((v) => ({ value: String(v.tag), label: v.label }))}
             onValueChange={(v) => {
-              const next = item.variants?.find((x) => x.tag === v);
+              const next = item.variants?.find((x) => String(x.tag) === v);
               if (next) ctx.update(pointer, { ...defaults(next.fields), ...carried(variant, next, current), [disc]: next.tag });
             }}
           >
@@ -725,7 +773,7 @@ function ItemField({ item, pointer, schemaPointer, ctx }: { item: FieldSpec; poi
             </SelectTrigger>
             <SelectContent>
               {(item.variants ?? []).map((v) => (
-                <SelectItem key={v.tag} value={v.tag}>
+                <SelectItem key={String(v.tag)} value={String(v.tag)}>
                   {v.label}
                 </SelectItem>
               ))}
@@ -875,7 +923,7 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
     case "textarea":
       return counted(f, id, str, <Textarea {...common} {...described(f, id)} value={str} rows={typeof f.rows === "number" ? f.rows : undefined} maxLength={f.max_length} placeholder={f.placeholder ?? undefined} readOnly={ctx.readOnly} onChange={(e) => set(e.target.value || (f.clearable ? null : ""))} />);
     case "password":
-      return <PasswordInput {...common} value={str} placeholder={f.placeholder ?? undefined} onChange={(e) => set(e.target.value || null)} />;
+      return <PasswordInput {...common} value={str} placeholder={f.placeholder ?? undefined} onChange={(e) => set(e.target.value || (f.clearable ? null : ""))} />;
     case "number":
       return (
         <Input
@@ -1030,10 +1078,18 @@ function Control({ f, id, value, set, ctx, invalid, pointer }: { f: FieldSpec; i
     case "tags":
       return <TagsInput {...common} value={Array.isArray(value) ? (value as unknown[]) : []} numbers={f.item?.widget === "number"} placeholder={f.placeholder ?? "a, b, c"} onChange={set} />;
     case "datetime":
-      return <Input {...common} type="datetime-local" value={str.slice(0, 16)} onChange={(e) => set(e.target.value || null)} />;
+      return <Moment {...common} type="datetime-local" value={str} onChange={set} />;
     default:
       return counted(f, id, str, <Input {...common} {...described(f, id)} value={str} maxLength={f.max_length} placeholder={f.placeholder ?? undefined} readOnly={ctx.readOnly} onChange={(e) => set(e.target.value || (f.clearable ? null : ""))} />);
   }
+}
+
+// A date with a time. One in a time zone is shown as it is there, and stays
+// in it when it is changed.
+function Moment({ value, onChange, ...props }: Omit<ComponentProps<typeof Input>, "value" | "onChange"> & { value: string; onChange: (v: string | null) => void }) {
+  const zone = useRef("");
+  if (value) zone.current = /T.*?(Z|[+-]\d\d:?\d\d)$/i.exec(value)?.[1] ?? "";
+  return <Input {...props} value={value.slice(0, 16)} onChange={(e) => onChange(e.target.value ? e.target.value + zone.current : null)} />;
 }
 
 // Whether a field shows its count: one that was asked to, and holds text.

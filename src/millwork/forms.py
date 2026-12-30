@@ -8,17 +8,18 @@ way. ``json_schema_extra`` carries widget hints: ``widget``, ``choices``,
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import functools
 import hashlib
 import json
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
-from types import UnionType
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
+from types import MappingProxyType, UnionType
 from typing import Any, NamedTuple, Union, get_args, get_origin
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, SecretBytes, SecretStr, ValidationError
 from pydantic_core import PydanticKnownError, to_jsonable_python
 
 from millwork.colors import as_colors
@@ -200,44 +201,34 @@ def with_choices(widget: str, named: bool) -> str:
     return "select" if widget in ("input", "number") and not named else widget
 
 
-def pointer_of(loc: tuple[Any, ...], tags: frozenset[str] = frozenset()) -> str:
+def pointer_of(loc: tuple[Any, ...], fields: list[dict[str, Any]] | None = None) -> str:
     """A pydantic error ``loc`` as a JSON pointer: ``("a", 0, "b")`` is ``/a/0/b``.
 
     A discriminated union adds its tag to the loc (``("ops", 0, "bucket",
-    "source")``); tags known from the model are dropped so the pointer lands
-    on the field the user sees.
+    "source")``). With the form's ``fields`` the tag is left out right behind
+    the union it belongs to, so that the pointer lands on the field the user
+    sees, and a field with the name of a tag keeps its place.
     """
     parts: list[str] = []
-    for i, part in enumerate(loc):
-        if isinstance(part, int):
+    at: Mapping[str, Any] = {"fields": fields or []}
+    for part in loc:
+        of = next((v for v in at.get("variants") or () if str(part) in map(str, tags_of(v))), None)
+        if of is not None:
+            at = of
+        elif isinstance(part, int):
             parts.append(str(part))
+            at = at.get("item") or {}
         elif isinstance(part, str):
             if part.startswith("function-after") or part.startswith("tagged-union"):
                 continue
-            if i > 0 and part in tags:
-                continue
             parts.append(part.replace("~", "~0").replace("/", "~1"))
+            at = next((f for f in at.get("fields") or () if f["name"] == part), {})
     return "/" + "/".join(parts)
 
 
-def union_tags(model: type[BaseModel]) -> frozenset[str]:
-    """Every discriminator value in the model's forms, for ``pointer_of``."""
-    tags: set[str] = set()
-
-    def walk(fields: list[dict[str, Any]]) -> None:
-        for f in fields:
-            for v in f.get("variants", []):
-                if v.get("tag") is not None:
-                    tags.add(str(v["tag"]))
-                walk(v["fields"])
-            if "fields" in f:
-                walk(f["fields"])
-            item = f.get("item")
-            if item:
-                walk([item])
-
-    walk(field_spec(model)["fields"])
-    return frozenset(tags)
+def tags_of(variant: Mapping[str, Any]) -> list[Any]:
+    """What a model of a union goes by, which can be more than one name."""
+    return list(variant.get("tags") or [variant.get("tag")])
 
 
 # What went wrong with a field, by the kind of error pydantic names: the theme
@@ -338,9 +329,9 @@ def validate(
     except ValidationError as exc:
         issues: list[Issue] = []
         seen: set[str] = set()
-        tags = union_tags(model)
+        fields = field_spec(model)["fields"]
         for err in exc.errors():
-            pointer = pointer_of(tuple(err["loc"]), tags)
+            pointer = pointer_of(tuple(err["loc"]), fields)
             if pointer in seen:
                 continue
             seen.add(pointer)
@@ -516,13 +507,39 @@ def _names(model: type[BaseModel]) -> dict[str, str]:
     return names
 
 
+class _Held(dict[str, Any]):
+    """The fields of a model, with those it writes in a way of its own as
+    they were shown."""
+
+    written: Mapping[str, Any] = MappingProxyType({})
+
+
 def _held(value: Any) -> Mapping[str, Any] | None:
     """What ``initial`` has in the place of one model of the draft, by the
     names a draft has for its fields."""
     if isinstance(value, BaseModel):
         names = _names(type(value))
-        return {names.get(k, k): v for k, v in dict(value).items()}
+        held = _Held({names.get(k, k): v for k, v in dict(value).items()})
+        with contextlib.suppress(Exception):
+            said = value.model_dump(mode="json")
+            held.written = {
+                names.get(k, k): v
+                for k, v in said.items()
+                if k in held and wire_value(held[names.get(k, k)]) != v
+            }
+        return held
     return value if isinstance(value, Mapping) else None
+
+
+# What every secret is shown as.
+_STARS = str(SecretStr("x"))
+
+
+def _secret(value: Any) -> bool:
+    """Whether a value is shown as something else than it is."""
+    if isinstance(value, list | tuple):
+        return any(map(_secret, value))
+    return isinstance(value, SecretStr | SecretBytes)
 
 
 def _is_rows(value: Any) -> bool:
@@ -606,9 +623,22 @@ class _Offer:
                 continue
             if held is not None and name in held:
                 under = held[name]
+            elif sent == _STARS == f.get("default"):
+                # The model has a secret of its own here, and fills it in.
+                continue
             else:
                 # A field that ``initial`` leaves out opened with its default.
                 under = f.get("default", _NOTHING)
+            written = held.written if isinstance(held, _Held) else {}
+            shown_as = written.get(name, _NOTHING)
+            if shown_as is _NOTHING and _secret(under):
+                shown_as = wire_value(under)
+            same = shown_as is not _NOTHING and exact(shown_as) == sent
+            if same and not self.left_empty(f, sent):
+                # Left as it is, and what was shown is not what is there: the
+                # stars of a secret, or a value the model writes its own way.
+                out[name] = under
+                continue
             value = self.field(f, sent, under, f"{at}/{name}")
             if value is not _NOTHING:
                 out[name] = value
@@ -658,7 +688,8 @@ class _Offer:
         if held is not None and tag and isinstance(value, Mapping):
             if wire_value(held.get(tag)) != value.get(tag):
                 unseen = unseen & self.spec.variant(f, held)[1]
-                held = {k: v for k, v in held.items() if k in unseen}
+                # A secret came along in the tab as the stars it is shown as.
+                held = {k: v for k, v in held.items() if k in unseen or _secret(v)}
         return fields, unseen, held
 
     def rows(self, item: Mapping[str, Any], rows: list[Any], before: Any, at: str) -> Any:
@@ -770,7 +801,7 @@ def _variant(f: Mapping[str, Any], named: Any) -> tuple[list[dict[str, Any]], fr
     """The fields and the unshown names of the model of a union that has a
     tag, or of all of its models for a tag that none has."""
     variants = list(f.get("variants", []))
-    chosen = [v for v in variants if named is not None and v.get("tag") == named] or variants
+    chosen = [v for v in variants if named is not None and named in tags_of(v)] or variants
     fields: dict[str, dict[str, Any]] = {}
     for v in chosen:
         for x in v.get("fields", []):
@@ -891,6 +922,21 @@ def field_spec(model: type[BaseModel]) -> dict[str, Any]:
     return {"title": walker.resolve(schema).get("title"), "fields": walker.fields(schema, "")}
 
 
+def _on_a_step(spec: dict[str, Any]) -> None:
+    """Have the limits of a number that is a multiple of something be such
+    multiples. A browser counts its steps from the lowest value."""
+    step = _number(spec["step"])
+    if not step or step < 0:
+        return
+    for limit, rounding in (("min", ROUND_CEILING), ("max", ROUND_FLOOR)):
+        at = _number(spec.get(limit))
+        # So many steps away that they cannot be counted is as good as none.
+        with contextlib.suppress(InvalidOperation):
+            if at is not None and at % step:
+                on = (at / step).to_integral_value(rounding) * step
+                spec[limit] = int(on) if on == on.to_integral_value() else float(on)
+
+
 def factory_defaults(
     model: type[BaseModel], base: str = "", within: tuple[type[BaseModel], ...] = ()
 ) -> dict[str, Any]:
@@ -901,8 +947,9 @@ def factory_defaults(
     gives the form nothing, which keeps the spec the same from render to
     render."""
     out: dict[str, Any] = {}
+    names = _names(model)
     for name, field in model.model_fields.items():
-        pointer = f"{base}/{name}"
+        pointer = f"{base}/{names[name]}"
         if field.default_factory is not None:
             try:
                 first = to_jsonable_python(field.get_default(call_default_factory=True))
@@ -1024,23 +1071,16 @@ class _Walker:
         if "anyOf" in prop and "discriminator" not in prop:
             branches = [self.resolve(b) for b in prop["anyOf"]]
             non_null = [b for b in branches if b.get("type") != "null"]
-            if len(non_null) == 1 and len(branches) == 2:
+            if non_null and len(non_null) < len(branches):
                 spec["clearable"] = True
-                merged = dict(non_null[0])
-                for k in (
-                    "title",
-                    "description",
-                    "default",
-                    "examples",
-                    "widget",
-                    "choices",
-                    "accept",
-                    "max_size_mb",
-                    "max_files",
-                ):
-                    if k in prop:
-                        merged[k] = prop[k]
-                self.classify(merged, spec, name)
+                # Some types are more than one in a schema, a decimal say. What
+                # the field is told, its limits and its widget, is beside them.
+                one = non_null[0] if len(non_null) == 1 else {"anyOf": non_null}
+                if "const" in one:
+                    # It or nothing is a choice.
+                    one = {**{k: v for k, v in one.items() if k != "const"}, "enum": [one["const"]]}
+                said = {k: v for k, v in prop.items() if k != "anyOf"}
+                self.classify({**one, **said}, spec, name)
                 return
         if "oneOf" in prop or ("anyOf" in prop and "discriminator" in prop):
             self.union(prop, spec)
@@ -1089,6 +1129,8 @@ class _Walker:
             ):
                 if src in prop:
                     spec[dst] = prop[src]
+            if "step" in spec:
+                _on_a_step(spec)
         elif t == "boolean":
             spec["widget"] = "switch"
         elif t == "array":
@@ -1142,14 +1184,19 @@ class _Walker:
         key = disc.get("propertyName") if isinstance(disc, Mapping) else None
         variants: list[dict[str, Any]] = []
         for b in branches:
-            tag = None
+            tags: list[Any] = []
             props = b.get("properties", {})
             if key and key in props:
                 tag_schema = self.resolve(props[key])
-                tag = tag_schema.get("const") or (tag_schema.get("enum") or [None])[0]
+                tags = (
+                    [tag_schema["const"]] if "const" in tag_schema else tag_schema.get("enum", [])
+                )
+            tag = tags[0] if tags else None
             pointer = spec.get("pointer", "")
             fields = [f for f in self.fields(b, pointer) if f["name"] != key]
             variant = {"tag": tag, "label": b.get("title") or humanize(str(tag)), "fields": fields}
+            if len(tags) > 1:
+                variant["tags"] = tags
             # What the row holds and the form does not show, such as an id.
             # A switch to another variant keeps the ones both have.
             unseen = [n for n, p in props.items() if self.resolve(p).get("hidden")]

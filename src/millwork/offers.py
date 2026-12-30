@@ -354,6 +354,8 @@ def _name(key: Any) -> tuple[str, Any] | None:
             return None
     if isinstance(key, str):
         return ("text", str(key))
+    if isinstance(key, list | tuple):
+        return ("list", tuple(map(_name, key)))
     return None
 
 

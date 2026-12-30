@@ -105,9 +105,94 @@ minor versions, and a release says so here when it did.
   a field that can be `None` had one and were saved without.
 - **`ui.Form` has no `dense=` any more.** It did nothing. A form that is
   given it raises, so take it out.
+- **What a number in a form takes is said by the server.** The browser
+  refused some numbers first, in words of its own and counting its steps
+  from the lowest value, so a field from 1 in steps of 5 could not be saved
+  at all. A `step` in `overrides` is how far an arrow goes. A number that
+  has to be a multiple of something says so in the model, with
+  `multiple_of`.
+- **A press on the day a `ui.DatePicker` holds keeps that day.** It emptied
+  the picker, also a required one. `clearable=True` gives a picker a button
+  to empty it.
+- **The filter of a percent column takes the number that is shown.** 80 is
+  80%, as in a cell that is typed over, and `on_filter` gets 0.8 for it. It
+  took 0.8 for 80% and passed on what was typed.
 
 ### Bug fixes
 
+- A form with a `SecretStr` keeps the secret when something else in it is
+  saved. It was replaced by the asterisks it is shown as.
+- A model inside a form shows what the model has for a field that `initial`
+  leaves out, and so does an optional one. A switch stood off and was saved
+  on.
+- Ticks that follow each other quickly all count, in a `ui.CheckboxGroup`,
+  a `ui.ToggleGroup`, a `ui.MultiSelect` and the rows of a `ui.Table`. The
+  second one took the first one back when it came before Python had
+  answered.
+- A field of `Decimal | None` can be emptied, an optional date keeps its
+  `min_date` and `max_date`, and `Literal["a"] | None` is a choice.
+- A date with a time in a time zone stays in it when it is changed.
+- A union in a form can go by numbers and by several tags for one model,
+  and an issue on a field with the name of a tag stands at that field.
+- A line or area chart whose values differ by no more than their rounding
+  is drawn. It kept the browser tab busy for good.
+- A reading with a gap on both sides is a dot in a line or area chart. It
+  was not drawn at all.
+- With `by=`, the values of `x` stand in the order of the series, also when
+  the first one has a gap, and `emphasis` can name a series that has no
+  rows today. The page failed.
+- A column of `Decimal` sorts by value, and a cell of it opens with the
+  number as it is typed. In a percent column, and in a language with a
+  decimal comma, a small change could be saved as another number.
+- A filter of a table that is in use stays the kind it is when the rows
+  change. A text filter could turn into a list that said "All" over an
+  empty table.
+- The search of a table finds a number and a date as they are shown.
+- A question of `s.confirm` or `s.ask` shows on a page whose root is a
+  table, a chat, a form or tabs. The handler waited for an answer to
+  something nobody saw. A page function that returns the same object each
+  time no longer shows one person's question to everyone.
+- A handler that waited for a task says nothing to the page the person has
+  gone to since. Its `s.reset` emptied the form there, and its
+  `ui.FormIssues` stood under that page's fields.
+- A draft in a form that was put back with `s.reset` stays when the page
+  gets another query.
+- `s.task(lambda: work(s))` runs an async `work`, as a handler does. It said
+  it was done without having begun.
+- A toast from the thread of a plain task shows when it is said, and
+  `s.refresh`, `s.navigate` and `s.highlight` work there.
+- A tab that is loaded again keeps the host awake while a task runs.
+- In a long thread a chat keeps up with the reply. It read every message
+  again for each word, which took half a minute for 200 messages.
+- What `reply.error` says is always there to read. It was folded away with
+  the steps.
+- An output of a tool that JSON cannot hold, a picture from a database say,
+  no longer keeps the page from being drawn.
+- Messages that are loaded into a chat are that session's own copy. An edit
+  or feedback changed the app's object, for every session that had it.
+- `s.chat(key).load()` keeps as many messages as `max_messages` says, and not
+  200.
+- What a reply suggested goes when the thread is cleared, when another one
+  is loaded and when it is answered again.
+- An Enter that ends a word being composed, in Japanese say, sends nothing.
+- A numbered list in Markdown goes on counting after a code block, and a
+  footnote leads to the note under its own text.
+- A step that was under way when a reply was stopped no longer turns.
+- A link or a handler that goes from a public page to one that needs a
+  sign-in leads to the login page, and from there to that page. It ended
+  the session. Signing in on the way to a route of the app's own keeps the
+  query and the spelling of its address.
+- The login page says why a sign-in was refused only in the app's words. The
+  text came from the address, where anyone could write one.
+- Two apps under prefixes on one domain each keep their session in a tab.
+- Pressing Back twice on a slow connection leaves the history as it was,
+  and going back to a page that fails leaves the address of the page that
+  stays.
+- A dialog in a hidden `ui.Tab` or `ui.AccordionItem` stays closed.
+- A `ui.Sidebar(default_open=False)` has a button to open it on a wide
+  screen, and Ctrl+B folds a sidebar. It could not be opened there. A cookie
+  that nothing read is no longer set.
+- `millwork docs --theme` finds a file next to where it is run.
 - A press on a page that is being left is not one on the next page. With a
   slow connection the page a person leaves stays on the screen for a
   moment, and a press on its Delete reached the Delete of the page the

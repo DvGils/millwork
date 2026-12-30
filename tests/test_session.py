@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ from starlette.websockets import WebSocketDisconnect
 
 import millwork as mw
 from millwork import ui
+from millwork.chat import Thread
+from millwork.protocol import Event
+from millwork.testing import TestApp
 
 
 class State(BaseModel):
@@ -426,6 +430,8 @@ def test_connect_failures_land_on_the_error_page_or_end_the_socket(tmp_path: Pat
                 "message": "The page failed to start.",
                 "fatal": False,
             }
+            # Its own buttons can have put another address in the tab.
+            assert recv(ws)["args"] == {"path": "/item/ok"}
             assert app.sessions[info["id"]].path == "/item/ok"
             send(ws, {"type": "navigate", "path": "/item/missing"})
             assert recv(ws)["args"]["title"] == "Page not found"
@@ -1531,3 +1537,185 @@ def test_a_press_on_the_header_waits_for_the_page_that_is_on_its_way(tmp_path: P
         mounted()
         time.sleep(0.1)
         assert done == ["new on home"]
+
+
+async def test_a_handler_that_took_its_time_says_nothing_to_the_next_page() -> None:
+    class Note(BaseModel):
+        text: str = ""
+
+    app = mw.App("late", public=None, components=None)
+
+    @app.page("/orders/{n}")
+    def order(s: mw.Session) -> ui.Component:
+        async def store(s: mw.Session, note: Note) -> None:
+            await s.task(asyncio.sleep, 0.05)
+            s.reset("note")
+            s.focus("note")
+            if note.text == "wrong":
+                raise ui.FormIssues([("/text", "Not that.")])
+
+        return ui.Page(ui.Form(Note, key="note", on_submit=store))
+
+    for text, stays in (("fine", True), ("fine", False), ("wrong", True), ("wrong", False)):
+        async with TestApp(app).open("/orders/1") as page:
+            page.session.event(
+                Event(node="root/note", name="submit", payload={"text": text}, visit=1)
+            )
+            await asyncio.sleep(0.01)
+            path = "/orders/1?view=all" if stays else "/orders/2"
+            page.session.want(path)
+            await asyncio.sleep(0.15)
+            await page.settle()
+            said = {m.name for m in page.messages if m.type == "command"}
+            here = {"reset", "focus"} | ({"form_issues"} if text == "wrong" else set())
+            assert here & said == (here if stays else set()), (text, stays)
+
+
+def test_what_a_thread_says_is_heard_as_it_is_said() -> None:
+    app = mw.App("thread", public=None, components=None)
+    done: list[str] = []
+    hold = threading.Event()
+
+    async def work(s: mw.Session) -> str:
+        done.append("worked")
+        return "made"
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def slowly() -> None:
+            mw.session().toast("Halfway")
+            mw.session().highlight("go")
+            mw.session().refresh()
+            hold.wait(0.4)
+
+        def go(s: mw.Session, _: None) -> None:
+            s.task(slowly)
+
+        def later(s: mw.Session, _: None) -> None:
+            s.task(lambda: work(s), on_done=lambda s, task: done.append(task.result))
+
+        return ui.Page(
+            ui.Button("Go", key="go", on_click=go), ui.Button("Later", key="later", on_click=later)
+        )
+
+    with TestClient(app.asgi) as client, client.websocket_connect("/_mw/ws") as ws:
+        ws.send_json({"seq": 1, "msg": {"type": "hello", "path": "/", "protocol": 5}})
+        while ws.receive_json()["msg"]["type"] != "mount":
+            pass
+        press = {"type": "event", "node": "root/go", "name": "click", "visit": 1}
+        ws.send_json({"seq": 2, "msg": press})
+        began = time.monotonic()
+        while ws.receive_json()["msg"].get("name") != "toast":
+            pass
+        assert time.monotonic() - began < 0.3
+        # The work of a function that hands over an async one's is that work.
+        ws.send_json({"seq": 3, "msg": {**press, "node": "root/later"}})
+        for _ in range(200):
+            if len(done) == 2:
+                break
+            time.sleep(0.01)
+        assert done == ["worked", "made"]
+
+
+def test_a_tab_that_is_loaded_again_hears_that_work_is_under_way(tmp_path: Path) -> None:
+    app = mw.App("busy", public=None, bundle_dir=tmp_path)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("home"))
+
+    home.connect(lambda s: s.task(asyncio.sleep, 5))
+
+    def busy(ws: Any) -> bool:
+        for _ in range(4):
+            msg = ws.receive_json()["msg"]
+            if msg.get("name") == "activity":
+                return bool(msg["args"]["busy"])
+        return False
+
+    hello = {"type": "hello", "path": "/", "protocol": 5}
+    with TestClient(app.asgi) as client:
+        with client.websocket_connect("/_mw/ws") as ws:
+            ws.send_json({"seq": 1, "msg": hello})
+            told = ws.receive_json()["msg"]
+            assert busy(ws)
+        again = {"session": told["id"], "resume": told["resume"], "seq": 0}
+        with client.websocket_connect("/_mw/ws") as ws:
+            ws.send_json({"seq": 1, "msg": {**hello, **again}})
+            assert busy(ws)
+
+
+async def test_one_page_object_for_everyone_keeps_nobodys_question() -> None:
+    app = mw.App("shared", public=None, components=None)
+
+    async def ask(s: mw.Session, _: None) -> None:
+        await s.confirm("Really?")
+
+    kept = ui.Page(ui.Button("Ask", key="ask", on_click=ask))
+    app.page("/")(lambda s: kept)
+    async with TestApp(app).open("/") as page:
+        await page.click("ask")
+        assert "Really?" in str(page.tree)
+        async with TestApp(app).open("/") as other:
+            assert "Really?" not in str(other.tree)
+
+
+def test_a_loaded_thread_is_each_sessions_own_and_as_long_as_it_may_be() -> None:
+    kept = [mw.UIMessage(id=str(n), role="user", parts=[]) for n in range(600)]
+    one, two = Thread(), Thread()
+    one.load(kept)
+    two.load(kept)
+    one.messages[0].parts.append({"type": "text", "text": "mine"})
+    assert two.messages[0].parts == kept[0].parts == []
+    # How many are kept is for the Chat to say, which is drawn after this.
+    assert len(one.messages) == 600
+    one.suggestions.append("More")
+    one.load([])
+    assert one.suggestions == []
+
+
+async def test_what_a_reply_or_a_thread_says_of_a_component_is_of_its_page() -> None:
+    app = mw.App("said", public=None, components=None)
+    go = asyncio.Event()
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        async with turn.reply() as reply:
+            await go.wait()
+            s.reset("note")
+            s.focus("note")
+            s.highlight("note")
+            await reply.text("Done")
+
+    def work() -> None:
+        s = mw.session()
+        s.navigate("/result")
+        s.focus("note")
+        s.highlight("note")
+
+    @app.page("/{name}")
+    def page_of(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Input(key="note"),
+            ui.Chat(key="chat", on_message=answer),
+            ui.Button("Work", key="work", on_click=lambda s, _: s.task(work)),
+        )
+
+    def said(page: Any) -> set[str]:
+        return {m.name for m in page.messages if m.type == "command"} & {"reset", "focus", "marks"}
+
+    async with TestApp(app).open("/one") as page:
+        page.session.event(Event(node="root/chat", name="message", payload={"text": "Hi"}))
+        await asyncio.sleep(0.02)
+        await asyncio.wait_for(page.session.want("/two"), 5)
+        go.set()
+        await asyncio.sleep(0.1)
+        await page.settle()
+        assert said(page) == set()
+    for _ in range(10):
+        async with TestApp(app).open("/one") as page:
+            await page.click("work")
+            for _ in range(200):
+                if page.session.path == "/result" and "focus" in said(page):
+                    break
+                await asyncio.sleep(0.01)
+            assert "focus" in said(page) and page.session.path == "/result"

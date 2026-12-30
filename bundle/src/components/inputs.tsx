@@ -190,6 +190,26 @@ export function useTurnedDown(node: string, owned: boolean, giveUp: () => void) 
   };
 }
 
+// A field that says a whole list, of which a person changes one part at a
+// time: ticks, chips, buttons. The next tick can come before the page shows
+// the one before it, so it is laid on what was said last, for as long as the
+// session is not done with that.
+export function useListSaid(node: string, shown: string[]): (next: string[]) => string[] {
+  const last = useRef<string[] | null>(null);
+  return (next) => {
+    const from = last.current ?? shown;
+    const added = next.filter((v) => !shown.includes(v));
+    const gone = shown.filter((v) => !next.includes(v));
+    // Neither: they were put in another order.
+    const list = added.length || gone.length ? [...from.filter((v) => !gone.includes(v) && !added.includes(v)), ...added] : next;
+    last.current = list;
+    void emitAsked(node, "change", list).then(() => {
+      if (last.current === list) last.current = null;
+    });
+    return list;
+  };
+}
+
 export interface Debounced {
   (fn: () => void): void;
   flush(): void;

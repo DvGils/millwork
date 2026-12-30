@@ -12,7 +12,7 @@ import { icon } from "../icons";
 import { t, locale } from "../theme";
 import { inLocale } from "../calendar-locale";
 import { FieldAround, type Said, toControl, useInField } from "./in-field";
-import { useOwned } from "./inputs";
+import { useListSaid, useOwned } from "./inputs";
 import { type MenuItem, MenuItems } from "./menu-items";
 import { optionLabel } from "./option-label";
 import { SortableChips } from "./sortable-chips";
@@ -160,10 +160,11 @@ export function MultiSelectControl({
   );
 }
 
-export const MultiSelect: Renderer = ({ props, emit }) => {
+export const MultiSelect: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
   const [current, setDraft] = useOwned<string[]>(controlled, asStrings(props.value), asStrings(props.default));
   const said = useInField();
+  const say = useListSaid(node.id, current);
   return (
     <div className={props.cls as string}>
       <MultiSelectControl
@@ -178,7 +179,7 @@ export const MultiSelect: Renderer = ({ props, emit }) => {
         disabled={Boolean(props.disabled)}
         onChange={(next) => {
           if (!controlled) setDraft(next);
-          if (props.on_change) emit("change", next);
+          if (props.on_change) say(next);
         }}
       />
     </div>
@@ -268,9 +269,11 @@ export function DatePickerControl({
             disabled={disabledDays}
             defaultMonth={Array.isArray(value) ? parseIso(value[0]) : undefined}
             onSelect={(r) => {
-              onChange(r && (r.from || r.to) ? [toIso(r.from), toIso(r.to)] : null);
+              // A press on the one day there is makes it the whole range.
+              if (!r?.from && !r?.to) return setOpen(false);
+              onChange([toIso(r.from), toIso(r.to)]);
               // The first click reports a one-day range; the popover stays for the second.
-              if (r?.from && r?.to && r.from.getTime() !== r.to.getTime()) setOpen(false);
+              if (r.from && r.to && r.from.getTime() !== r.to.getTime()) setOpen(false);
             }}
           />
         ) : (
@@ -281,7 +284,8 @@ export function DatePickerControl({
             defaultMonth={parseIso(typeof value === "string" ? value : null)}
             disabled={disabledDays}
             onSelect={(d) => {
-              onChange(toIso(d));
+              // A press on the day it holds is a yes to that day.
+              if (d) onChange(toIso(d));
               setOpen(false);
             }}
           />

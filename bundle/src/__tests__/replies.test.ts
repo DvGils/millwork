@@ -25,13 +25,15 @@ describe("the reply on its way to a chat", () => {
     expect(liveReply("chat")).toMatchObject({ ended: true, transient: { status: "Reading" } });
     expect(liveReply("chat").message?.parts[0].text).toBe("Done.");
     rest("chat");
-    expect(liveReply("chat")).toEqual({ message: null, ended: false, transient: { status: undefined, suggestions: ["More"] } });
+    // The page carries what it suggested as well, and takes that back.
+    expect(liveReply("chat")).toEqual({ message: null, ended: false, transient: {} });
     // Nothing changes for a chat at rest, so nothing is drawn again.
     const same = liveReply("chat");
     rest("chat");
     expect(liveReply("chat")).toBe(same);
+    // Sent and not yet answered: what is on the page is gone already.
     sent("chat");
-    expect(liveReply("chat").transient).toEqual({});
+    expect(liveReply("chat").transient).toEqual({ suggestions: [] });
   });
 
   it("is made again from nothing by a reply that is said again", () => {

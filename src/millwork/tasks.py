@@ -297,11 +297,13 @@ class Task[T]:
                 raise TypeError(
                     f"task work is a coroutine or a callable, not {type(work).__name__}"
                 )
-            if limit is None:
+            async with limit or contextlib.nullcontext():
                 result = await coro
-            else:
-                async with limit:
-                    result = await coro
+                if inspect.iscoroutine(result):
+                    # A plain function that hands over an async one's work, as
+                    # `lambda: work(s)` does. That is the work.
+                    self._session._code_runs()
+                    result = await result
         except asyncio.CancelledError:
             # However the cancellation came, work in a thread is told too.
             self._cancel_flag.set()

@@ -589,16 +589,20 @@ function AxisChart({ id, kind, props, emit }: ChartProps) {
   // than a dot, and takes the pointer so that getting to the point is
   // getting to the highlight. Like the dots, it is put on a line once the
   // line has been drawn.
+  // A point with nothing on either side is no part of a line, so it has a dot
+  // whether dots are asked for or not.
+  const alone = (i: number, at: number) => [at - 1, at + 1].every((n) => typeof rows[n]?.[slot(i)] !== "number");
   const pointDot = (i: number, plain: boolean) => {
     const look = { r: 3, strokeWidth: 2, stroke: "var(--background)", fill: `var(--color-${slot(i)})` };
-    if (!marked || drawing) return plain ? look : false;
+    const single = rows.some((row, at) => typeof row[slot(i)] === "number" && alone(i, at));
+    if (!single && (!marked || drawing)) return plain ? look : false;
     return (p: { cx?: number; cy?: number; index?: number; payload?: Row }) => {
       const here = typeof p.cx === "number" && typeof p.cy === "number";
       const name = partName(p.payload?.x);
       return (
         <g key={p.index}>
-          {plain && here ? <circle className="recharts-dot recharts-line-dot" cx={p.cx} cy={p.cy} {...look} /> : null}
-          {here && marked.has(name) ? <circle data-part={name} cx={p.cx} cy={p.cy} r={7} fill="none" pointerEvents="all" /> : null}
+          {(plain || alone(i, p.index ?? 0)) && here ? <circle className="recharts-dot recharts-line-dot" cx={p.cx} cy={p.cy} {...look} /> : null}
+          {here && !drawing && marked?.has(name) ? <circle data-part={name} cx={p.cx} cy={p.cy} r={7} fill="none" pointerEvents="all" /> : null}
         </g>
       );
     };

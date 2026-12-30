@@ -278,7 +278,14 @@ async def register(s, v: Signup):
     s.toast(f"Welcome, {v.handle}.", tone="success")
 
 
-ui.Form(Signup, on_submit=register, submit="Register", cancel="Clear")
+ui.Form(
+    Signup,
+    key="signup",
+    on_submit=register,
+    submit="Register",
+    cancel="Clear",
+    on_cancel=lambda s, _: s.reset("signup"),
+)
 ```
 
 The form's button is greyed from the press until the handler is done,

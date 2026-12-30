@@ -420,7 +420,8 @@ class Files:
         ext = Path(name).suffix.lower()
         if accept:
             allowed = {a.lower() if a.startswith(".") else "." + a.lower() for a in accept}
-            if ext not in allowed:
+            # One can have more than one dot in it, as .tar.gz does.
+            if not name.lower().endswith(tuple(allowed)):
                 expected = ", ".join(sorted(allowed))
                 raise Reject(
                     f"{ext or 'this type'} is not accepted; expected {expected}",

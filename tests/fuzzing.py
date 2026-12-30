@@ -55,9 +55,19 @@ LINE = """(() => {
   for (const kind of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"])
     addEventListener(kind, (e) => {
       if (!window.aim || !e.isTrusted) return;
-      // What is on its way in a form at the moment it is saved.
-      if (kind === "click")
-        window.going = [...document.querySelectorAll("form span")].map((s) => s.textContent).filter((s) => s.endsWith("\u2026"));
+      // What is on its way in a form at the moment it is saved, and a moment
+      // later, when what was refused right before is off the screen as well.
+      if (kind === "click") {
+        // Whether it was on as it was pressed, for what can be on or off. A
+        // press on a label is one on its control as well, after it.
+        const at = window.aim;
+        if (window.before === undefined)
+          window.before = at.ariaChecked ?? at.ariaPressed ?? (at.control ? String(at.control.checked) : null);
+        const going = () => [...document.querySelectorAll("form span")].map((s) => s.textContent).filter((s) => s.endsWith("\u2026"));
+        window.going = window.gone = going();
+        setTimeout(() => { window.gone = going(); }, 40);
+      }
+      if (kind === "pointerdown") window.before = undefined;
       if (window.aim.contains(e.target)) window.hit ||= kind === "pointerdown" ? "down" : false;
       else if (!window.hit) { e.stopImmediatePropagation(); e.preventDefault(); }
     }, true);

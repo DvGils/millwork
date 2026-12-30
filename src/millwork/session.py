@@ -101,6 +101,8 @@ class Want:
     own: bool = False
     """Whether the app's code for this session asked for it, where the
     others come from the tab, a link or the back button, or from outside."""
+    asked: int | None = None
+    """What the tab that asked for it calls it."""
 
 
 @dataclass
@@ -215,6 +217,8 @@ class Session[S]:
         # Whether it was a handler of the session's that asked for the page
         # that is being opened.
         self._sent_on = False
+        # What the tab calls the navigation that is under way.
+        self._answers: int | None = None
         # What each form of the page was last sent with.
         self._submitted: dict[str, Any] = {}
         """Counts the pages the session has been on, so that what was meant
@@ -585,13 +589,17 @@ class Session[S]:
     def replies(self) -> list[str]:
         """Every reply that is on its way, as far as it has come, for a tab
         that was given the page as it stands: the page holds the finished
-        messages, and a reply that is being written is the stream's."""
-        return [
+        messages, and a reply that is being written is the stream's. That
+        work is under way is said as well, which the page does not show."""
+        said = [
             pack(0, Stream(node=thread.reply._node, chunk=chunk))
             for thread in self._threads.values()
             if thread.reply is not None
             for chunk in thread.reply.said()
         ]
+        if self._busy:
+            said.append(pack(0, Command(name="activity", args={"busy": True})))
+        return said
 
     def in_zone(self, zone: ZoneInfo | None) -> None:
         """The tab said which time zone it is in. A tab that comes back from
@@ -705,7 +713,7 @@ class Session[S]:
         updates. This returns at once; ``navigate_to`` is the same, awaited."""
         self.want(path)
 
-    def want(self, path: str) -> asyncio.Future[None]:
+    def want(self, path: str, asked: int | None = None) -> asyncio.Future[None]:
         """Ask for another page. The future is done when the session is on
         it, or has given up on getting there."""
         done: asyncio.Future[None] = self._loop.create_future()
@@ -719,13 +727,17 @@ class Session[S]:
                 self.post(ServerError(message=self.text("too_many_actions"), fatal=False))
             done.set_result(None)
             return done
-        self._wanted.append(Want(path, done=done, own=context.current() is self))
+        self._wanted.append(Want(path, done=done, own=context.current() is self, asked=asked))
         # Work that asks for another page goes there with it: what it
         # says from here on is not for the page it began on.
         context.on_visit(None)
+        if not self._elsewhere(self._woken):
+            self._woken()
+        return done
+
+    def _woken(self) -> None:
         if not self._wake.done():
             self._wake.set_result(None)
-        return done
 
     def _drop_wanted(self) -> None:
         """Give up on the pages that are still asked for. Whoever waits to
@@ -753,6 +765,9 @@ class Session[S]:
         self.stage = SWITCHING
         want = self._wanted.popleft()
         self._sent_on = want.own
+        if want.asked is not None:
+            # A page that sends the session on is answered by the next one.
+            self._answers = want.asked
         return want
 
     def aim(self, want: Want) -> tuple[PageDef, dict[str, str], str, str] | None:
@@ -768,15 +783,23 @@ class Session[S]:
             asked: dict[str, Any] = {"path": path}
             if fragment:
                 asked["hash"] = fragment
-            self.command("load", **asked)
+            self.command("load", **asked, **self._answer_to())
             self._stays()
             return None
         page, params = self.app.locate(path) or self.app.fallback("not_found", path)
         if self.app.auth is not None and not page.public and self.user is None:
-            self.post(ServerError(message=self.text("sign_in_hint"), fatal=True))
+            # Signed in there, the tab comes to this page, as it does when the
+            # address is typed.
+            to = f"{path}#{fragment}" if fragment else path
+            login = f"/_mw/login?{urlencode({'next': to})}"
+            self.command("load", path=login, **self._answer_to())
             self._stays()
             return None
         return page, params, path, fragment
+
+    def _answer_to(self) -> dict[str, int]:
+        answers, self._answers = self._answers, None
+        return {} if answers is None else {"asked": answers}
 
     def _show(self, first: bool, fragment: str) -> None:
         """Tell the tab which page the session is on now and put the page
@@ -790,7 +813,11 @@ class Session[S]:
             self.since = self.visit
             self._submitted = {}
         if not first or self._replaces:
-            args: dict[str, Any] = {"path": self.path, "title": self.page.title}
+            args: dict[str, Any] = {
+                "path": self.path,
+                "title": self.page.title,
+                **self._answer_to(),
+            }
             if fragment:
                 # A fragment names a heading: the tab scrolls to it after the mount.
                 args["hash"] = fragment
@@ -952,6 +979,9 @@ class Session[S]:
                 self._render_due = True
             self._stays()
             self.post(ServerError(message=self.text("page_failed"), fatal=False))
+            # The tab's address can be the other page's already, when it went
+            # there by the browser's own buttons.
+            self.command("stay", path=self.path, **self._answer_to())
         self._previous = None
 
     # ------------------------------------------------------------- sending
@@ -1150,11 +1180,7 @@ class Session[S]:
             color, style, step, seconds, label, page = marks.checked(
                 color, style, step, seconds, label, page
             )
-            began = context.visit()
-            if page is None and began is not None and began != self.visit:
-                # Asked by work that began on a page the person has left
-                # since, a reply that was still being written: the component
-                # it means is not one of this page.
+            if page is None and self._begun_elsewhere(name):
                 return
             if page is None and self._wanted:
                 # Set behind a navigation: for the page that was asked for.
@@ -1276,12 +1302,27 @@ class Session[S]:
             return found
         return outline.as_text(found, outline.pointed(self.tree) if self.tree else {})
 
+    def _begun_elsewhere(self, name: str) -> bool:
+        """Whether work that is under way began on a page the person has left
+        since, a reply that was still being written or a handler that waited
+        for a task. What it says of a component by its name is not said of
+        this page's, unless that goes with every page."""
+        began = context.visit()
+        if began is None or began >= self.since:
+            return False
+        ids = self.named(name)
+        return not (ids and self.tree is not None and all(map(self.tree.stays, ids)))
+
     def reset(self, key: str) -> None:
         """Put the component with this key back to its default: the draft an
         input holds, a form's fields, a tab strip's choice.
 
         It happens once the next drawing has gone out, so a default the
-        handler changed first is the one the component goes back to."""
+        handler changed first is the one the component goes back to. Asked by
+        work that began on a page the person has left since, nothing is put
+        back: the component by that key is another page's."""
+        if self._begun_elsewhere(key):
+            return
         ids = self.named(key)
         # A form that is put back shows nothing of its last submit.
         self._form_issues = {
@@ -1303,6 +1344,8 @@ class Session[S]:
         drawing is the one that gets it. A field the keyboard should be in
         whenever the page is put on a tab says so itself, with
         ``autofocus=True``."""
+        if not self._wanted and self._begun_elsewhere(name):
+            return
         self._focus_asked = name
         self._focus_is_for_next = bool(self._wanted)
         self._refresh_now()
@@ -1402,7 +1445,7 @@ class Session[S]:
         message = UIMessage(
             id=secrets.token_urlsafe(8), role="user", parts=parts, metadata=metadata
         )
-        thread.append(message)
+        thread._add(message)
         self._chat_run(event.node, thread, message)
 
     def _chat_run(self, node_id: str, thread: Thread, message: UIMessage) -> None:
@@ -1439,7 +1482,7 @@ class Session[S]:
             asked.future.cancel()
         thread.asked.clear()
         if thread.inflight is not None:
-            thread.append(thread.inflight)
+            thread._add(thread.inflight)
             thread.inflight = None
         self.refresh()
 
@@ -1541,7 +1584,8 @@ class Session[S]:
         if user is None:
             self._unheard(event, "has no message before that answer to answer again")
             return
-        thread.truncate(index)
+        # A turn can have given more than one answer, and they all go.
+        thread.truncate(user + 1)
         self._chat_run(event.node, thread, thread.messages[user])
 
     def _chat_edit(self, event: Event, component: Chat) -> None:
@@ -1615,6 +1659,7 @@ class Session[S]:
         # ends as cancelled there and then.
         task._begin(work, args, kwargs, timeout, delay)
         context.begins(lambda: task.done)
+        self._signal_activity()
         if delay and not self.over:
             self.refresh()
         return task
@@ -1820,7 +1865,7 @@ class Session[S]:
         whatever else changes it in that time: many calls are one patch.
         For what happens beside a handler, a task's report or news from
         another session."""
-        if self.over:
+        if self.over or self._elsewhere(self.refresh):
             return
         self._render_due = True
         if self._render_timer is None:
@@ -1847,20 +1892,24 @@ class Session[S]:
         return following
 
     def _nudge(self, now: bool = False) -> None:
-        """``refresh()`` for whoever may not be on the session's loop: a
-        thread, or code of another loop. With ``now`` it is the drawing a
-        person is waiting on."""
-        draw = self._refresh_now if now else self.refresh
+        """``refresh()``. With ``now`` it is the drawing a person is waiting
+        on."""
+        (self._refresh_now if now else self.refresh)()
+
+    def _elsewhere(self, do: Callable[..., Any], *args: Any) -> bool:
+        """Have something done on the session's loop when it is asked for from
+        somewhere else: a thread, or code of another loop. False on the loop
+        itself, where the caller goes on."""
         try:
             here = asyncio.get_running_loop()
         except RuntimeError:
             here = None
         if here is self._loop:
-            draw()
-            return
-        # The loop is closed when the app has stopped, and nothing is drawn.
+            return False
+        # The loop is closed when the app has stopped, and nothing is done.
         with contextlib.suppress(RuntimeError):
-            self._loop.call_soon_threadsafe(draw)
+            self._loop.call_soon_threadsafe(do, *args)
+        return True
 
     def _refresh_now(self) -> None:
         """Draw the page for what a person is waiting on: the end of a
@@ -1869,6 +1918,8 @@ class Session[S]:
         ``RENDER_COALESCE_SECONDS`` ago. Then it is drawn when that time is
         over, counted from the end of that drawing, so events that come
         without a pause are still twenty drawings a second at most."""
+        if self._elsewhere(self._refresh_now):
+            return
         if not self.answers_at_once:
             self.refresh()
             return
@@ -2231,8 +2282,14 @@ class Session[S]:
                 raise TypeError(
                     f"page {self.page.path} returned {type(root).__name__}, not a component"
                 )
-            for request, ask in self._asks.items():
-                root.children.append(ask.component.model_copy(update={"key": f"@ask:{request}"}))
+            if self._asks:
+                # On a copy, since the page function can return a component
+                # that it keeps, for every session.
+                asks = [
+                    ask.component.model_copy(update={"key": f"@ask:{request}"})
+                    for request, ask in self._asks.items()
+                ]
+                root = root.model_copy(update={"children": [*root.children, *asks]})
             last = self.tree if self.tree is not self._failure else None
             tree = build(root, last=last, showing=self._showing, wanted=self._parts_due)
             if tree.icon_files:
@@ -2240,6 +2297,9 @@ class Session[S]:
             self._check_shares(tree)
             self._check_forms(tree)
             for node_id, (kind, said) in tree.undrawn.items():
+                if node_id == tree.root and self._asks:
+                    # The questions of a page are drawn whatever its root is.
+                    continue
                 # Once for a component, since a list may have one in every row.
                 self.warn(
                     f"undrawn:{kind}",
@@ -2665,16 +2725,15 @@ class Session[S]:
             opened = drawn.props.get("initial") if drawn is not None else None
             start = opened.get(START) if isinstance(opened, Mapping) else None
             if isinstance(start, str):
-                if start in kept:
-                    kept[start] = kept.pop(start)
-                else:
-                    # A copy, since the page may hand the form an object of
-                    # its own and change it afterwards, and the draft is of
-                    # what it held now.
-                    try:
-                        kept[start] = copy.deepcopy(component.initial)
-                    except Exception:
-                        kept[start] = component.initial
+                # A copy, since the page may hand the form an object of its own
+                # and change it afterwards, and the draft is of what it held
+                # now. One by the same name is the same to a tab and can hold
+                # something else behind it, another secret say.
+                kept.pop(start, None)
+                try:
+                    kept[start] = copy.deepcopy(component.initial)
+                except Exception:
+                    kept[start] = component.initial
                 while len(kept) > STARTS_KEPT:
                     del kept[next(iter(kept))]
             if kept:

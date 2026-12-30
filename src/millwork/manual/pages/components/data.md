@@ -19,7 +19,9 @@ asks for, and a table that is short of room gives it less.
 ## A plain table
 
 Sorting is on by default and happens in the browser. `row_key` names the
-field that identifies a row, `id` unless told otherwise. A table that
+field that identifies a row, `id` unless told otherwise. A handler gets it
+back as the browser holds it, so a number is that number and a `UUID` or a
+date is its text, to compare with `str(row.id)`. A table that
 selects, opens or acts on a row, or is given `selected`, needs values
 there that tell its rows apart. Rows that share a value or have none
 make the page fail with an error that names them, since a handler would

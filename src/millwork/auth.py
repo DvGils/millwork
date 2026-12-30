@@ -504,6 +504,10 @@ def _single(headers: Any, name: str) -> str | None:
     return values[0] if len(values) == 1 else None
 
 
+# How long the login page goes on saying why a sign-in was refused.
+REFUSAL_SECONDS = 600
+
+
 def _sign_out_ok(url: str) -> bool:
     """A path on this host (no scheme-relative or backslash spelling) or an http(s) URL."""
     if not url.isprintable() or " " in url or "\\" in url:
@@ -1249,9 +1253,17 @@ class Auth:
 
     def _login_redirect(self, request: Request, next_path: str, error: str) -> Response:
         root = root_of(request.scope)
+        # Signed, so that the page says only what the app has to say.
+        said = {"error": error, "exp": time.time() + REFUSAL_SECONDS}
+        token = sign(self.secret, f"refusal:{self.app}", said)
         return RedirectResponse(
-            f"{root}/_mw/login?{urlencode({'next': next_path, 'error': error})}", status_code=302
+            f"{root}/_mw/login?{urlencode({'next': next_path, 'error': token})}", status_code=302
         )
+
+    def refusal(self, token: str | None) -> str | None:
+        """Why a sign-in was refused, as the address of the login page has it."""
+        said = verify(self.secret, f"refusal:{self.app}", token)
+        return str(said["error"]) if said and said.get("error") else None
 
     # ------------------------------------------------------------- request-time identity
 

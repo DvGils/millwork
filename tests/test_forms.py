@@ -1617,3 +1617,67 @@ def test_a_star_is_at_what_has_to_be_filled_in() -> None:
         *("text", "text_that_starts_empty", "number", "tags_at_least_one"),
         *("tags_that_start_empty", "buttons", "asked_for"),
     }
+
+
+async def test_a_secret_is_the_one_that_is_held_now() -> None:
+    class Hook(BaseModel):
+        kind: Literal["hook"] = "hook"
+        token: SecretStr = SecretStr("")
+
+    class Slack(BaseModel):
+        kind: Literal["slack"] = "slack"
+        token: SecretStr = SecretStr("")
+
+    class Settings(BaseModel):
+        host: str = ""
+        key: SecretStr
+        spare: SecretStr = SecretStr("from the model")
+        to: list[Annotated[Hook | Slack, Field(discriminator="kind")]] = []
+
+    app = mw.App("settings", public=None)
+    stored = [Settings(host="a", key=SecretStr("old"), to=[Hook(token=SecretStr("abc"))])]
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def store(s: mw.Session, settings: Settings) -> None:
+            stored[0] = settings
+
+        held = {"host": stored[0].host, "key": stored[0].key, "to": stored[0].to}
+        return ui.Page(ui.Form(Settings, key="form", initial=held, on_submit=store))
+
+    def secrets() -> list[str]:
+        now = stored[0]
+        return [s.get_secret_value() for s in (now.key, now.spare, *(t.token for t in now.to))]
+
+    stars = str(SecretStr("x"))
+    async with TestApp(app).open("/") as page:
+        start = page.tree["root/form"].props["initial"]
+        row = {**start["to"][0], "token": stars}
+        rest = {"spare": stars, "@start": start["@start"]}
+        await page.submit("form", {"host": "a", "key": "new", "to": [row], **rest})
+        assert secrets() == ["new", "from the model", "abc"]
+        # To a tab one secret is as another, and it is the last one that stays.
+        await page.submit("form", {"host": "b", "key": stars, "to": [row], **rest})
+        assert stored[0].host == "b" and secrets() == ["new", "from the model", "abc"]
+        # Nor does a row lose it when it becomes another kind.
+        other = {**row, "kind": "slack"}
+        await page.submit("form", {"host": "b", "key": stars, "to": [other], **rest})
+        assert isinstance(stored[0].to[0], Slack) and secrets()[2] == "abc"
+
+
+def test_an_issue_in_a_union_by_numbers_stands_at_its_field() -> None:
+    class Circle(BaseModel):
+        kind: Literal[1] = 1
+        size: int = Field(1, le=10)
+
+    class Square(BaseModel):
+        kind: Literal[2] = 2
+        size: int = Field(1, le=10)
+
+    class Drawing(BaseModel):
+        shape: Annotated[Circle | Square, Field(discriminator="kind")]
+        more: list[Annotated[Circle | Square, Field(discriminator="kind")]] = []
+
+    wrong = {"kind": 2, "size": 99}
+    _, issues = validate(Drawing, {"shape": wrong, "more": [{"kind": 1}, wrong]})
+    assert [i.pointer for i in issues] == ["/shape/size", "/more/1/size"]

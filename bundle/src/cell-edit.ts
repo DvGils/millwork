@@ -21,6 +21,13 @@ function marks(locale: string): { decimal: string; group: string } {
 // number without the marks between its thousands or a sign of its money.
 export function fieldText(value: unknown, format: string, locale: string): string {
   if (value === null || value === undefined) return "";
+  // A decimal comes as text, and is written as any number is. One with more
+  // digits than a browser's own number holds keeps them all.
+  if (isNumber(format) && typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) {
+    const plain = /^-?\d+(\.\d+)?$/.test(value);
+    if (format !== "percent" && plain && value.replace(/\D|^0+/g, "").length > 15) return value.replace(".", marks(locale).decimal);
+    value = Number(value);
+  }
   if (!isNumber(format) || typeof value !== "number" || !Number.isFinite(value)) return String(value);
   // A fraction times a hundred is taken back to the digits it was typed
   // with: 0.07 is 7 and not 7.000000000000001.

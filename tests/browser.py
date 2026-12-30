@@ -256,3 +256,12 @@ class Page:
             script = f"[...{where}.querySelectorAll('{own}')].map((e) => e.textContent)"
         said: list[str] = await self.read(script)
         return said
+
+
+async def turns(page: Page, script: str, within: float = 5) -> bool:
+    """Whether what the script asks comes to be so, given a few seconds."""
+    for _ in range(round(within * 20)):
+        if await page.read(script):
+            return True
+        await asyncio.sleep(0.05)
+    return False

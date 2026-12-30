@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Render } from "./render";
+import { Questions, Render } from "./render";
 import { useRoot } from "./store";
 import { closedReason, onStatus, type Status } from "./ws";
 import { Toaster } from "@/components/ui/toast";
@@ -32,6 +32,7 @@ function Connected() {
         // inert blocks clicks, keys and focus, and hides it from assistive tech.
         <div inert={ended || undefined}>
           <Render id={root} />
+          <Questions root={root} />
         </div>
       ) : (
         <Splash status={status} />

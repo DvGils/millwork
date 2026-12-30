@@ -8,6 +8,11 @@ describe("what a cell's field starts with", () => {
     expect(fieldText(1234.5, "number", "en-US")).toBe("1234.5");
     expect(fieldText(1234.5, "currency", "nl-NL")).toBe("1234,5");
     expect(fieldText(12, "integer", "de-DE")).toBe("12");
+    // A decimal comes as text, whole or with an exponent as well.
+    expect(fieldText("12.500", "number", "nl-NL")).toBe("12,5");
+    expect(["1", "1.00", "0.25"].map((v) => fieldText(v, "percent", "en-US"))).toEqual(["100", "100", "25"]);
+    expect(fieldText("1E-7", "number", "en-US")).toBe("0.0000001");
+    expect(fieldText("1234567890123456.25", "number", "nl-NL")).toBe("1234567890123456,25");
   });
 
   it("is the percent that is shown, with the digits it was typed with", () => {

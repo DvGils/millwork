@@ -7,7 +7,7 @@ import { asDate, dateFormat, dateTimeFormat, formatNumber } from "../format";
 import { locale, t, usePushedTheme } from "../theme";
 import { type CSSProperties, type KeyboardEvent as KeyPress, type ReactNode, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Renderer } from "../render";
-import { type Sort, emptyFilter, equalsFilter, includesFilter, rangeFilter, sortRows } from "../table-rows";
+import { type Sort, asNumber, emptyFilter, equalsFilter, includesFilter, rangeFilter, sortRows } from "../table-rows";
 import { cn } from "cn";
 import { icon } from "../icons";
 import { useRowWindow, useSteadyColumns } from "../hooks/use-row-window";
@@ -48,6 +48,8 @@ interface Column {
   hidden?: boolean;
   wrap?: boolean;
   lines?: number | null;
+  // It has no format and holds decimals, which come as text.
+  decimal?: boolean;
 }
 
 // The filter a column gets: a range for numbers, a choice for a column with few
@@ -57,8 +59,27 @@ type FilterKind = { kind: "text" } | { kind: "number" } | { kind: "select"; valu
 
 const NUMERIC = new Set(["number", "integer", "percent", "currency"]);
 
+// Whether a column holds numbers, by its format or by what it was given.
+const ofNumbers = (c: Column) => NUMERIC.has(c.format ?? "") || Boolean(c.decimal);
+
+// What is typed in the filter of a percent is the number shown, as in a cell
+// that is typed over: 80 for the 0.8 a row holds.
+function meant(c: Column | undefined, value: unknown): unknown {
+  if (c?.format !== "percent" || !Array.isArray(value)) return value;
+  return value.map((v) => (typeof v === "number" ? Number((v / 100).toPrecision(12)) : v));
+}
+
+// A cell as it reads, for a search to find what a person sees.
+function reads(c: Column, value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  if (NUMERIC.has(c.format ?? "")) return formatNumber(value, c.format);
+  if (c.format !== "date" && c.format !== "datetime") return "";
+  const when = asDate(value);
+  return Number.isNaN(when.getTime()) ? "" : (c.format === "date" ? dateFormat : dateTimeFormat).format(when);
+}
+
 function filterKind(c: Column, rows: Record<string, unknown>[]): FilterKind {
-  if (NUMERIC.has(c.format ?? "")) return { kind: "number" };
+  if (ofNumbers(c)) return { kind: "number" };
   const present = rows.map((r) => r[c.key]).filter((v) => v !== null && v !== undefined && v !== "");
   if (!present.length) return { kind: "text" };
   if (c.format === "bool" || present.every((v) => typeof v === "boolean")) return { kind: "select", values: ["true", "false"] };
@@ -189,7 +210,7 @@ function formatCell(value: unknown, format: string, tone?: string) {
     case "code":
       return <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{String(value)}</code>;
     default:
-      return String(value);
+      return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
 }
 
@@ -536,9 +557,27 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // What kind of filter each column gets is read off every row, so it is only
   // worked out for a table that shows filters.
   const filtered = Boolean(props.filters);
+  const kindsWere = useRef<Record<string, FilterKind>>({});
   const kinds = useMemo(
-    () => (filtered ? (Object.fromEntries(columns.map((c) => [c.key, filterKind(c, rows)])) as Record<string, FilterKind>) : {}),
-    [filtered, columns, rows],
+    () => {
+      if (!filtered) return {};
+      // The filter a person has something in stays the kind it is, whatever
+      // the rows become.
+      const next = Object.fromEntries(
+        columns.map((c) => {
+          const kind = filterKind(c, rows);
+          const was = filters[c.key] === undefined ? undefined : kindsWere.current[c.key];
+          if (was && was.kind !== kind.kind) return [c.key, was];
+          // Nor does what was chosen leave the list with the last row that had it.
+          const chosen = String(filters[c.key] ?? "");
+          if (kind.kind === "select" && chosen && !kind.values.includes(chosen)) return [c.key, { ...kind, values: [chosen, ...kind.values] }];
+          return [c.key, kind];
+        }),
+      ) as Record<string, FilterKind>;
+      kindsWere.current = next;
+      return next;
+    },
+    [filtered, columns, rows, filters],
   );
 
   // The initial sort and the empty filter are the server's own: only a change
@@ -549,7 +588,8 @@ export const Table: Renderer = ({ node, props, emit }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sorting]);
   useEffect(() => {
-    if (settled.current && props.on_filter) emit("filter", { columns: filters, search: globalFilter });
+    const told = Object.fromEntries(Object.entries(filters).map(([id, v]) => [id, meant(columns.find((c) => c.key === id), v)]));
+    if (settled.current && props.on_filter) emit("filter", { columns: told, search: globalFilter });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, globalFilter]);
   useEffect(() => {
@@ -582,16 +622,31 @@ export const Table: Renderer = ({ node, props, emit }) => {
   // because the selection or a handler changed elsewhere.
   const now = useRef({ selection, selected, selectedSet, emit, onSelect: Boolean(props.on_select), onRowClick: Boolean(props.on_row_click), page: NONE as Entry[] });
   now.current = { ...now.current, selection, selected, selectedSet, emit, onSelect: Boolean(props.on_select), onRowClick: Boolean(props.on_row_click) };
+  // The rows that were last said to be selected, until the session is done with it.
+  const chosen = useRef<unknown[] | null>(null);
+  const say = useCallback(
+    (next: unknown[]) => {
+      chosen.current = next;
+      const done = () => {
+        if (chosen.current === next) chosen.current = null;
+      };
+      void emitHeard(node.id, "select", next).then(done, done);
+    },
+    [node.id],
+  );
   // The row whose checkbox was used last, where a range starts.
   const anchor = useRef<string | null>(null);
   const act = useCallback<Act>((what, key, id) => {
-    const { selection, selected, selectedSet, emit, onSelect, onRowClick, page } = now.current;
+    const { selection, selectedSet, emit, onSelect, onRowClick, page } = now.current;
+    // A second press can come before the page has answered the first, and
+    // starts from what the first one said.
+    const selected = chosen.current ?? now.current.selected;
     const select = (range: boolean) => {
       if (selection === "none" || !onSelect) return;
       const text = JSON.stringify(key);
       const on = selectedSet.has(text);
       if (selection === "row") {
-        emit("select", on ? [] : [key]);
+        say(on ? [] : [key]);
         return;
       }
       // With shift, the rows from the last one used to this one all get what
@@ -605,7 +660,7 @@ export const Table: Renderer = ({ node, props, emit }) => {
       const ids = new Set(span.map((e) => e.id));
       const next = selected.filter((k) => !ids.has(JSON.stringify(k)));
       if (!on) next.push(...span.map((e) => e.key));
-      emit("select", next);
+      say(next);
     };
     if (what === "action") emit("action", [id, key]);
     else if (what === "select" || what === "range") select(what === "range");
@@ -616,8 +671,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
   }, []);
 
   const shown = useMemo(() => {
-    const needle = globalFilter.trim().toLowerCase();
-    const active = Object.entries(filters).filter(([id]) => kinds[id]);
+    const needle = props.search ? globalFilter.trim().toLowerCase() : "";
+    const of = new Map(columns.map((c) => [c.key, c]));
+    const active = Object.entries(filters)
+      .filter(([id]) => kinds[id])
+      .map(([id, value]) => [id, meant(of.get(id), value)] as const);
     // A filter on a column the server has since dropped filters nothing.
     const kept =
       !needle && !active.length
@@ -629,10 +687,11 @@ export const Table: Renderer = ({ node, props, emit }) => {
               if (!ok) return false;
             }
             if (!needle) return true;
-            return visible.some((c) => includesFilter(row[c.key], needle));
+            return visible.some((c) => includesFilter(row[c.key], needle) || includesFilter(reads(c, row[c.key]), needle));
           });
-    return sortRows(kept, sorting, (e, id) => e.row[id]);
-  }, [entries, visible, filters, globalFilter, kinds, sorting]);
+    const numbers = new Set(columns.filter(ofNumbers).map((c) => c.key));
+    return sortRows(kept, sorting, (e, id) => (numbers.has(id) ? asNumber(e.row[id]) : e.row[id]));
+  }, [entries, visible, columns, filters, globalFilter, props.search, kinds, sorting]);
 
   // A rows patch (a task updating a column) must not bounce the reader to page
   // 1; a page that no longer exists falls back to the last one.
@@ -969,8 +1028,8 @@ export const Table: Renderer = ({ node, props, emit }) => {
           checked={page.length > 0 && page.every((e) => selectedSet.has(e.id))}
           onCheckedChange={(checked) => {
             const here = new Set(page.map((e) => e.id));
-            const others = selected.filter((k) => !here.has(JSON.stringify(k)));
-            emit("select", checked ? [...others, ...page.map((e) => e.key)] : others);
+            const others = (chosen.current ?? selected).filter((k) => !here.has(JSON.stringify(k)));
+            say(checked ? [...others, ...page.map((e) => e.key)] : others);
           }}
           aria-label={t("select_all")}
         />

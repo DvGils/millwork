@@ -994,7 +994,8 @@ async def test_a_failed_navigate_leaves_the_session_on_its_page(tmp_path: Path) 
     tree = session.tree
     await session.navigate_to("/bad")
     await flush(session)
-    assert wire.messages[-1] == {
+    assert wire.messages[-1]["args"] == {"path": "/"}
+    assert wire.messages[-2] == {
         "type": "error",
         "message": "The page failed to start.",
         "fatal": False,

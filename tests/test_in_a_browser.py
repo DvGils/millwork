@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
 import pytest
-from browser import ALT, DRAWN, WINDOW, Page, needs_a_browser
+from browser import ALT, DRAWN, WINDOW, Page, needs_a_browser, turns
 from pydantic import BaseModel, Field
 
 import millwork as mw
@@ -725,15 +725,6 @@ async def shows(page: Page, words: str, within: str = "body") -> bool:
     read = f"document.querySelector({json.dumps(within)})?.textContent ?? ''"
     for _ in range(100):
         if words in await page.read(read):
-            return True
-        await asyncio.sleep(0.05)
-    return False
-
-
-async def turns(page: Page, script: str) -> bool:
-    """Whether what the script asks comes to be so, given a few seconds."""
-    for _ in range(100):
-        if await page.read(script):
             return True
         await asyncio.sleep(0.05)
     return False

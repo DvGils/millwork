@@ -27,11 +27,13 @@ describe("paths under a prefix", () => {
 
 describe("same-origin paths", () => {
   it("refuses dot segments in every spelling", () => {
-    for (const bad of ["/../x", "/a/../x", "/./_mw/login", "/%2e%2e/x", "/%2E/x", "/a/%2e%2e", "//evil", "/\\evil", "/%zz/x"]) {
+    for (const bad of ["/../x", "/a/../x", "/./_mw/login", "/%2e%2e/x", "/%2E/x", "/a/%2e%2e", "//evil", "/\\evil"]) {
       expect(isSameOriginPath(bad)).toBe(false);
       expect(safeUrl(bad)).toBe("about:blank");
     }
     expect(isSameOriginPath("/a.b/c..d/.hidden")).toBe(true);
+    // A percent sign that stands for itself is part of a name.
+    expect(isSameOriginPath("/50%/x")).toBe(true);
     expect(isInternalPath("/_mw/login")).toBe(false);
     expect(isInternalPath("/_mw")).toBe(false);
     expect(isInternalPath("/public/x.pdf")).toBe(false);

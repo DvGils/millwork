@@ -350,7 +350,8 @@ def _address(scope: Any, decoded: str) -> str:
     raw = scope.get("raw_path")
     if isinstance(raw, bytes | bytearray):
         text = bytes(raw).decode("latin-1").split("?", 1)[0]
-        root = str(scope.get("root_path") or "")
+        # The app's own prefix, which a mount inside it has added its path to.
+        root = root_of(scope)
         if root and (text == root or text.startswith(root + "/")):
             text = text[len(root) :] or "/"
         if text.startswith("/"):
@@ -1262,7 +1263,7 @@ class App:
         if user is not None:
             # Already signed in, by a cookie or by the proxy: nothing to show.
             return self._greeted(request, RedirectResponse(f"{base}{next_path}", 302), user)
-        error = request.query_params.get("error")
+        error = self.auth.refusal(request.query_params.get("error"))
         revoked = bool(request.scope.get("millwork.revoked"))
         if error is None and revoked:
             # Signed in until the app's recheck said otherwise: the page says
@@ -1438,7 +1439,7 @@ class _Guarded:
             path = scope["path"]
             if base and (path == base or path.startswith(base + "/")):
                 path = path[len(base) :] or "/"
-            login = f"{base}{PREFIX}/login?{urlencode({'next': path})}"
+            login = f"{base}{PREFIX}/login?{urlencode({'next': _address(scope, path)})}"
             response = RedirectResponse(login, status_code=302)
         await response(scope, receive, send)
 

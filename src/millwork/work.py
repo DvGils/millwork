@@ -356,8 +356,9 @@ async def turn(s: Session[Any], plan: Plan) -> None:
             _report(s, plan, exc)
         else:
             rejected = True
-            issues = [i.model_dump() for i in exc.issues]
-            s.command("form_issues", node=plan.event.node, issues=issues)
+            if not s.of_another_page(plan.event):
+                issues = [i.model_dump() for i in exc.issues]
+                s.command("form_issues", node=plan.event.node, issues=issues)
     except Exception as exc:
         _report(s, plan, exc)
     finally:
@@ -369,7 +370,8 @@ async def turn(s: Session[Any], plan: Plan) -> None:
         context.unbind(token)
     if plan.event is not None:
         s._move_heard(plan.event, through)
-    if plan.form is not None and not rejected:
+    left = plan.event is not None and s.of_another_page(plan.event)
+    if plan.form is not None and not rejected and not left:
         # The empty issue list is the form's acknowledgement: the draft was accepted.
         s.command("form_issues", node=plan.form, issues=[])
     if plan.typed:
@@ -392,6 +394,9 @@ async def chat_turn(s: Session[Any], handler: Callable[..., Any], turn: ChatTurn
     inline components render while it streams. The chat is free again when
     the scope sees this done."""
     token = context.bind(s)
+    # A reply can take long, and what it says of a component by its name is
+    # said of the page it was asked on.
+    began = context.on_visit(s.visit)
     try:
         await _run(s, handler, s, turn)
     except Exception as exc:
@@ -399,6 +404,7 @@ async def chat_turn(s: Session[Any], handler: Callable[..., Any], turn: ChatTurn
         s._failed("the chat handler", exc)
         s.toast(s.text("reply_failed"), tone="destructive")
     finally:
+        context.off_visit(began)
         context.unbind(token)
 
 

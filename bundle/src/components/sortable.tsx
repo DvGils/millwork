@@ -611,7 +611,10 @@ function walk(list: string, row: string, by: number) {
     const group = here.dataset.group;
     if (group === undefined) return;
     const lists = listsFor(list, group, row);
-    const next = lists[lists.indexOf(here) + way];
+    let at = lists.indexOf(here) + way;
+    // One in a tab that is closed is passed over: the row would be gone.
+    while (lists[at] && !lists[at].checkVisibility()) at += way;
+    const next = lists[at];
     if (!next) return;
     over = next.dataset.sortable!;
     to = way < 0 ? rowsOf(next).length : 0;

@@ -4,7 +4,7 @@ import { type CSSProperties, useContext, useEffect, useId, useRef, useState, use
 import type { Renderer } from "../render";
 import { Slot } from "../render";
 import { useStatus } from "../ws";
-import { useHiddenAbove } from "../veil";
+import { HiddenAbove, useHiddenAbove } from "../veil";
 import { t } from "../theme";
 import { store, useMounts, useNode } from "../store";
 import { has, linkLook } from "../lib";
@@ -140,6 +140,7 @@ function TabTrigger({ id }: { id: string }) {
 
 function TabPanel({ id }: { id: string }) {
   const tab = useNode(id);
+  const above = useHiddenAbove();
   if (!tab) return null;
   // A hidden tab keeps what is in it, as any hidden component does, and
   // shows none of it, whatever the strip is told to be on.
@@ -150,7 +151,9 @@ function TabPanel({ id }: { id: string }) {
       className={cn("flex flex-col gap-4", tab.props.cls as string)}
       style={tab.props.hidden ? { display: "none" } : undefined}
     >
-      <SlotChildren ids={tab.children} />
+      <HiddenAbove.Provider value={above || Boolean(tab.props.hidden)}>
+        <SlotChildren ids={tab.children} />
+      </HiddenAbove.Provider>
     </TabsContent>
   );
 }

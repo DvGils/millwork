@@ -123,6 +123,9 @@ class Chat(Component):
         if s is None or self.key is None:
             return {"messages": [], "busy": False, "inline": {}}
         thread = s.chat(self.key)
+        if thread.limit != self.max_messages:
+            thread.limit = self.max_messages
+            thread._trim()
         extra = {
             "messages": [m.model_dump(mode="json") for m in thread.messages],
             "busy": thread.busy,

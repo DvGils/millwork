@@ -381,6 +381,7 @@ class AForm(Stage):
         if self.coming and not await self.arrived(p) and going:
             # Unless it was refused by the time Save was pressed.
             await asyncio.sleep(0.3)
+            going = await p.read("window.gone") if self.got else going
             if any("big.txt" in name for name in going) or not self.got:
                 self.expect("a form without a file that was refused is saved", self.got, [])
                 return
@@ -478,6 +479,8 @@ class LiveFields(Stage):
         self.now = Shared()
         # Who wrote to a field last, and what the person meant it to be.
         self.meant: dict[str, Any] = {}
+        # When someone else wrote to a field.
+        self.written: dict[str, float] = {}
         self.turned_down = False
 
     def draw(self, s: mw.Session) -> list[ui.Component]:
@@ -549,6 +552,7 @@ class LiveFields(Stage):
     async def do_write(self, p: Person, field: str, value: Any) -> None:
         """Someone else changes what is there."""
         self.meant.pop(field, None)
+        self.written[field] = time.monotonic()
         setattr(self.now, field, value)
         self.world.changed.fire()
 
@@ -582,13 +586,20 @@ class LiveFields(Stage):
     async def do_away(self, p: Person) -> None:
         await p.read("void document.activeElement?.blur()")
 
+    async def unless_written(self, p: Person, name: str) -> None:
+        """What someone else wrote may not have been on the screen when the
+        person pressed, and then what they meant is not known."""
+        up, down = await p.read("[line.up, line.down]")
+        if time.monotonic() - self.written.get(name, 0) < (up + down) / 1000 + 1:
+            self.meant.pop(name, None)
+
     async def do_set(self, p: Person, name: str, wood: str) -> None:
         here = node(name)
         if name in ("switch", "check"):
             control = inside(here, f"[role={'switch' if name == 'switch' else 'checkbox'}]")
-            was = await p.read(f"{control}?.ariaChecked")
             if await p.press(control):
-                self.meant[name] = was != "true"
+                self.meant[name] = await p.read("window.before") != "true"
+                await self.unless_written(p, name)
         elif name in ("radio", "boxes"):
             label = f"[...{here}.querySelectorAll('label')].find((l) => l.textContent === '{wood}')"
             was = await p.read(f"((e) => {SHOWS[name]})({here})")
@@ -599,14 +610,18 @@ class LiveFields(Stage):
                 elif name == "radio":
                     self.meant.pop(name, None)
                 else:
-                    self.meant.pop(name, None)
+                    # Said on top of what was said before it, shown or not.
+                    on = [w for w, x in zip(WOODS, was.split(","), strict=True) if x == "true"]
+                    rest = [w for w in self.meant.get(name, on) if w != wood]
+                    off = await p.read("window.before") == "true"
+                    self.meant[name] = rest if off else [*rest, wood]
+                    await self.unless_written(p, name)
         elif name == "toggle":
             button = (
                 f"[...{here}.querySelectorAll('button')].find((l) => l.textContent === '{wood}')"
             )
-            was = await p.read(f"{button}?.ariaPressed")
             if await p.press(button):
-                self.meant[name] = None if was == "true" else wood
+                self.meant[name] = None if await p.read("window.before") == "true" else wood
         elif name == "slider":
             await p.read(f"void {here}.querySelector('input').focus()")
             await p.key("ArrowRight", 39)
@@ -646,7 +661,13 @@ class LiveFields(Stage):
             page = await p.read(f"((e) => {script})({node(name)})")
             self.expect(f"{name} shows", page, shown(name, held))
             if name in self.meant:
-                self.expect(f"{name} is", held, self.meant[name])
+                several = isinstance(held, list)
+                meant = self.meant[name]
+                self.expect(
+                    f"{name} is",
+                    sorted(held) if several else held,
+                    sorted(meant) if several else meant,
+                )
 
 
 # ------------------------------------------------------- lists on a board
@@ -959,6 +980,9 @@ class ATable(Stage):
         does is left alone."""
         said = {r["id"]: self.shows(r) for r in self.rows}
         if key not in said or list(said.values()).count(said[key]) != 1:
+            return False
+        # A row that is gone can still be there, and say the same.
+        if sorted(await p.read(CELLS)) != sorted(said.values()):
             return False
         return bool(
             await p.read(

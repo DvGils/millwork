@@ -11,6 +11,7 @@ import dataclasses
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -19,7 +20,7 @@ from pydantic_core import PydanticSerializationError, to_jsonable_python
 from millwork import context
 from millwork.deprecation import OnceADict
 from millwork.icons import check_icon
-from millwork.nodes import WHOLE, Component, Wired, exact, shown_bytes, wire_value
+from millwork.nodes import WHOLE, Component, Wired, exact, shown_bytes
 
 Format = Literal[
     "text",
@@ -199,6 +200,22 @@ def _served(columns: Sequence[Column], rows: Sequence[Mapping[str, Any]]) -> lis
 def _too_long(cell: Any) -> bool:
     """Whether a cell is a whole number that a browser cannot hold."""
     return type(cell) is int and not -WHOLE <= cell <= WHOLE
+
+
+def _column(column: Column, rows: Sequence[Any]) -> dict[str, Any]:
+    """A column on the wire. A decimal goes as text, to keep its digits, so a
+    column of them without a format says that they are numbers, to sort by."""
+    said = column.model_dump(mode="json")
+    if "format" not in column.model_fields_set:
+        for raw in rows:
+            value = (
+                raw.get(column.key) if isinstance(raw, Mapping) else getattr(raw, column.key, None)
+            )
+            if value is not None:
+                if isinstance(value, Decimal):
+                    said["decimal"] = True
+                break
+    return said
 
 
 def _wire_rows(rows: Sequence[Any]) -> list[dict[str, Any]]:
@@ -458,20 +475,21 @@ class Table(Component):
         row_key = self.row_key
         row_keys: list[Any] = list(range(len(rows)))
         keyed = False
+        names_rows = (
+            self.selection != "none"
+            or self.on_row_click
+            or self.row_actions
+            or self.selected
+            or self.on_move
+            or self.on_edit
+        )
         if any(row_key in row for row in rows):
             named = [row.get(row_key) for row in rows]
             clash = _clash(named)
             if clash is None:
                 row_keys = named
                 keyed = True
-            elif (
-                self.selection != "none"
-                or self.on_row_click
-                or self.row_actions
-                or self.selected
-                or self.on_move
-                or self.on_edit
-            ):
+            elif names_rows:
                 if len(clash) == 1:
                     said = f"row {clash[0]} has no {row_key!r}"
                 else:
@@ -499,8 +517,8 @@ class Table(Component):
                 [exact(row) if any(map(_too_long, row.values())) else row for row in rows]
             ),
             "keys": Wired(exact(row_keys)),
-            "columns": [c.model_dump(mode="json") for c in columns],
-            "selected": exact(wire_value(self.selected)),
+            "columns": [_column(c, self.rows) for c in columns],
+            "selected": exact(to_jsonable_python(list(self.selected))),
             **({"served": served} if (served := _served(columns, rows)) else {}),
             "tone_rows": Wired(tone_rows),
             "tone_cells": Wired(tone_cells),

@@ -235,6 +235,9 @@ class Answer(Wire):
 class Navigate(Wire):
     type: Literal["navigate"] = "navigate"
     path: str = Field(max_length=PATH_LIMIT)
+    # What the tab calls this one, which the page that comes of it says back.
+    # The browser's own buttons can be further on by then.
+    asked: int | None = None
 
 
 class Request(Wire):

@@ -27,6 +27,15 @@ export function emptyFilter(value: unknown): boolean {
   return Array.isArray(value) && value.every((x) => x === null || x === undefined || x === "");
 }
 
+// A cell of a column of numbers as the number it is. A decimal comes as text,
+// to keep its digits, and so does a whole number too long for a browser.
+export function asNumber(v: unknown): unknown {
+  if (typeof v !== "string" || v.trim() === "") return v;
+  if (/^-?\d{16,}$/.test(v)) return BigInt(v);
+  const n = Number(v);
+  return Number.isNaN(n) ? v : n;
+}
+
 export type Sort = { id: string; desc: boolean };
 
 function empty(v: unknown): boolean {
@@ -40,7 +49,8 @@ const text = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }
 
 // Numbers by value, everything else as text with numeric runs in order.
 export function compare(a: unknown, b: unknown): number {
-  if (typeof a === "number" && typeof b === "number") return a - b;
+  const counts = (v: unknown): v is number | bigint => typeof v === "number" || typeof v === "bigint";
+  if (counts(a) && counts(b)) return a < b ? -1 : a > b ? 1 : 0;
   if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
   return text.compare(String(a), String(b));
 }

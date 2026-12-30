@@ -91,7 +91,7 @@ class FakeSession:
     def answer(self, msg: Any) -> None:
         self.steps.append(("answer", msg.request))
 
-    def navigate(self, path: str) -> None:
+    def want(self, path: str, asked: int | None = None) -> None:
         self.steps.append(("navigate", path))
 
     def request(self, conn: Connection, msg: Any, pipe: Pipe | None) -> None:

@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { applyTheme, t, theme, type ThemeBoot } from "./theme";
 import { store, type Node, type PatchOp } from "./store";
-import { samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
+import { base, samePath, safeUrl, signOut, toApp, toBrowser } from "./lib";
 import { toast } from "@/components/ui/toast";
 import { invalidate, syncVersions } from "./custom";
 import { ensureTailwindRuntime, needsRuntime, runtimeLoaded } from "./tailwind-runtime";
@@ -492,10 +492,26 @@ export function asOf(at: Spot, say: () => void) {
 const bare = (path: string) => path.split(/[?#]/, 1)[0];
 let pendingScroll: number | null = null;
 let poppedScroll: number | null = null;
-export function navigate(path: string) {
+// Each navigation has a number, which the page that comes of it says back. One
+// by the browser's own buttons has its address in the bar already, and until
+// the last of those is answered the address is not this tab's to change.
+let asked = 0;
+let popping: number | null = null;
+export function navigate(path: string, byButton = false) {
+  asked += 1;
+  popping = byButton ? asked : null;
   const [bare, hash] = path.split("#", 2);
   pendingHash = hash || null;
-  send({ type: "navigate", path: bare });
+  send({ type: "navigate", path: bare, asked });
+}
+
+// What a word of the session's on where the tab is comes to: whether the
+// browser's own buttons are further on, and whether it answers the last of
+// them.
+function answered(args: Record<string, unknown>): { further: boolean; back: boolean } {
+  const back = popping !== null && args.asked === popping;
+  if (back) popping = null;
+  return { further: popping !== null, back };
 }
 
 // Settles when the promise does, or after the wait, whichever comes first,
@@ -521,9 +537,13 @@ function scrollToHash(hash: string, tries = 20) {
   if (tries > 0) window.setTimeout(() => scrollToHash(hash, tries - 1), 100);
 }
 
+// Another app on the domain, under a prefix of its own, has a session of its
+// own in the same tab.
+const kept = () => `mw:session${base()}`;
+
 function storeSession() {
   try {
-    sessionStorage.setItem("mw:session", JSON.stringify({ id: sessionId, resume: resumeToken, path: boot.path }));
+    sessionStorage.setItem(kept(), JSON.stringify({ id: sessionId, resume: resumeToken, path: boot.path }));
   } catch {
     // storage may be unavailable; a reload then starts a fresh session
   }
@@ -580,6 +600,7 @@ function apply(m: ServerMessage) {
       if (!same) {
         lastSeq = 0;
         onVisit = null;
+        popping = null;
         queue.length = 0;
         while (sent.length) dropSent();
         if (sessionId !== null) forgetFiles();
@@ -605,7 +626,8 @@ function apply(m: ServerMessage) {
     case "mount": {
       // Another page than the tab knew of: the session went on to it while
       // the tab was away, or was on its way there as the tab was loaded.
-      if (m.path && !samePath(bare(m.path), bare(boot.path))) command("navigate", { path: m.path });
+      // The same page with another query is no step of its own in the history.
+      if (m.path && !samePath(m.path, boot.path)) command("navigate", { path: m.path, replace: samePath(bare(m.path), bare(boot.path)) });
       const loading = gaveUp ? null : stillLoading(m.nodes);
       if (loading) {
         parked = [m];
@@ -625,10 +647,13 @@ function apply(m: ServerMessage) {
       store.mount(m.root, m.nodes, m.title, onVisit === null ? anotherPage : (m.since ?? 0) > onVisit);
       anotherPage = false;
       onVisit = m.visit ?? null;
+      // A heading in the address is gone to when the tab opens on it, and not
+      // when the page is put here anew for a session that was lost.
+      const opens = drawn === "";
       drawn = bare(boot.path);
       // A page brings its marks. The ones there were are the last page's.
       marks.set(parseMarks(m.marks));
-      const hash = pendingHash ?? (window.location.hash ? window.location.hash.slice(1) : null);
+      const hash = pendingHash ?? (opens && window.location.hash ? window.location.hash.slice(1) : null);
       pendingHash = null;
       if (hash) window.setTimeout(() => scrollToHash(hash), 50);
       else if (pendingScroll !== null) restoreScroll(pendingScroll);
@@ -707,7 +732,13 @@ function command(name: string, args: Record<string, unknown>) {
       // Compared as app paths: the prefix with and without its slash is one page,
       // so a popped history entry is never pushed over. The query is part
       // of where the tab is.
-      if (!samePath(here(), path) || window.location.hash !== (pendingHash ? `#${pendingHash}` : "")) {
+      const { further, back } = answered(args);
+      if (further) {
+        // The address is of a page that is still to come.
+      } else if (back) {
+        // The page it went back to can have sent the session on.
+        if (!samePath(here(), path)) window.history.replaceState({ mw: true }, "", target);
+      } else if (!samePath(here(), path) || window.location.hash !== (pendingHash ? `#${pendingHash}` : "")) {
         // A page that sent the session on before it was drawn leaves no
         // entry behind: the back button would only be sent on again.
         if (args.replace) window.history.replaceState({ mw: true }, "", target);
@@ -719,8 +750,15 @@ function command(name: string, args: Record<string, unknown>) {
       if (args.title) document.title = String(args.title);
       // The mount that follows opens the page at the top, or where it was
       // left when the back or forward button brought it back.
-      pendingScroll = poppedScroll ?? 0;
-      poppedScroll = null;
+      pendingScroll = (further ? null : poppedScroll) ?? 0;
+      if (!further) poppedScroll = null;
+      break;
+    }
+    case "stay": {
+      // The page that was asked for did not come. The address goes back to the
+      // one that is there.
+      const at = String(args.path ?? boot.path);
+      if (!answered(args).further && !samePath(here(), at)) window.history.pushState({ mw: true }, "", toBrowser(at));
       break;
     }
     case "title":
@@ -774,6 +812,7 @@ function command(name: string, args: Record<string, unknown>) {
       // One of the app's routes or mounts, which is no page. The browser
       // asks for it as it does for an address that is typed. What comes
       // back may be a file to save, and the page then stays as it is.
+      answered(args);
       const hash = args.hash ? String(args.hash) : pendingHash;
       pendingHash = null;
       const to = safeUrl(String(args.path ?? ""));
@@ -832,9 +871,9 @@ function here(): string {
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     const path = here();
-    if (!samePath(path, boot.path)) {
+    if (!samePath(path, boot.path) || popping !== null) {
       poppedScroll = scrollFromHistory();
-      navigate(path + window.location.hash);
+      navigate(path + window.location.hash, true);
     }
   });
   watchScroll();
@@ -852,7 +891,7 @@ export function connect() {
     retry = 0;
     let stored: { id: string; resume: string; path: string } | null = null;
     try {
-      const raw = sessionStorage.getItem("mw:session");
+      const raw = sessionStorage.getItem(kept());
       stored = raw ? JSON.parse(raw) : null;
     } catch {
       stored = null;

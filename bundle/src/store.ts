@@ -80,7 +80,9 @@ class Store {
       for (const id of [...this.pages.keys()]) if (!this.nodes.has(id)) this.pages.delete(id);
     }
     this.snapshots.clear();
-    this.epochs.clear();
+    // How often a part was put back is the name it is drawn under, so it is
+    // the same for a part that goes on.
+    for (const id of [...this.epochs.keys()]) if (!this.nodes.has(id)) this.epochs.delete(id);
     this.root = root;
     this.title = title;
     this.mounts += 1;
