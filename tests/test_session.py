@@ -1886,7 +1886,57 @@ async def test_a_press_is_looked_at_again_once_its_question_is_answered() -> Non
                 held[what] = True
                 changed.fire()
             await page.answer(True)
-        assert done == ([] if what else ["paid"])
+        # Of one that is gone the handler can say so.
+        assert done == ([] if what == "paid" else ["paid"]), what
+
+
+async def test_a_row_and_an_item_that_go_during_their_question_are_for_the_handler() -> None:
+    held = {"rows": ["a", "b"], "item": "on"}
+    app = mw.App("rows", public=None, components=None)
+    changed = mw.Signal()
+    done: list[object] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def hear(s: mw.Session, value: object) -> None:
+            done.append(value)
+
+        item = ui.MenuItem(
+            id="drop", label="Drop", confirm="Sure?", disabled=held["item"] == "disabled"
+        )
+        keep = ui.MenuItem(id="keep", label="Keep")
+        items = [keep] if held["item"] == "gone" else [item, keep]
+        return ui.Page(
+            ui.Table(
+                rows=[{"id": key} for key in held["rows"]],
+                row_key="id",
+                key="table",
+                row_actions=items,
+                on_action=hear,
+            ),
+            ui.DropdownMenu(trigger=ui.Button("More"), key="menu", items=items, on_select=hear),
+        )
+
+    @home.connect
+    def follow(s: mw.Session) -> None:
+        s.follow(changed)
+
+    action = ui.RowAction("drop", "a")
+    for change, heard in (
+        ({}, [action, "drop"]),
+        ({"rows": ["b"]}, [action, "drop"]),
+        ({"item": "gone"}, [action, "drop"]),
+        ({"item": "disabled"}, []),
+    ):
+        done.clear()
+        for node, name, value in (("table", "action", ["drop", "a"]), ("menu", "select", "drop")):
+            held.update(rows=["a", "b"], item="on")
+            async with TestApp(app).open("/") as page:
+                await page.event(node, name, value)
+                held.update(change)
+                changed.fire()
+                await page.answer(True)
+        assert done == heard, change
 
 
 async def test_a_field_that_is_read_only_takes_nothing_from_a_tab() -> None:

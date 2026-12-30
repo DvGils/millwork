@@ -116,6 +116,9 @@ def _of_the_app(path: str) -> None:
         )
 
 
+GONE = "is no longer on the page"
+
+
 @dataclass
 class Plan:
     """A handler that is to run in a turn, as an event was sorted into."""
@@ -2730,7 +2733,7 @@ class Session[S]:
             else None,
         )
 
-    def still_offers(self, plan: Plan) -> bool:
+    def still_offers(self, plan: Plan, asked: bool = False) -> bool:
         """Whether the page still offers what a press asked for, now that
         the press has its turn. For whoever holds the turn.
 
@@ -2742,7 +2745,9 @@ class Session[S]:
 
         The page is not drawn for what someone else has changed in the
         meantime. That is for the handler to find, which can say so, where a
-        press that is dropped says nothing."""
+        press that is dropped says nothing. A question draws it, so once a
+        person has answered one, ``asked``, the handler also runs for what
+        is gone by then."""
         event = plan.event
         if plan.offered is None or event is None:
             return True
@@ -2760,6 +2765,8 @@ class Session[S]:
             if self._render_due and self._runs_drawn != self._runs:
                 self.render()
             why = self._withdrawn(event, page)
+            if asked and why == GONE:
+                why = None
         if why is None:
             return True
         log.debug("event %r on node %r came too late, which %s", event.name, event.node, why)
@@ -2783,12 +2790,12 @@ class Session[S]:
         does."""
         at = self.tree.now_at(event.node, page) if self.tree is not None else None
         if at is None:
-            return "is no longer on the page"
+            return GONE
         if not self.bring_up(at) or self.tree is None:
             return "is in a part of the page that cannot be built"
         component = self.tree.components.get(at)
         if component is None:
-            return "is no longer on the page"
+            return GONE
         shut = _shut(self.tree, component, event.model_copy(update={"node": at}))
         if shut is not None:
             return shut
@@ -2796,6 +2803,8 @@ class Session[S]:
             return f"has no handler for {event.name}"
         try:
             offers.given(self.tree, self.tree.nodes[at], event.name, event.payload)
+        except offers.Gone:
+            return GONE
         except offers.Refused as refused:
             return str(refused)
         return None

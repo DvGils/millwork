@@ -177,8 +177,8 @@ minor versions, and a release says so here when it did.
   else changes the value.
 - The browser asks before a page is loaded again with an entry on it that
   waits for the line.
-- A press with `confirm=` is looked at again once the question is answered. The
-  handler ran for a button that was disabled or gone by then.
+- A press with `confirm=` does nothing when its button was disabled while the
+  question was open. The handler ran.
 - A form that was sent as its session was lost says so. It looked as it does
   after it was saved.
 - A form that is saved twice with a cut of the line in between keeps its button

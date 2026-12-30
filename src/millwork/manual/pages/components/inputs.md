@@ -97,6 +97,12 @@ when the component is made, with the closest names in the error. It can
 also be a file of the app's own, as [Icon](/components/text#icon)
 describes.
 
+When someone else removes a record while the question about it is open, the
+handler still runs after OK and can say that it is gone. It does not run when
+the button was disabled in that time. For something that may happen only once,
+such as a payment, disable the button instead of leaving it out, and check it
+in the handler as well.
+
 A button is as wide as its label, also on a line of its own, and
 `cls="w-full"` makes it as wide as where it sits. A label too long for
 that place wraps.

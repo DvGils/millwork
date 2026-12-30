@@ -36,6 +36,11 @@ class Refused(Exception):
     sentence that begins with the node."""
 
 
+class Gone(Refused):
+    """The row or the item it names is not there, where one that is there
+    and disabled is refused for that."""
+
+
 Check = Callable[[Tree, Node, Any], Any]
 
 
@@ -174,6 +179,12 @@ def _on_offer(node: Node, field: str = "options", name: str = "value") -> set[An
     }
 
 
+def _missing(node: Node, choice: str, field: str, name: str) -> type[Refused]:
+    """Why a choice is not on offer: it is gone, or it is disabled."""
+    held = [c.get(name) for c in node.props.get(field) or [] if isinstance(c, dict)]
+    return Refused if choice in held else Gone
+
+
 def _one(clears: bool, field: str = "options", name: str = "value") -> Check:
     """One of the choices, or nothing where the component can be cleared."""
 
@@ -185,7 +196,9 @@ def _one(clears: bool, field: str = "options", name: str = "value") -> Check:
         chosen = _text(payload)
         if chosen in _on_offer(node, field, name) or chosen in _held(node):
             return chosen
-        raise Refused(f"was sent {_short(chosen)}, which is not one of its choices")
+        raise _missing(node, chosen, field, name)(
+            f"was sent {_short(chosen)}, which is not one of its choices"
+        )
 
     return check
 
@@ -373,7 +386,7 @@ def _row(key: Any, rows: dict[tuple[str, Any], Any]) -> Any:
     """The key as the table has it, which is the one the page gave it."""
     name = _name(key)
     if name is None or name not in rows:
-        raise Refused(f"was sent the row {_short(key)}, which it does not have")
+        raise Gone(f"was sent the row {_short(key)}, which it does not have")
     return rows[name]
 
 
@@ -411,7 +424,9 @@ def _row_action(tree: Tree, node: Node, payload: Any) -> Any:
         raise Refused(f"was sent {_short(payload)}, which is not an action and a row")
     action, key = payload
     if _text(action) not in _on_offer(node, "row_actions", "id"):
-        raise Refused(f"was sent {_short(action)}, which is not one of its actions")
+        raise _missing(node, action, "row_actions", "id")(
+            f"was sent {_short(action)}, which is not one of its actions"
+        )
     return RowAction(action, _row(key, _rows(node)))
 
 
