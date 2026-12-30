@@ -337,3 +337,56 @@ async def test_a_late_word_on_one_save_does_not_open_the_form_for_a_third() -> N
         await asyncio.sleep(0.5)
         await page.rest()
         assert len(got) == 2
+
+
+async def test_an_entry_behind_one_that_leads_to_another_page_is_shown() -> None:
+    app = mw.App("scans", public=None, components=None)
+    heard: list[str] = []
+
+    @app.page("/")
+    def desk(s: mw.Session) -> ui.Component:
+        async def scan(s: mw.Session, code: str) -> None:
+            heard.append(code)
+            await asyncio.sleep(0.3)
+            s.navigate("/member")
+
+        return ui.Page(ui.Input(key="code", clear_on_submit=True, on_submit=scan))
+
+    @app.page("/member")
+    def member(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("The member"), ui.Input(key="code", clear_on_submit=True))
+
+    async with Page(app) as page:
+        await page.go("/")
+        await page.read("void document.querySelector('input').focus()")
+        # As a scanner does it, which waits for nothing.
+        enter = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+        for code in ("M-1", "B-1", "B-2"):
+            await page.tab.call("Input.insertText", text=code)
+            await page.tab.call("Input.dispatchKeyEvent", type="keyDown", **enter)
+            await page.tab.call("Input.dispatchKeyEvent", type="keyUp", **enter)
+        assert await turns(page, "document.body.innerText.includes('The member')")
+        assert await turns(page, f"{NOTICE} === 'B-1\\nB-2'")
+        assert heard == ["M-1"]
+        assert await page.read("document.querySelector('input').value") == ""
+
+
+async def test_what_was_on_its_way_is_shown_when_the_session_ends_for_good() -> None:
+    app = mw.App("ends", public=None, components=None, max_sessions_per_client=1, session_grace=0.2)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Input(key="entry", clear_on_submit=True, on_submit=lambda s, v: None))
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        await write(page, "input", "An entry")
+        await page.key("Enter", 13)
+        assert await holds(lambda: not app.sessions, 10)
+        # There is no room for it any more.
+        app.max_sessions_per_client = 0
+        await page.read("void (line.off = false)")
+        assert await turns(page, "document.body.innerText.includes('Too many open sessions')", 10)
+        assert await turns(page, f"{NOTICE} === 'An entry'")

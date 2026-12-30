@@ -163,6 +163,8 @@ minor versions, and a release says so here when it did.
   draft of a form in a window that is closed on the new page.
 - An entry that was sent as its page was being left does not turn up in the
   field of the same name on the next page.
+- A press with `confirm=` is looked at again once the question is answered. The
+  handler ran for a button that was disabled or gone by then.
 - A form that is saved twice with a cut of the line in between keeps its button
   off until the second save is answered. It could be sent a third time.
 - A field that is stored as it is typed goes on from what was stored when its

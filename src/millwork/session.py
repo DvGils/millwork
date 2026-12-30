@@ -1046,7 +1046,12 @@ class Session[S]:
         # for it, and the person is shown what they typed.
         if event.tag is not None:
             self._refused.add(event.tag)
-            left = not self.ready or self.of_another_page(event) or self.outdated(event)
+            left = (
+                not self.ready
+                or self.of_another_page(event)
+                or self.outdated(event)
+                or self._being_left()
+            )
             self.command(
                 "heard", node=event.node, tag=event.tag, through=True, taken=False, left=left
             )
@@ -2722,7 +2727,7 @@ class Session[S]:
             return True
         page, runs = plan.offered
         why: str | None
-        if any(self._leads_away(want) for want in self._wanted):
+        if self._being_left():
             # The page may have no way to show what the handler that asked
             # for the other one has left in state.
             why = "is on a page that is being left"
@@ -2739,6 +2744,11 @@ class Session[S]:
         log.debug("event %r on node %r came too late, which %s", event.name, event.node, why)
         self._unheard(event, why)
         return False
+
+    def _being_left(self) -> bool:
+        """Whether a handler has asked for another page, which is still to
+        be opened."""
+        return any(self._leads_away(want) for want in self._wanted)
 
     def _leads_away(self, want: Want) -> bool:
         """Whether a handler of this page has left it with that. A person

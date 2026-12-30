@@ -353,6 +353,9 @@ async def _handled(s: Session[Any], plan: Plan) -> bool:
             if plan.visit is not None and plan.visit != s.visit:
                 # The page it was meant for was left while the question stood.
                 return False
+            if not s.still_offers(plan):
+                # Someone else took it away or shut it in that time.
+                return False
         if plan.answers is not None:
             plan.answers[0].taking = asyncio.get_running_loop().create_future()
         begun: list[Callable[[], bool]] = []

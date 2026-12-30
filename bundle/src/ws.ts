@@ -282,6 +282,16 @@ function noteLost(): Record<string, unknown> | undefined {
   return goingTo && cutAt - goingTo.at < JUST_BEFORE ? goingTo.msg : undefined;
 }
 
+// There is no other session after this one. The page stays as it is, with
+// what is in its fields, and what was sent and not answered is told of.
+function endForGood(why: string) {
+  closedForGood = true;
+  endReason = why;
+  setStatus("closed");
+  noteLost();
+  tellLost();
+}
+
 // What a field said last that was not heard, while the new page is drawn.
 export function lostChange(node: string): Lost | undefined {
   return lost?.events.find((e) => e.node === node && e.name === "change");
@@ -880,9 +890,7 @@ function apply(m: ServerMessage) {
       break;
     case "error":
       if (m.fatal) {
-        closedForGood = true;
-        endReason = m.message;
-        setStatus("closed");
+        endForGood(m.message);
       } else {
         toast.add({ title: m.message, type: "error" });
       }
@@ -1145,14 +1153,12 @@ export function connect() {
       // Another tab took this session over. A duplicate begins with what this
       // one had stored, so this one goes on with a session of its own, or
       // each would take it from the other in turn.
-      closedForGood = true;
       try {
         sessionStorage.removeItem(kept());
       } catch {
         // storage may be unavailable
       }
-      endReason = t("other_tab");
-      setStatus("closed");
+      endForGood(t("other_tab"));
       return;
     }
     setStatus("reconnecting");

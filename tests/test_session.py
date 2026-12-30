@@ -1835,3 +1835,33 @@ def test_every_event_is_answered_once_whatever_becomes_of_it() -> None:
             until(do(node, name, payload))
         until(do("root/b", "click"))
         assert len(answers) == len(set(answers)) == 11
+
+
+async def test_a_press_is_looked_at_again_once_its_question_is_answered() -> None:
+    held = {"paid": False, "gone": False}
+    app = mw.App("bill", public=None, components=None)
+    changed = mw.Signal()
+    done: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def pay(s: mw.Session, _: None) -> None:
+            done.append("paid")
+
+        button = ui.Button("Pay", key="pay", on_click=pay, confirm="Pay it?", disabled=held["paid"])
+        return ui.Page(ui.Text("The bill"), *([] if held["gone"] else [button]))
+
+    @home.connect
+    def follow(s: mw.Session) -> None:
+        s.follow(changed)
+
+    for what in (None, "paid", "gone"):
+        held.update(paid=False, gone=False)
+        done.clear()
+        async with TestApp(app).open("/") as page:
+            await page.click("pay")
+            if what:
+                held[what] = True
+                changed.fire()
+            await page.answer(True)
+        assert done == ([] if what else ["paid"])
