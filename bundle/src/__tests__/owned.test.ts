@@ -163,4 +163,67 @@ describe("a text the server owns", () => {
     f.leaves(false);
     expect(f.hears("theirs")).toBe(true);
   });
+
+  it("knows what it told a new session before its page came", () => {
+    const { f, mine } = field("", "one");
+    f.answered(mine[0], false);
+    // The session is there, and its page is not.
+    f.types();
+    f.says("one two");
+    f.types();
+    f.startsAnew("one", "one two three", false);
+    f.says("one two three");
+    expect(f.hears("one two")).toBe(false);
+    expect(f.hears("one two three")).toBe(false);
+  });
+
+  it("knows its own text after longer than an answer is waited for", () => {
+    const { f, mine } = field("", "one");
+    f.answered(mine[0], false);
+    f.types();
+    const last = f.says("one two");
+    expect(f.hears("one")).toBe(false);
+    expect(f.hears("one two")).toBe(false);
+    expect(f.answered(last, true)).toBe(false);
+  });
+
+  it("shows it also when work goes on behind the answer, and not without one", () => {
+    const back = (through: boolean | null) => {
+      const { f, mine } = field("", "all");
+      f.hears("all");
+      f.answered(mine[0], true);
+      f.types();
+      const second = f.says("ald");
+      f.hears("ald");
+      f.answered(second, true);
+      f.types();
+      const last = f.says("zzz");
+      expect(f.hears("all")).toBe(false);
+      return { f, shown: f.answered(last, through) };
+    };
+    expect(back(false).shown).toBe(true);
+    // Nobody knows by now what became of it. It shows once the person is done.
+    const { f, shown } = back(null);
+    expect(shown).toBe(false);
+    expect(f.leaves(false)).toBe(true);
+  });
+
+  it("shows an earlier text of one's own when the server goes back to it", () => {
+    const { f, mine } = field("", "NL");
+    expect(f.hears("NL")).toBe(false);
+    f.answered(mine[0], true);
+    f.types();
+    const first = f.says("D");
+    expect(f.hears("D")).toBe(false);
+    f.answered(first, true);
+    f.types();
+    const second = f.says("DX");
+    expect(f.hears("NL")).toBe(false);
+    // Not with more typed since.
+    f.types();
+    expect(f.answered(second, true)).toBe(false);
+    const third = f.says("DXY");
+    expect(f.answered(third, true)).toBe(true);
+    expect(f.held).toBe("NL");
+  });
 });

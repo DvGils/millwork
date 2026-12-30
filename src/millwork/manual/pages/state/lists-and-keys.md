@@ -88,9 +88,10 @@ keyed node keeps its browser-side state when the tree around it changes,
 whether that is what was typed, which tab is open or where a list is
 scrolled. A list of keyed rows that gets reordered moves the rows instead
 of redrawing them. Siblings without keys are told apart by position, which
-is right for a fixed layout and wrong for a list built from data. The
-second click of a double click on a row's Delete lands on the next row
-when the rows have no keys.
+is right for a fixed layout and wrong for a list built from data.
+
+A row that goes makes room for the next one, so the second click of a double
+click on its Delete can land on that. A Delete with `confirm=` asks first.
 
 ```python live
 from pydantic import BaseModel

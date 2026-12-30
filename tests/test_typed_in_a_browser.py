@@ -798,3 +798,147 @@ async def test_a_line_that_goes_twice_brings_no_older_text_back() -> None:
         await write("seven")
         assert await holds(lambda: held["note"] == typed, 10)
         assert await page.read(f"{note}.value") == typed
+
+
+async def test_a_field_that_is_off_while_its_text_is_answered_stays_empty() -> None:
+    class Asked(BaseModel):
+        text: str = ""
+        busy: bool = False
+
+    for off in ("read_only", "disabled"):
+        app = mw.App("asks", state=Asked, public=None, components=None)
+        done = asyncio.Event()
+
+        @app.page("/")
+        def home(s: mw.Session[Asked], off: str = off, done: asyncio.Event = done) -> ui.Component:
+            def keep(s: mw.Session[Asked], text: str) -> None:
+                s.state.text = text
+
+            def ask(s: mw.Session[Asked], text: str) -> None:
+                async def answer() -> None:
+                    await done.wait()
+                    s.state.busy = False
+                    s.refresh()
+
+                s.state.busy = True
+                s.task(answer)
+
+            return ui.Page(
+                ui.Text(f"Held: {s.state.text or 'nothing'}, {'busy' if s.state.busy else 'free'}"),
+                ui.Input(
+                    key="q",
+                    value=s.state.text,
+                    clear_on_submit=True,
+                    on_change=keep,
+                    on_submit=ask,
+                    **{off: s.state.busy},
+                ),
+            )
+
+        async with Page(app) as page:
+            await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+            await page.go("/")
+            await page.read("void Object.assign(line, {up: 60, down: 60})")
+            await write(page, "input", "Why?")
+            assert await turns(page, "document.body.innerText.includes('Held: Why?, free')")
+            await page.key("Enter", 13)
+            assert await turns(page, "document.body.innerText.includes('Held: nothing, busy')"), off
+            done.set()
+            assert await turns(page, "document.body.innerText.includes('Held: nothing, free')")
+            await page.read("void document.activeElement.blur()")
+            await page.rest()
+            assert await page.read("document.querySelector('input').value") == ""
+
+
+async def test_the_same_page_a_second_time_has_a_text_of_its_own() -> None:
+    app = mw.App("back", public=None, components=None)
+
+    @app.page("/{name}")
+    def home(s: mw.Session) -> ui.Component:
+        if s.params["name"] == "b":
+            return ui.Page(ui.Text("Page b"), ui.Link(label="Again", href="/a"))
+        return ui.Page(
+            ui.Text("Page a"),
+            ui.Input(value="", key="text", on_change=lambda s, v: None),
+            ui.Link(label="Next", href="/b"),
+        )
+
+    @home.connect
+    async def look_up(s: mw.Session, name: str) -> None:
+        await asyncio.sleep(0.4 if name == "b" else 0)
+
+    async with Page(app) as page:
+        for text in ("The first", "Another"):
+            await page.go("/a") if text == "The first" else await page.read(
+                "void document.querySelector('a[href=\"/a\"]').click()"
+            )
+            assert await turns(page, "document.body.innerText.includes('Page a')")
+            await page.read("void document.querySelector('a[href=\"/b\"]').click()")
+            await write(page, "input", text)
+            assert await turns(page, "document.body.innerText.includes('Page b')")
+        assert await turns(page, f"{NOTICE} === 'The first\\nAnother'")
+
+
+async def test_a_message_that_came_back_is_shown_when_its_page_is_left() -> None:
+    app = mw.App("chats", public=None, components=None)
+    got: list[str] = []
+    done = asyncio.Event()
+
+    async def answer(s: mw.Session, turn: mw.ChatTurn) -> None:
+        got.append(turn.text)
+        async with turn.reply() as reply:
+            await done.wait()
+            await reply.text("Yes")
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Link(label="Next", href="/next"), ui.Chat(key="c", on_message=answer, cls="h-60")
+        )
+
+    @app.page("/next")
+    def after(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Text("The next page"))
+
+    # The second goes off before the tab knows that a reply is being made.
+    both = """(() => {
+      const field = document.querySelector('textarea');
+      const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+      const send = (text) => {
+        set.call(field, text);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        const enter = { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true };
+        setTimeout(() => field.dispatchEvent(new KeyboardEvent('keydown', enter)));
+      };
+      field.focus();
+      send('First');
+      setTimeout(() => send('Second'), 30);
+    })()"""
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void Object.assign(line, {up: 150, down: 150})")
+        await page.read(f"void {both}")
+        assert await turns(page, "document.querySelector('textarea').value === 'Second'")
+        await page.rest()
+        assert got == ["First"]
+        await page.tab.call("Input.insertText", text=" and more")
+        await page.read("void document.querySelector('a[href=\"/next\"]').click()")
+        assert await turns(page, "document.body.innerText.includes('The next page')")
+        assert await turns(page, f"{NOTICE} === 'Second and more'")
+        # Sent again after all, it has nothing to do with what is typed next.
+        got.clear()
+        await page.read("void sessionStorage.clear()")
+        await page.go("/")
+        await page.read(f"void (Object.assign(line, {{up: 150, down: 150}}), {both})")
+        assert await turns(page, "document.querySelector('textarea').value === 'Second'")
+        done.set()
+        assert await turns(page, "document.body.innerText.includes('Yes')")
+        await page.rest()
+        await page.key("Enter", 13)
+        assert await holds(lambda: got == ["First", "Second"])
+        await page.tab.call("Input.insertText", text="Second thoughts")
+        await page.read("void document.querySelector('a[href=\"/next\"]').click()")
+        assert await turns(page, "document.body.innerText.includes('The next page')")
+        await page.rest()
+        assert await page.read(NOTICE) is None

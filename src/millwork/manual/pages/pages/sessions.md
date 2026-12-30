@@ -149,9 +149,9 @@ its text. A switch, a select or another choice with a `default` and an
 choice any more.
 
 What the last session had not answered is not done on the new page, which
-can be on another record by then. [What becomes of a typed text](#what-becomes-of-a-typed-text)
-says what the person sees of it. Files that were chosen before the new
-session have to be chosen again.
+can be on another record by then. The person sees a notice, as
+[described below](#when-the-connection-drops). Files that were chosen before
+the new session have to be chosen again.
 
 Everything includes what the page had open. A sheet or a dialog whose
 `open` is a field of the state is open again after a reload, because the
@@ -171,27 +171,25 @@ session ends. An app that shows other people who is around, the members
 of a room, reads it for each session it knows when it draws the list. No
 hook runs when it changes, so such a list is as fresh as the last render.
 
-## What becomes of a typed text
-<!-- keywords: lost text, unsaved, draft, notice, not sent, copy, reload, offline, leave page -->
+## When the connection drops
+<!-- keywords: offline, reconnect, lost text, unsaved, draft, notice, not sent, copy, reload, submitted twice -->
 
-A text that was sent is stored by the app or shown to the person, in a
-notice with a button to copy it. Sent is an entry, a message, a form that is
-saved, and what goes to `on_change`. A number and a cell of a table go there
-with Enter or as the field is left. A draft is what nobody has sent yet, and
-it stays for as long as its field does.
+A press, an entry or a form that was sent is handled once, also when the
+connection drops for a moment. The tab sends it again if the server did not
+get it, and the server skips what it already has. What someone is typing
+stays in its field.
 
-| What happens | What was sent | A draft |
-|---|---|---|
-| The person goes to another page or closes the window it is in | Stored | Gone, as they chose |
-| Its field, window or page goes while they type | Shown | Shown |
-| The line is cut for less than `session_grace` | Stored | Stays |
-| The session is lost | Shown | Stays, or shown when its field is not there |
-| The session is ended, by a sign-out elsewhere say | Shown | Shown |
-| The page is loaded again or closed | Stored. While the line is away the browser asks first | Gone |
-| The sign-in expires | Gone when it was still on its way | Gone |
+After `session_grace` the session is gone. The tab cannot know whether the
+last thing was still handled, so a notice says that it may not have come
+through. If the text is no longer in its field, the notice shows it with a
+button to copy it. A password is never shown.
 
-A field with `value=` that is stored as it is typed goes on from what was
-stored when its session is lost. A password is never shown.
+Some text cannot be brought back:
+
+- Text that was not sent is gone when the person leaves the page or reloads it.
+- Text that was on its way when the sign-in expired is gone.
+- When two people type in the same field, the last text to arrive replaces the
+  other one.
 
 ## Ending a session
 

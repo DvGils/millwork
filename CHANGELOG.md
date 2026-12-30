@@ -155,19 +155,20 @@ minor versions, and a release says so here when it did.
   well, at least once in four times `debounce_ms`, and when the page is
   closed or a phone puts it away. It waited for a pause, however long that
   took, and a reload before it lost everything.
-- What someone typed is with the app, in its field, or shown to them with a
-  button to copy it. It was gone without a word when its page or its field
-  went while they typed, when a colleague's change closed the field, and when
-  the server restarted before it had dealt with an entry. That goes for a
-  text, a number, a cell of a table, an entry, a message to a chat and the
-  draft of a form in a window that is closed on the new page.
+- Text that could not be handled is shown in a notice, with a button to copy
+  it. It was gone without a word when its page or its field went while someone
+  typed, when a colleague's change closed the field, and when the server
+  restarted before it had dealt with an entry.
 - An entry that was sent as its page was being left does not turn up in the
   field of the same name on the next page.
 - A picture or a file that is gone keeps nothing back. From the moment one
   could not be loaded, what was typed and pressed while the line was away was
   lost each time.
-- A read-only `ui.Input` and `ui.Textarea` take nothing from a tab. One that
-  was tampered with could send them a text, and the handler ran.
+- A read-only `ui.Input` and `ui.Textarea` take no text. Enter ran their
+  `on_submit`, and a tab that was tampered with could send them a text. What
+  someone typed just before the field turned read-only is shown to them.
+- A field with `clear_on_submit` stays empty when its handler disables it. What
+  was sent came back in it.
 - The second of two quick presses on a button in the header that goes to
   another page is dropped on a slow line as well. It counted on the next page.
 - A `ui.Button(form=)` outside its form is greyed while the form is saved, as
@@ -178,10 +179,15 @@ minor versions, and a release says so here when it did.
   waits for the line.
 - A press with `confirm=` is looked at again once the question is answered. The
   handler ran for a button that was disabled or gone by then.
+- A form that was sent as its session was lost says so. It looked as it does
+  after it was saved.
 - A form that is saved twice with a cut of the line in between keeps its button
   off until the second save is answered. It could be sent a third time.
 - A field that is stored as it is typed goes on from what was stored when its
   session is lost.
+- What someone goes on typing is not replaced by what they typed before. That
+  happened as the line came back after more than half a minute, or went again
+  just then.
 - A date with a time in a form is chosen from the calendar, with a field for
   the time beside it. The browser's own field went by the browser's language,
   so 03/04 was another day than the date beside it said.

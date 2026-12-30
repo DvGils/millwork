@@ -1909,3 +1909,46 @@ async def test_a_field_that_is_read_only_takes_nothing_from_a_tab() -> None:
                 with pytest.raises(LookupError, match="is read-only"):
                     await page.event(node, name, "theirs")
     assert heard == []
+
+
+@pytest.mark.parametrize("off", ["read_only", "disabled"])
+async def test_a_field_that_is_emptied_as_it_is_sent_says_so_once_it_is_off(off: str) -> None:
+    class Asked(BaseModel):
+        text: str = ""
+        busy: bool = False
+
+    app = mw.App("asks", state=Asked, public=None, components=None)
+    asked: list[str] = []
+
+    @app.page("/")
+    def home(s: mw.Session[Asked]) -> ui.Component:
+        def keep(s: mw.Session[Asked], text: str) -> None:
+            s.state.text = text
+
+        def ask(s: mw.Session[Asked], text: str) -> None:
+            asked.append(text)
+            s.state.busy = True
+
+        return ui.Page(
+            ui.Input(
+                key="q",
+                value=s.state.text,
+                clear_on_submit=True,
+                on_change=keep,
+                on_submit=ask,
+                **{off: s.state.busy},
+            )
+        )
+
+    async with TestApp(app).open("/") as page:
+        await page.event("q", "change", "Why?")
+        await page.event("q", "submit", "Why?")
+        assert page.state.busy
+        # Right behind it comes the new value of the field, which is empty.
+        await page.event("q", "change", "")
+        assert (asked, page.state.text) == (["Why?"], "")
+        # A text is still refused.
+        with pytest.raises(LookupError, match=f"is {off.replace('_', '-')}"):
+            await page.event("q", "change", "theirs")
+        with pytest.raises(LookupError, match=f"is {off.replace('_', '-')}"):
+            await page.event("q", "submit", "")

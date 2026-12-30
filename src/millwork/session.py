@@ -3136,6 +3136,8 @@ def _shut(tree: Tree, component: Component, event: Event) -> str | None:
     veil = offers.veiled(tree, event.node, isinstance(component, Custom))
     if veil is not None:
         return veil
+    if _emptied(component, event):
+        return None
     for off in ("disabled", "loading"):
         if getattr(component, off, False) and not _despite_disabled(component, event):
             return f"is {off}"
@@ -3173,6 +3175,15 @@ def _askable(component: Component) -> Component:
     children = [_unlazy(c) for c in component.children]
     update["children"] = [_askable(c) if isinstance(c, Component) else c for c in children]
     return component.model_copy(update=update)
+
+
+def _emptied(component: Component, event: Event) -> bool:
+    """Whether a field tells that it is empty, which one that is emptied as
+    it is sent does right behind its text. The handler of that text can have
+    shut the field by then, and the page would go on with what was sent."""
+    if not isinstance(component, Input | Textarea) or not component.clear_on_submit:
+        return False
+    return event.name == "change" and event.payload == ""
 
 
 def _despite_disabled(component: Component, event: Event) -> bool:

@@ -744,3 +744,121 @@ async def test_a_text_that_a_colleague_wrote_over_is_shown_with_the_one_after_it
             # What a colleague put in between makes two of them.
             both = "The meating\nThe meeting" if colleague else "The meeting"
             assert await turns(page, f"{said} === {both!r}"), colleague
+
+
+async def test_a_line_that_goes_before_the_new_page_is_there_brings_no_older_text() -> None:
+    app = mw.App("anew", public=None, components=None, session_grace=0.3)
+    held = {"note": ""}
+    slow = {"s": 0.0}
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        def keep(s: mw.Session, text: str) -> None:
+            held["note"] = text
+
+        return ui.Page(ui.Textarea(key="note", value=held["note"], on_change=keep))
+
+    @home.connect
+    async def look_up(s: mw.Session) -> None:
+        await asyncio.sleep(slow["s"])
+
+    note = "document.querySelector('textarea')"
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read(f"void {note}.focus()")
+        typed = ""
+
+        async def write(words: str) -> None:
+            nonlocal typed
+            for word in words.split():
+                typed += word + " "
+                await page.tab.call("Input.insertText", text=word + " ")
+                await asyncio.sleep(0.3)
+                assert await page.read(f"{note}.value") == typed
+
+        await write("one")
+        assert await holds(lambda: held["note"] == typed)
+        await page.read("void (line.off = true, [...line.open].forEach((s) => s.drop()))")
+        assert await holds(lambda: not app.sessions, 10)
+        # The new session is there well before its page is, and what is typed
+        # in between comes back after that, on a slow line.
+        slow["s"] = 1.0
+        await page.read("void Object.assign(line, {off: false, down: 700})")
+        assert await holds(lambda: bool(app.sessions), 10)
+        await write("two three four five six seven eight")
+        assert await holds(lambda: held["note"] == typed, 10)
+        for _ in range(40):
+            assert await page.read(f"{note}.value") == typed
+            await asyncio.sleep(0.05)
+
+
+async def test_a_form_that_is_saved_as_its_session_is_lost_says_so() -> None:
+    class Order(BaseModel):
+        customer: str = ""
+
+    app = mw.App("orders", public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(ui.Form(Order, key="order", submit="Save", on_submit=lambda s, order: None))
+
+    field = "document.querySelector('form input')"
+    notice = "document.querySelector('[data-slot=toast]')?.innerText ?? ''"
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read(f"void {field}.focus()")
+        await page.tab.call("Input.insertText", text="The Swan")
+        # A draft that nobody sent is still there, and there is nothing to say.
+        await away(page, [])
+        assert await page.read(f"{field}.value") == "The Swan"
+        assert await page.read(notice) == ""
+        # One that was sent looks the same, saved or not.
+        await page.read(
+            "void (line.up = 5000, document.querySelector('form button[type=submit]').click())"
+        )
+        await away(page, [])
+        assert await turns(page, f"({notice}).includes('may not have come through')")
+        # It is in the form, and not to be copied from there.
+        assert await page.read(f"{field}.value") == "The Swan"
+        assert "The Swan" not in await page.read(notice)
+        assert await turns(page, "!document.querySelector('form button[type=submit]').disabled")
+        # Unless it was typed over since.
+        await page.read(
+            "void (line.up = 5000, document.querySelector('form button[type=submit]').click(),"
+            f" {field}.focus(), {field}.select())"
+        )
+        await page.tab.call("Input.insertText", text="The Crown")
+        await away(page, [])
+        assert await turns(page, f"({notice}).includes('The Swan')")
+        assert await page.read(f"{field}.value") == "The Crown"
+
+
+async def test_a_text_for_a_combobox_that_nobody_heard_is_shown() -> None:
+    app = mw.App("trees", public=None, components=None, session_grace=0.3)
+
+    @app.page("/")
+    def home(s: mw.Session) -> ui.Component:
+        return ui.Page(
+            ui.Combobox(
+                key="tree",
+                options=["Ash", "Oak"],
+                allow_custom=True,
+                value=None,
+                on_change=lambda s, v: None,
+            ),
+            ui.Button("Elsewhere", on_click=lambda s, _: None),
+        )
+
+    async with Page(app) as page:
+        await page.tab.call("Page.addScriptToEvaluateOnNewDocument", source=LINE)
+        await page.go("/")
+        await page.read("void document.querySelector('[role=combobox]').focus()")
+        await page.tab.call("Input.insertText", text="Hornbeam")
+        await page.rest()
+        # Taken as the field is left, and it does not get there.
+        await page.read("void (line.up = 5000, document.activeElement.blur())")
+        await away(page, [])
+        said = "document.querySelector('[data-slot=toast-description]')?.innerText"
+        assert await turns(page, f"{said} === 'Hornbeam'")

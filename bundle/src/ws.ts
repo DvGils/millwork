@@ -212,7 +212,7 @@ interface Waiting {
   // which the last stands for all of it.
   run?: string;
   at: number;
-  done?: (through: boolean) => void;
+  done?: (through: boolean | null) => void;
 }
 const waiting = new Map<string, Waiting>();
 let tagged = 0;
@@ -238,7 +238,7 @@ const shownAs = (e: Lost): Shown[] => [e.text].flat().map((text) => ({ text, run
 function passOver(msg: Record<string, unknown>) {
   const one = waiting.get(String(msg.tag));
   waiting.delete(String(msg.tag));
-  one?.done?.(false);
+  one?.done?.(null);
 }
 
 function hearAnswer(args: Record<string, unknown>) {
@@ -287,7 +287,7 @@ function noteLost(): Record<string, unknown> | undefined {
   lost = { path: lost?.path ?? bare(boot.path), events, forms, texts: lost?.texts ?? [] };
   for (const [tag, one] of Array.from(waiting)) {
     waiting.delete(tag);
-    one.done?.(false);
+    one.done?.(null);
   }
   return goingTo && cutAt - goingTo.at < JUST_BEFORE ? goingTo.msg : undefined;
 }
@@ -420,7 +420,7 @@ export function emit(node: string, name: string, payload: unknown = null) {
 
 function say(node: string, name: string, payload: unknown, text: Typed, done?: Waiting["done"], run?: string) {
   const msg = { type: "event", node, name, payload, tag: String(++tagged), visit: spokenOn() };
-  if (closedForGood) return done?.(false);
+  if (closedForGood) return done?.(null);
   waiting.set(msg.tag, { msg, text, run, at: performance.now(), done });
   send(msg);
 }
@@ -444,12 +444,13 @@ export async function emitHeard(node: string, name: string, payload: unknown = n
 
 // The same, and whether the page as it is now is the last word on it. It is
 // not when the handler raised, when it left work behind that may still
-// store something, or when the session is not waited for any longer. `text`
-// is what was typed, for an event that takes it along.
-export function emitAsked(node: string, name: string, payload: unknown = null, text: Typed = "", run?: string): Promise<boolean> {
+// store something. With no answer at all it is null: the session is gone, or
+// not waited for any longer. `text` is what was typed, for an event that takes
+// it along.
+export function emitAsked(node: string, name: string, payload: unknown = null, text: Typed = "", run?: string): Promise<boolean | null> {
   return new Promise((resolve) => {
-    const timer = globalThis.setTimeout(() => resolve(false), HEARD_WITHIN);
-    const done = (through: boolean) => {
+    const timer = globalThis.setTimeout(() => resolve(null), HEARD_WITHIN);
+    const done = (through: boolean | null) => {
       globalThis.clearTimeout(timer);
       resolve(through);
     };

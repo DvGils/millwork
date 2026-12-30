@@ -134,7 +134,7 @@ export function useOwnedText(node: string, controlled: boolean, value: string, i
   const [secret] = useState(() => isSecret(node));
   // The next page can have a field by the same name, which is this one still.
   const typedOn = useRef(drawnPage());
-  const run = () => `${node} ${own.run} ${typedOn.current}`;
+  const run = () => `${own.name} ${own.run} ${typedOn.current}`;
   const say = (text: string, payload: unknown = text) => {
     const mine = own.says(text);
     void emitAsked(node, "change", payload, secret ? null : text, run()).then((through) => {
@@ -248,10 +248,14 @@ const isIn = (node: string) => {
 };
 
 // A text that was sent and is put back is no draft: who sent it can have gone
-// on without a look at it. When it goes as it was put back, it is shown.
+// on without a look at it. When it goes with that in it, it is shown.
 export function useReturned(node: string, current: string): (text: string) => void {
   const back = useRef("");
-  useTyping(node, () => (back.current === current ? back.current : ""));
+  // It was sent again, or taken out.
+  useEffect(() => {
+    if (!current.includes(back.current)) back.current = "";
+  }, [current]);
+  useTyping(node, () => (back.current && current.includes(back.current) ? current : ""));
   return (text) => {
     back.current = text;
   };
@@ -636,7 +640,7 @@ export const NumberInput: Renderer = ({ node, props }) => {
 // text, and the typed text when it is the only row or the one moved to. With
 // `on_search` the list is the answer to an earlier keystroke, so no row is lit
 // until one is moved to, and Enter with none lit takes the text as typed.
-export const Combobox: Renderer = ({ node, props, emit }) => {
+export const Combobox: Renderer = ({ node, props }) => {
   const controlled = has(props, "value");
   const said = useInField();
   const [current, setDraft] = useOwned<string | null>(controlled, (props.value as string | null) ?? null, (props.default as string | null) ?? null);
@@ -704,10 +708,11 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
     noteGone(node.id, left);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shut]);
-  const choose = (next: string | null) => {
+  // `words` is what was typed for it, to be shown when nobody heard it.
+  const choose = (next: string | null, words = "") => {
     typedSince.current = false;
     if (!controlled) setDraft(next);
-    if (props.on_change) emit("change", next);
+    if (props.on_change) void emitAsked(node.id, "change", next, words);
   };
   // Text that is typed and left becomes the value when custom entries are
   // allowed, as the option it names or as it stands. An option that is
@@ -717,7 +722,7 @@ export const Combobox: Renderer = ({ node, props, emit }) => {
     if (!allowCustom || !typedSince.current || !left || left === (selected?.label ?? selected?.value)) return;
     const match = found.find((o) => o.value === left || o.label === left);
     if (match?.disabled) return;
-    choose(match ? match.value : left);
+    choose(match ? match.value : left, left);
   };
   const lit = useRef(false);
 
