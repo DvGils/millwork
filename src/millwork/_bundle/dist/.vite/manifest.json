@@ -30,7 +30,7 @@
     "isDynamicEntry": true
   },
   "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js": {
-    "file": "react-markdown-BO-XSN37.js",
+    "file": "react-markdown-DQAsq-JQ.js",
     "name": "react-markdown",
     "src": "node_modules/.pnpm/react-markdown@10.1.0_@types+react@19.3.3_react@19.3.1/node_modules/react-markdown/index.js",
     "isDynamicEntry": true,
@@ -49,7 +49,7 @@
     ]
   },
   "node_modules/.pnpm/sucrase@3.35.1/node_modules/sucrase/dist/esm/index.js": {
-    "file": "esm-CduVRoGB.js",
+    "file": "esm-B_B_CT6G.js",
     "name": "esm",
     "src": "node_modules/.pnpm/sucrase@3.35.1/node_modules/sucrase/dist/esm/index.js",
     "isDynamicEntry": true,
@@ -58,7 +58,7 @@
     ]
   },
   "src/components/charts-inner.tsx": {
-    "file": "charts-inner-eR69RVO6.js",
+    "file": "charts-inner-aUTpdEWT.js",
     "name": "charts-inner",
     "src": "src/components/charts-inner.tsx",
     "isDynamicEntry": true,
@@ -67,7 +67,7 @@
     ]
   },
   "src/main.tsx": {
-    "file": "main-C6oaBHbo.js",
+    "file": "main-DtF25A_c.js",
     "name": "main",
     "src": "src/main.tsx",
     "isEntry": true,
@@ -79,7 +79,7 @@
       "src/components/charts-inner.tsx"
     ],
     "css": [
-      "main-CUHtr8th.css"
+      "main-BLquY1jj.css"
     ],
     "assets": [
       "geist-cyrillic-ext-wght-normal-DjL33-gN.woff2",
